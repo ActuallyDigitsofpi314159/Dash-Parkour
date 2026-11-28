@@ -55677,7 +55677,9 @@ function program() {
   //  * nobody pressed anything: everyone passes.
   // (Out = a normal death: back to the last checkpoint.) Each game judges its own
   // keys from the moment the red light reaches it, and tells the host ("fzr"), which
-  // decides the second rule ("fzk").
+  // decides the second rule ("fzk"). [v1.9] The reports go out just after the 0.75 s
+  // and the host decides while the light is still red: decided after it, the
+  // last one to stop was knocked out on the next green light.
   // ===================================================================
   var FZ_GRACE = 0.75;
   var mpFreezeOn = function mpFreezeOn() {
@@ -55734,7 +55736,8 @@ function program() {
       n: m.n,
       s: m.s,
       ses: m.ses,
-      at: Date.now()
+      at: Date.now(),
+      prev: was && was.ses === m.ses ? was.s : null // [v1.9] (he turns away again after a red light)
     };
     if (m.s === "red") {
       MP.fzRed = {
@@ -55746,25 +55749,31 @@ function program() {
       MP.fzLatch = false;
       MP.fzRedFx = { par: !!(p && p.paralyzed), frz: !!(p && p.frozen) }; // (what they had already)
       sfx("countBeep");
-    } else if (m.s === "green" && MP.fzRed && !MP.fzRed.sent) {
-      // the red light is over: what this player did in it
-      MP.fzRed.sent = true;
-      var rep = {
-        t: "fzr",
-        ses: MP.session,
-        n: MP.fzRed.n,
-        lp: MP.fzRed.lp,
-        k: MP.fzRed.out ? 1 : 0,
-        el: MP.fzRed.el ? 1 : 0
-      };
-      if (MP.isHost) {
-        mpFzReport(rep, MP.myId);
-      } else if (MP.links[0]) {
-        mpSendRaw(MP.links[0], rep);
-      }
+    } else if (m.s === "green") {
+      mpFzSendReport(); // (if it wasn't sent during the red light)
     }
     if (m.s === "green" && was && was.s === "red") {
       sfx("countGo");
+    }
+  };
+  // what this player did in the red light's first 0.75 s (once per red light)
+  var mpFzSendReport = function mpFzSendReport() {
+    if (!MP.fzRed || MP.fzRed.sent) {
+      return;
+    }
+    MP.fzRed.sent = true;
+    var rep = {
+      t: "fzr",
+      ses: MP.session,
+      n: MP.fzRed.n,
+      lp: MP.fzRed.lp,
+      k: MP.fzRed.out ? 1 : 0,
+      el: MP.fzRed.el ? 1 : 0
+    };
+    if (MP.isHost) {
+      mpFzReport(rep, MP.myId);
+    } else if (MP.links[0]) {
+      mpSendRaw(MP.links[0], rep);
     }
   };
   var mpFzReport = function mpFzReport(m, fromId) {
@@ -55823,13 +55832,15 @@ function program() {
         H.s = "red";
         H.redN = H.n;
         H.until = now + mpFzRand(2500, 4500);
+        // [v1.9] decide while the light is still red (it lasts at least 2.5 s):
+        // the reports leave each game 0.8 s after the red light reaches it
+        H.judge = {
+          n: H.redN,
+          at: now + 1500
+        };
       } else {
         H.s = "green";
         H.until = now + mpFzRand(3000, 7500);
-        H.judge = {
-          n: H.redN,
-          at: now + 900
-        };
       }
       mpFzSend(H.s, H.n);
     }
@@ -55854,7 +55865,11 @@ function program() {
         }
       }
       if (MP.fzReps) {
-        delete MP.fzReps[J.n];
+        for (var oldN in MP.fzReps) {
+          if (+oldN <= J.n) {
+            delete MP.fzReps[oldN]; // (and any report that came too late before)
+          }
+        }
       }
       if (!anyOut) {
         if (best >= 0) {
@@ -55892,18 +55907,25 @@ function program() {
       return;
     }
     var R = MP.fzRed;
+    var t = (Date.now() - MP.fz.at) / 1000;
     if (!mpFzEligible()) {
+      if (R.el && t >= FZ_GRACE + 0.05) {
+        mpFzSendReport(); // [v1.9] (out or finished since: what they did still counts)
+      }
       MP.fzLatch = false;
       return;
     }
     R.el = true;
-    var t = (Date.now() - MP.fz.at) / 1000;
     if (mpFzPressing()) {
       R.lp = __p.max(R.lp, __p.min(t, FZ_GRACE));
       if (t > FZ_GRACE && !R.out) {
         R.out = true;
+        mpFzSendReport(); // [v1.9] (before the death: the host must know someone was out)
         mpFzOut("moved on a red light");
       }
+    }
+    if (t >= FZ_GRACE + 0.05) {
+      mpFzSendReport(); // [v1.9] (the host decides while the light is still red)
     }
     MP.fzLatch = false;
   };
@@ -55920,7 +55942,9 @@ function program() {
       // [v1.8] turned away on green (his back and his cape), turning round on yellow,
       // watching on red; he hovers and drifts, and his real cape trails behind him
       withPlayerClock(function () {
-        var turn = s === "yellow" ? __p.constrain(age / 0.5, 0, 1) : s === "red" ? 1 : 0;
+        // [v1.9] after a red light he turns away again as quickly (he snapped round)
+        var turn = s === "yellow" ? __p.constrain(age / 0.5, 0, 1) : s === "red" ? 1 :
+          MP.fz.prev === "red" ? 1 - __p.constrain(age / 0.5, 0, 1) : 0;
         var face = turn >= 0.5;
         var sx = __p.max(0.06, __p.abs(Math.cos(turn * Math.PI)));
         var now = Date.now();
@@ -63869,8 +63893,9 @@ function program() {
                 arcText("PAUSED", qx + 50, 100);
               }
 
-              // back button ([v1.8] not while waiting for your RELAY turn)
-              if (!(MP.active && MP.relayWait && scene === "game")) {
+              // back button. [v1.9] In RELAY only the host has it (leaving takes
+              // everyone back to the map); a guest leaving stranded their team.
+              if (!mpRelayOn() || MP.isHost) {
                 backButton(qx + qMenuWidth / 2, 180, 70);
               }
 
