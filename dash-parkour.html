@@ -20460,6 +20460,10 @@ SOFTWARE.
     }
     function dashApply(force) {
       if (!doResize) return;
+      // [v1.10] while the phone keyboard is open (typing in chat or a name), the
+      // game keeps its size: the keyboard used to squash the whole game up into
+      // the space left above it. The chat bar moves up over the game instead.
+      if (window.__dashKeyboardOpen && canvas.style.width && !force) return;
       var t = dashTarget();
       canvas.style.width = t.cssW + "px";
       canvas.style.height = t.cssH + "px";
@@ -38831,11 +38835,17 @@ function program() {
     // ([v1.8] never further than running moves them: a cutscene's look on top of that
     // took his eyes almost off his body)
     var eyeRoom = this.visualW * 0.16; // (as far as the eyes go and stay on his body)
-    faceX = __p.constrain(faceX + this.idleLX * scaleOffset * 0.9, -__p.max(eyeRoom, __p.abs(this.vx * 0.7)), __p.max(eyeRoom, __p.abs(this.vx * 0.7)));
-    faceY = __p.max(faceY + this.idleLY * this.h * 0.1, -this.visualH * 0.65 - this.h * 0.25);
+    var sideRoom = __p.min(scaleOffset, __p.max(eyeRoom, __p.abs(this.vx * 0.7)));
+    faceX = __p.constrain(faceX + this.idleLX * scaleOffset * 0.9, -sideRoom, sideRoom);
+    // ([v1.10] looking up stops while the whole eye is still on his head: in the
+    // level-end close-up the eyes rose past the top of his body)
+    var eyeTop = -this.visualH + this.w / 6 + this.w * 0.05;
+    faceY = __p.max(faceY + this.idleLY * this.h * 0.1, __p.min(faceY, eyeTop), -this.visualH * 0.65 - this.h * 0.25);
     // [v1.9] and the pupils look that way inside the eyes too (looking up only moved the
     // whole eye, so at the end of a level his pupils sat level and just off to the left)
-    faceYMove = __p.constrain(faceYMove + this.idleLY * this.h * 0.09, -this.h * 0.25, this.h * 0.25);
+    // ([v1.10] but no further than the edge of the eye)
+    var pupilRoom = __p.max(__p.abs(faceYMove), this.w * 0.15);
+    faceYMove = __p.constrain(faceYMove + this.idleLY * this.h * 0.09, -pupilRoom, pupilRoom);
 
     // Get current skin data safely
     var sData = skins[currentSkin] || {
@@ -58132,7 +58142,8 @@ function program() {
       w: w,
       h: h,
       masked: !!masked,
-      at: __p.millis()
+      at: __p.millis(),
+      frame: __p.frameCount // ([v1.10] "still on screen" counts frames: slow frames dropped the keyboard)
     }; // [v1.1] mobile: a tap here opens the phone keyboard
     var hov = worldMouseX > x && worldMouseX < x + w && worldMouseY > y && worldMouseY < y + h;
     if (MP.click) {
@@ -58481,11 +58492,16 @@ function program() {
     var A = MP.pops || (MP.pops = {});
     var now = __p.millis();
     var a = A[id];
-    if (!a || now - a.last > 150) {
+    // ([v1.10] "gone" means not drawn last frame: timed in milliseconds, a slow
+    // frame on a stuttering device counted as closing and reopening, so the
+    // name box and CREATE PARTY panels kept popping in again)
+    var frame = __p.frameCount;
+    if (!a || frame - a.frame > 2) {
       a = A[id] = {
         at: now
       };
     }
+    a.frame = frame;
     a.last = now;
     var k = __p.constrain((now - a.at) / 240, 0, 1);
     var c1 = 1.70158,
@@ -61500,6 +61516,19 @@ function program() {
     el.style.cssText = "position:fixed;left:-9999px;top:0;width:10px;height:10px;margin:0;padding:0;border:0;outline:0;" + "opacity:0;background:transparent;color:transparent;caret-color:transparent;font-size:16px;z-index:20;" + "-webkit-user-select:text;user-select:text;-webkit-tap-highlight-color:rgba(0,0,0,0);";
     el.addEventListener("focus", function () {
       MOBILE.focusAt = __p.millis();
+      window.__dashKeyboardOpen = !!(MOBILE.coarse || mobileOn());
+      if (window.__dashKeyboardOpen) {
+        el.style.top = "2px"; // (right away, before the phone decides to scroll to it)
+        el.__dashAt = "";
+        if (!window.__dashNoScroll) {
+          window.__dashNoScroll = true;
+          window.addEventListener("scroll", function () {
+            if (window.__dashKeyboardOpen && (window.scrollY || window.scrollX)) {
+              window.scrollTo(0, 0);
+            }
+          });
+        }
+      }
       if (key === "chat") {
         if (!MP.chatOpen) {
           MP.chatOpen = true;
@@ -61537,6 +61566,14 @@ function program() {
       }
     });
     el.addEventListener("blur", function () {
+      if (window.__dashKeyboardOpen) {
+        window.__dashKeyboardOpen = false;
+        setTimeout(function () {
+          if (!window.__dashKeyboardOpen && window.__dashWideResize) {
+            window.__dashWideResize();
+          }
+        }, 350); // (after the keyboard has gone)
+      }
       // the keyboard was put away: stop typing there (chat stays open if it has text)
       if (__p.millis() - (MOBILE.focusAt || 0) < 300) {
         return;
@@ -61557,11 +61594,17 @@ function program() {
   var mobilePlace = function mobilePlace(el, x, y, w, h) {
     var r = __p.externals.canvas.getBoundingClientRect();
     var k = __p.max(1, r.height) / 600;
-    var css = "left:" + __p.round(r.left + (x + widePad) * k) + "px;top:" + __p.round(r.top + y * k) + "px;width:" + __p.max(8, __p.round(w * k)) + "px;height:" + __p.max(8, __p.round(h * k)) + "px;";
+    var top = __p.round(r.top + y * k);
+    if (window.__dashKeyboardOpen && document.activeElement === el) {
+      // [v1.10] the box being typed in (invisible) waits at the top of the
+      // screen, so the phone doesn't scroll the game up to show it
+      top = __p.round(window.visualViewport ? window.visualViewport.offsetTop + 2 : 2);
+    }
+    var css = "left:" + __p.round(r.left + (x + widePad) * k) + "px;top:" + top + "px;width:" + __p.max(8, __p.round(w * k)) + "px;height:" + __p.max(8, __p.round(h * k)) + "px;";
     if (el.__dashAt !== css) {
       el.__dashAt = css;
       el.style.left = __p.round(r.left + (x + widePad) * k) + "px";
-      el.style.top = __p.round(r.top + y * k) + "px";
+      el.style.top = top + "px";
       el.style.width = __p.max(8, __p.round(w * k)) + "px";
       el.style.height = __p.max(8, __p.round(h * k)) + "px";
     }
@@ -61602,7 +61645,7 @@ function program() {
     var R = MP.fieldRects || {};
     for (var k in R) {
       var f = R[k];
-      if (f && f.at > __p.millis() - 400 && wx > f.x && wx < f.x + f.w && wy > f.y && wy < f.y + f.h) {
+      if (f && (f.frame >= __p.frameCount - 3 || f.at > __p.millis() - 400) && wx > f.x && wx < f.x + f.w && wy > f.y && wy < f.y + f.h) {
         return k;
       }
     }
@@ -61622,7 +61665,7 @@ function program() {
       var R = MP.fieldRects || {};
       for (var key in R) {
         var f = R[key];
-        if (f && f.at > __p.millis() - 250) {
+        if (f && (f.frame >= __p.frameCount - 2 || f.at > __p.millis() - 250)) {
           want[key] = f;
         }
       }
