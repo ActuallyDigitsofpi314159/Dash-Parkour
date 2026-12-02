@@ -63053,6 +63053,14 @@ function program() {
   } catch (e) {}
   // [v1.5] Every game on the website checks in every 15 s (for the server's stats:
   // how many play, when), and hears about a developer's invite that way.
+  var srvSkinName = function srvSkinName() {
+    for (var i = 0; i < skins.length; i++) {
+      if (skins[i].id === currentSkin) {
+        return String(skins[i].name).replace(/\s+/g, " ").slice(0, 24);
+      }
+    }
+    return "";
+  };
   var srvHelloTick = function srvHelloTick() {
     // ([v1.5] every 10 s, so an invite from a player arrives quickly)
     if (SRV.helloBusy || Date.now() - (SRV.helloAt || 0) < 10000) {
@@ -63065,7 +63073,12 @@ function program() {
       mp: MP.active ? 1 : 0,
       game: scene === "game" ? 1 : 0,
       name: srvTxt(mpMyName("")), // [v1.5] for the invite list
-      inv: settings.mpInvites === false ? 0 : 1 // [v1.5] Receive Invites
+      inv: settings.mpInvites === false ? 0 : 1, // [v1.5] Receive Invites
+      // [v1.9] for dash-party stats: on screen (playtime), skin, levels beaten, game beaten
+      vis: document.hidden ? 0 : 1,
+      skin: srvSkinName(),
+      lv: Math.max(0, Math.min(16, lvlUnlock - 1)),
+      won: allAreasComplete ? 1 : 0
     }).then(function (r) {
       SRV.helloBusy = false;
       SRV.online = typeof r.online === "number" ? r.online : SRV.online;

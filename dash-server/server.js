@@ -435,6 +435,9 @@ for (const sig of ["SIGTERM", "SIGINT"]) {
     for (const pid of [...parties.keys()]) dropParty(pid, "server restarted");
     historyDirty = true;
     writeHistory();
+    try {
+      writeJson(STATS_FILE, pstats); // [v1.9] (the last minute of playtime isn't lost)
+    } catch (e) {}
     process.exit(0);
   });
 }
@@ -500,7 +503,46 @@ function statHello(dev, mp, game, extra) {
     d.mpSeen[h] = 1;
     d.mpPlayers++;
   }
+  statPlay(h, d, was, now, !!game, extra);
   return h;
+}
+// [v1.9] how long each device really plays, its skin and how far it got, so a busy
+// day can be told apart from lots of 5-second visits. Playtime is the time between
+// hellos (every 10 s) while the game is on screen (a hidden tab doesn't count).
+const SKIN_MAX = 80; // different skin names kept (they come from the game)
+function statPlay(h, d, was, now, game, extra) {
+  if (!d.time) Object.assign(d, { time: {}, gameTime: 0, skinTime: {}, skinDev: {}, levels: 0, won: 0 });
+  if (!pstats.prog) Object.assign(pstats, { prog: {}, won: {} });
+  // playtime: up to 20 s per hello, only if the last hello was recent and the game is showing
+  if (extra.vis && was && now - was.seen < ONLINE_MS) {
+    const dt = Math.min(20, (now - was.seen) / 1000);
+    d.time[h] = Math.round(((d.time[h] || 0) + dt) * 10) / 10;
+    if (game) d.gameTime += dt;
+    if (extra.skin) {
+      d.skinTime[extra.skin] = (d.skinTime[extra.skin] || 0) + dt;
+    }
+  } else if (!(h in d.time)) {
+    d.time[h] = 0; // opened today (still counts as a visit)
+  }
+  // skin: which players used it today
+  const sk = extra.skin;
+  if (sk && (d.skinDev[sk] || Object.keys(d.skinDev).length < SKIN_MAX)) {
+    const ds = d.skinDev[sk] || (d.skinDev[sk] = {});
+    ds[h] = 1;
+  }
+  // progress: levels beaten (0-16) and whether the game is beaten
+  const lv = Math.max(0, Math.min(16, Math.floor(Number(extra.lv) || 0)));
+  if (extra.lv != null && Number.isFinite(Number(extra.lv))) {
+    const before = pstats.prog[h];
+    if (before == null || lv > before) {
+      if (before != null) d.levels += lv - before; // (a first hello is where they already were)
+      pstats.prog[h] = lv;
+    }
+  }
+  if (extra.won && !pstats.won[h]) {
+    pstats.won[h] = dayKey(now);
+    d.won++;
+  }
 }
 function onlineNow() {
   const now = Date.now();
@@ -1322,7 +1364,9 @@ async function handle(req, res) {
     // [v1.5] name: the multiplayer name (for the invite list); inv: 0 = no invites from players
     const hname = clean(body.name, 16);
     // [v1.7] (not listed under a developer's name)
-    const h = statHello(bdev, body.mp, body.game, { name: devName(hname) ? "" : hname, inv: body.inv !== 0 && body.inv !== false, banned });
+    // [v1.9] vis: the game is on screen; skin, lv (levels beaten), won: for dash-party stats
+    const skin = clean(body.skin, 24).replace(/[^\w '.!?-]/g, "");
+    const h = statHello(bdev, body.mp, body.game, { name: devName(hname) ? "" : hname, inv: body.inv !== 0 && body.inv !== false, banned, vis: body.vis !== 0 && body.vis !== false, skin, lv: body.lv, won: !!body.won });
     const out = { online: onlineNow().n };
     if (invite && Date.now() < invite.until && invite.fromDev !== bdev && parties.has(invite.party) && !banned && !(invite.skip && invite.skip.has(devHash(bdev)))) {
       out.invite = { id: invite.id, from: invite.from, party: invite.party, name: invite.name, token: invite.token };
