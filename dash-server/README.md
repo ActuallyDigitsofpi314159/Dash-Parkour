@@ -354,6 +354,22 @@ address each side had and how far the link got), e.g.
 server which answers the host got (`acks`; an answer is sent again until then)
 and which joins it gave up on (`drop`; the joiner then asks again at once).
 
+The server adds **where the join stopped** (`stage:`), from what it saw itself,
+and the joiner's own status (`joiner:`):
+
+| stage | what happened |
+|---|---|
+| `host-away` | the host's game never picked the request up: its tab was hidden or asleep (browsers pause games in the background) |
+| `no-invite` | the host's game got the request but never sent its invite (busy letting others in, `+full`, or its connection setup failed) |
+| `no-reply` | the invite reached the joiner, but no reply came back (making it failed on the joiner's device) |
+| `host-no-read` | the reply was never collected by the host's game |
+| `linking` | both codes went through and the link itself didn't open: a network that blocks direct links (and the relay) |
+| `party-closed` | the party ended while they waited |
+
+`+away` means the host's game wasn't checking in at the time. When the link never
+started (`ice:none`), the address fields are left out: there were none to report,
+and the host's could be left over from an earlier join.
+
 ## Player invites
 
 Everyone in a party has an **INVITE PLAYERS** button on the Multiplayer screen.

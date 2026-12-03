@@ -121,6 +121,29 @@ function devName(n) {
   return DEV_NAMES.find((d) => t.includes(d)) || "";
 }
 const DEV_NAME_MSG = "That name belongs to the game's makers. Pick another name to play.";
+// [v1.9] Names nobody may use for a player or a party: notorious criminals and hate
+// symbols ("Epstein", "Hitler"...). Look-alike letters, spaces, dots and repeated
+// letters are seen through ("3pst33n", "E p s t e i n", "Hitlerrr"). The game checks the
+// same list (BLOCKED_NAMES in dash-parkour.html) so it can say so at once.
+const BLOCKED_NAMES = ["epstein", "hitler", "nazi", "swastika", "holocaust", "binladen", "alqaeda", "columbine", "schoolshoot", "massshoot", "pedophil", "paedophil", "kkk", "kukluxklan", "whitepower", "siegheil", "heilhitler", "himmler", "goebbels", "rapist", "molest"];
+const BLOCKED_EXACT = ["isis", "pedo", "pedos"];
+const NAME_OK = ["nazir", "nazim", "nazira", "nazima", "therapist"]; // (real first names that contain one)
+const HOMO = { "\u0430": "a", "\u0435": "e", "\u043e": "o", "\u0440": "p", "\u0441": "c", "\u0445": "x", "\u0443": "y", "\u0456": "i", "\u043a": "k", "\u043c": "m", "\u0442": "t", "\u0432": "b", "\u043d": "h", "\u0455": "s", "\u0458": "j", "\u03bf": "o", "\u03b1": "a", "\u03b9": "i", "\u03ba": "k", "\u03bd": "v", "\u03c1": "p", "\u03c4": "t" };
+const nameLetters = (n) => String(n == null ? "" : n).normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
+  .replace(/[\u0370-\u04ff]/g, (c) => HOMO[c] || c).replace(/[0134578@$|!l]/g, (c) => LOOK[c]).replace(/[^a-z]/g, "");
+const squeeze = (t) => t.replace(/(.)\1+/g, "$1");
+const BLOCKED_N = BLOCKED_NAMES.map((w) => [nameLetters(w), squeeze(nameLetters(w))]);
+const BLOCKED_E = BLOCKED_EXACT.map(nameLetters);
+const NAME_OK_N = NAME_OK.map(nameLetters);
+function blockedName(n) {
+  let t = nameLetters(n);
+  for (const ok of NAME_OK_N) t = t.split(ok).join("-");
+  const q = squeeze(t);
+  // (squeezed only when the word still has 4+ letters: "kkk" squeezed is just "k")
+  const hit = BLOCKED_N.find(([w, ws]) => t.includes(w) || ws.length >= 4 && q.includes(ws));
+  return hit ? hit[0] : BLOCKED_E.includes(t) || BLOCKED_E.includes(q) ? t : "";
+}
+const BLOCKED_NAME_MSG = "That name isn't allowed in DASH Parkour. Pick another name to play.";
 function adminFor(key) {
   if (!key || String(key).length < 8) return null; // [v1.4] keys can be chosen (dash-party setkey): 8+ characters
   const h = sha(String(key));
@@ -322,6 +345,31 @@ function netUse(ip) {
   u.made = u.made.filter((t) => now - t < 3600e3);
   u.joins = u.joins.filter((t) => now - t < 60e3);
   return u;
+}
+
+// [v1.9] where a failed join stopped (for /api/joinlog): the newest request this device
+// made to that party, and how far the server saw it get.
+//   party-closed  the party ended while they waited
+//   host-away     the host's game never picked the request up (its tab is hidden or asleep:
+//                 browsers pause games in the background)
+//   no-invite     the host's game got the request but never sent its invite (busy letting
+//                 others in, party full, or its connection setup failed)
+//   no-reply      the invite reached the joiner, who never sent a reply (making it failed)
+//   host-no-read  the reply was never collected by the host's game
+//   linking       both codes went through: the link itself didn't open (the network)
+// "+away" is added when the host's game isn't checking in right now.
+function joinStage(pid, bdev) {
+  const p = parties.get(pid);
+  if (!p) return pid ? "party-closed" : "";
+  let r = null;
+  for (const x of requests.values()) if (x.party === pid && bdev && x.dev === bdev && (!r || (x.asked || 0) > (r.asked || 0))) r = x;
+  if (!r) return "unknown";
+  const away = Date.now() - p.beat > LIVE_MS ? "+away" : "";
+  if (!r.toHost && !r.offer) return "host-away";
+  if (!r.offer) return "no-invite" + (p.n >= p.max ? "+full" : "") + away;
+  if (!r.answer) return "no-reply" + away;
+  if (!r.given && !r.done) return "host-no-read" + away;
+  return "linking" + away;
 }
 
 // ---------------- tidy up ----------------
@@ -1385,7 +1433,16 @@ async function handle(req, res) {
   // side had and how far the link got). Counted per day for dash-party stats.
   if (p0 === "/api/joinlog") {
     const why = clean(body.why, 20) || "?";
-    const tag = [why, "ice:" + clean(body.ice, 30), body.mePub ? "me:pub" : "me:nopub", body.hostPub ? "host:pub" : "host:nopub", body.same ? "samenet" : "", body.mic ? "mic" : "", body.meRelay ? "me:relay" : "", body.hostRelay ? "host:relay" : ""].filter(Boolean).join(" ");
+    const ice = clean(body.ice, 30);
+    // [v1.9] how far the join got, from what the server saw. "ice:none" means the joiner
+    // never made a connection, so its address fields say nothing (and the host's could be
+    // left over from an earlier join): they're left out, and the stage says where it stopped.
+    const stage = joinStage(String(body.party || ""), bdev);
+    const linked = ice && ice !== "none";
+    const st = clean(body.st, 12);
+    const tag = [why, "ice:" + ice, stage ? "stage:" + stage : "", !linked && st ? "joiner:" + st : "",
+      linked ? (body.mePub ? "me:pub" : "me:nopub") : "", linked ? (body.hostPub ? "host:pub" : "host:nopub") : "",
+      body.same ? "samenet" : "", body.mic ? "mic" : "", linked && body.meRelay ? "me:relay" : "", linked && body.hostRelay ? "host:relay" : ""].filter(Boolean).join(" ");
     const d = statDay(Date.now());
     d.linkFails = (d.linkFails || 0) + 1;
     d.failWhy = d.failWhy || {};
@@ -1753,6 +1810,10 @@ async function handle(req, res) {
     if (use.made.length >= PARTIES_PER_HOUR) return fail(res, 429, "That's a lot of parties in an hour. Wait a while and try again.");
     // [v1.7] a developer's name needs their admin key
     let hostAdmin = false;
+    if (blockedName(body.host) || blockedName(body.name)) {
+      log("NAME: a blocked name (party)", JSON.stringify(String(body.host || "").slice(0, 16)), JSON.stringify(String(body.name || "").slice(0, 24)));
+      return fail(res, 403, BLOCKED_NAME_MSG, { badName: true });
+    }
     if (devName(body.host)) {
       const t = adminTries.get(ip) || { t: Date.now(), n: 0 };
       if (t.n >= 5) return fail(res, 429, "Too many wrong keys. Wait a minute.");
@@ -1795,6 +1856,11 @@ async function handle(req, res) {
     p.hist.tries++;
     let waiting = 0;
     for (const r of requests.values()) if (r.party === p.id && !r.done) waiting++;
+    if (blockedName(jname)) {
+      hEvent(p, "badname", jname);
+      log("NAME: a blocked name (join)", JSON.stringify(jname));
+      return fail(res, 403, BLOCKED_NAME_MSG, { badName: true });
+    }
     // [v1.7] a developer's name needs their admin key (checked just below)
     if (devName(jname) && !body.key) {
       hEvent(p, "devname", jname);
@@ -1817,7 +1883,7 @@ async function handle(req, res) {
       if (p.n >= MAX_IN_PARTY) return fail(res, 409, "That party is completely full.");
       if (waiting >= MAX_IN_PARTY) return fail(res, 429, "Lots of players are joining this party right now. Try again in a moment.");
       const rid = id(12);
-      requests.set(rid, { rid, party: p.id, name: jname, ip, dev: bdev, admin: true, same: sameNet(ip, p.hostIp), rl: !!body.rl, offer: "", answer: "", given: false, done: false, seen: Date.now() });
+      requests.set(rid, { rid, party: p.id, name: jname, ip, dev: bdev, admin: true, same: sameNet(ip, p.hostIp), rl: !!body.rl, offer: "", answer: "", given: false, done: false, seen: Date.now(), asked: Date.now() });
       stats.joins++;
     statDay(Date.now()).joins++;
       hEvent(p, "adminjoin", jname + " (" + clean(who.name, 24) + ")");
@@ -1857,7 +1923,7 @@ async function handle(req, res) {
     }
     if (waiting >= MAX_PLAYERS) return fail(res, 429, "Lots of players are joining this party right now. Try again in a moment.");
     const rid = id(12);
-    requests.set(rid, { rid, party: p.id, name: jname, ip, dev: bdev, admin: false, same: sameNet(ip, p.hostIp), rl: !!body.rl, offer: "", answer: "", given: false, done: false, seen: Date.now() });
+    requests.set(rid, { rid, party: p.id, name: jname, ip, dev: bdev, admin: false, same: sameNet(ip, p.hostIp), rl: !!body.rl, offer: "", answer: "", given: false, done: false, seen: Date.now(), asked: Date.now() });
     stats.joins++;
     statDay(Date.now()).joins++;
     return send(res, 200, { rid });
@@ -1890,6 +1956,11 @@ async function handle(req, res) {
     // player using one is removed (also from parties made before this, and by games
     // that don't check it themselves)
     if (body.host !== undefined) p.host = clean(body.host, 16) || p.host;
+    if (blockedName(p.host)) {
+      dropParty(p.id, "a blocked name");
+      log("NAME: closed", p.id, "(host renamed to a blocked name)");
+      return fail(res, 403, BLOCKED_NAME_MSG, { closed: true, badName: true });
+    }
     if (devName(p.host) && !p.hostAdmin) {
       dropParty(p.id, "a developer's name without the admin key");
       log("NAME: closed", p.id, "(host used a developer's name without the key)");
@@ -1899,6 +1970,13 @@ async function handle(req, res) {
     p.nameKicked = p.nameKicked || new Set();
     for (const x of p.roster) {
       const r = requests.get(x.rid);
+      if (blockedName(x.name) && !p.nameKicked.has(x.slot + ":" + x.rid)) {
+        p.nameKicked.add(x.slot + ":" + x.rid);
+        p.kicks.push(x.slot);
+        hEvent(p, "badname", x.name);
+        log("NAME: removing", JSON.stringify(x.name), "from", p.id, "(a blocked name)");
+        continue;
+      }
       if (devName(x.name) && !(r && r.admin) && !p.nameKicked.has(x.slot + ":" + x.rid)) {
         p.nameKicked.add(x.slot + ":" + x.rid);
         p.kicks.push(x.slot);
@@ -1932,7 +2010,10 @@ async function handle(req, res) {
       if (r.party !== p.id || r.done || r.dropped) continue;
       if (!r.admin && isBanned(r.ip, r.dev)) continue;
       if (now - r.seen < LIVE_MS || (r.offer && now - r.offerAt < 25000)) out.live.push(r.rid);
-      if (!r.offer) out.requests.push({ rid: r.rid, name: r.name, admin: !!r.admin, same: !!r.same, rl: !!r.rl });
+      if (!r.offer) {
+        out.requests.push({ rid: r.rid, name: r.name, admin: !!r.admin, same: !!r.same, rl: !!r.rl });
+        if (!r.toHost) r.toHost = now; // [v1.9] (the host's game has heard of it: for /api/joinlog)
+      }
       else if (r.answer && (acks ? now - r.answerAt < 30000 : !r.given)) {
         out.answers.push({ rid: r.rid, code: r.answer });
         r.given = true;

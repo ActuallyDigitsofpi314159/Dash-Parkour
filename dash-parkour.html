@@ -44,7 +44,7 @@ var savecodeversion1point1 = window.savecodeversion1point1 || window.savecode1do
 var dashServerMode = window.dashServerMode || { on: "auto", url: "https://party.digitsandkineto.com" };
 </script>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no, interactive-widget=resizes-visual">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -26837,6 +26837,10 @@ function program() {
     if (typeof MP !== "undefined" && MP.active && MP.specRun) {
       return;
     }
+    noteRunTaint(); // [v1.9] (watched part of it, or admin tools: not your time)
+    if (levelTainted) {
+      return;
+    }
     var currentRun = speedClock.getSeconds();
     if (levelTimeSaved || !(currentRun > 0)) {
       return;
@@ -46019,6 +46023,18 @@ function program() {
 
   var speedrun = false;
   var levelTimeSaved = false;
+  // [v1.9] this run's time can't count: "watched" (spectated some of it in multiplayer)
+  // or "admin" (fly, noclip, teleport... were on). Remembered for the whole level, so
+  // stopping before the end (or leaving the party) doesn't make it count again.
+  var levelTainted = "";
+  var noteRunTaint = function noteRunTaint() {
+    if (typeof MP !== "undefined" && MP.active && MP.spectating) {
+      levelTainted = "watched";
+    }
+    if (!levelTainted && typeof ADM !== "undefined" && admOn() && (ADM.fly || ADM.noclip || ADM.invincible || ADM.airJump || ADM.invert || ADM.teleport || ADM.strike || ADM.slowmo)) {
+      levelTainted = "admin";
+    }
+  };
   var levelNewBest = false; // [v1.1] this finish beat your best time
   // [v1.1] small gold star (runs screen)
   var runStar = function runStar(x, y, r) {
@@ -46529,6 +46545,7 @@ function program() {
 
     // Speedrun
     levelTimeSaved = false;
+    levelTainted = ""; // [v1.9]
     levelNewBest = false;
     speedClock.resetTime();
     speedClock.resetTime();
@@ -47069,6 +47086,16 @@ function program() {
     gamePaused = false,
     gamePauseFrame = 0;
   __p.draw = function draw() {
+    // [v1.9] a new frame starts fully opaque. A pop-in panel or sliding screen sets the
+    // canvas's transparency and puts it back when it's drawn; if a slow device hit an
+    // error half way (or anything else skipped the put-back), the leftover transparency
+    // carried into every later frame and compounded: the Multiplayer screen faded away.
+    if (__p.externals.context) {
+      __p.externals.context.globalAlpha = 1;
+    }
+    if (typeof mpPopStack !== "undefined" && mpPopStack) {
+      mpPopStack.length = 0;
+    }
     // [DELTA] DT = how many 60 fps frames this frame stands for (1 at 60 fps,
     // 0.5 at 120 fps, 2 at 30 fps, at most 7.5 = 8 fps). SIMT = game clock.
     DT = dashFrameDT();
@@ -48183,6 +48210,9 @@ function program() {
               bossMenuGone = true; // ([v1.1] unless a teammate still needs the boss tip, see mpBossTipTick)
             }
 
+            if (!levelEnd) {
+              noteRunTaint(); // [v1.9]
+            }
             // Level Ending Animation
             if (levelEnd) {
               // Save the current time (once per finish)
@@ -50155,6 +50185,17 @@ function program() {
                 arcText(ncTxt, 2, 2);
                 __p.stroke(255, 120, 120);
                 arcText(ncTxt, 0, 0);
+                __p.popMatrix();
+              } else if (levelTainted === "admin") {
+                // [v1.9] admin tools were on: the time isn't kept
+                __p.pushMatrix();
+                __p.translate(6, 112);
+                __p.rotate(-3);
+                arcSize(11);
+                __p.stroke(0, 0, 0, 190);
+                arcText("Admin tools were on\nso this time does not count", 2, 2);
+                __p.stroke(255, 120, 120);
+                arcText("Admin tools were on\nso this time does not count", 0, 0);
                 __p.popMatrix();
               }
               __p.popMatrix();
@@ -52702,8 +52743,113 @@ function program() {
     MP.toastT = 240;
   };
   // ch / dv: a crown (Parkour Champion) and a DEV tag (admin) by the name
+  // [v1.9] Names nobody may use for a player or a party (the party server checks the
+  // same list: BLOCKED_NAMES in dash-server/server.js). Look-alike letters, spaces,
+  // dots and repeated letters are seen through.
+  var BLOCKED_NAMES = ["epstein", "hitler", "nazi", "swastika", "holocaust", "binladen", "alqaeda", "columbine", "schoolshoot", "massshoot", "pedophil", "paedophil", "kkk", "kukluxklan", "whitepower", "siegheil", "heilhitler", "himmler", "goebbels", "rapist", "molest"];
+  var BLOCKED_EXACT = ["isis", "pedo", "pedos"];
+  var NAME_OK = ["nazir", "nazim", "nazira", "nazima", "therapist"];
+  var NAME_LOOK = { 0: "o", 1: "i", 3: "e", 4: "a", 5: "s", 7: "t", 8: "b", "@": "a", $: "s", "|": "i", "!": "i", l: "i" };
+  var nameLetters = function nameLetters(n) {
+    var t = String(n == null ? "" : n);
+    try {
+      t = t.normalize("NFKD").replace(/[̀-ͯ]/g, "");
+    } catch (e) {}
+    return t.toLowerCase().replace(/[Ͱ-ӿ]/g, function (c) {
+      return TXT_HOMO[c] || c;
+    }).replace(/[0134578@$|!l]/g, function (c) {
+      return NAME_LOOK[c];
+    }).replace(/[^a-z]/g, "");
+  };
+  var nameSqueeze = function nameSqueeze(t) {
+    return t.replace(/(.)\1+/g, "$1");
+  };
+  var mpNameBlocked = function mpNameBlocked(n) {
+    var t = nameLetters(n);
+    for (var i = 0; i < NAME_OK.length; i++) {
+      t = t.split(nameLetters(NAME_OK[i])).join("-");
+    }
+    var q = nameSqueeze(t);
+    for (var j = 0; j < BLOCKED_NAMES.length; j++) {
+      var w = nameLetters(BLOCKED_NAMES[j]),
+        ws = nameSqueeze(w);
+      if (t.indexOf(w) >= 0 || ws.length >= 4 && q.indexOf(ws) >= 0) {
+        return true;
+      }
+    }
+    return BLOCKED_EXACT.indexOf(t) >= 0 || BLOCKED_EXACT.indexOf(q) >= 0;
+  };
+  var MP_BLOCKED_MSG = "That name isn't allowed in DASH Parkour. Pick another name to play.";
+  // [v1.9] Personal info and links in chat show as ### (on the sender's screen and
+  // everyone else's, also when an older or changed game sends them): web addresses
+  // and "something dot com", emails, phone numbers, @handles, street addresses, and
+  // the names of apps people use to move a chat somewhere else.
+  var CHAT_PRIVATE = [
+    /\b(?:https?:\/\/|www\.)\S+/gi,
+    /\b[\w.+-]+\s*(?:@|\(at\)|\[at\]|\s+at\s+)\s*[\w-]+\s*(?:\.|\(dot\)|\[dot\]|\s+dot\s+)\s*[a-z]{2,}\b/gi,
+    /\b[a-z0-9-]{2,}(?:\.|\s*\(dot\)\s*|\s*\[dot\]\s*|\s+dot\s+)(?:com|net|org|gg|io|co|me|tv|app|xyz|ly|us|uk|ca|link|site|online|info|be|gl|to|live|fun)\b(?:\/\S*)?/gi,
+    /(?:\+?\d[\s().-]*){10,}/g,
+    /\(?\b\d{3}\)?[\s.-]+\d{3}[\s.-]+\d{4}\b/g,
+    /\b\d{3}[\s.-]\d{4}\b/g,
+    /(^|\s)@[a-z0-9_.]{3,}/gi,
+    /\b\d{1,6}\s+(?:[a-z]+\s+){1,2}(?:street|avenue|ave|road|rd|drive|lane|ln|court|boulevard|blvd|circle|parkway|pkwy|highway|hwy|terrace)\b\.?/gi,
+    /\b(?:discord|snapchat|snap chat|instagram|tiktok|tik tok|whatsapp|whats app|telegram|kik|facebook|messenger)\b/gi
+  ];
+  var mpChatPrivate = function mpChatPrivate(text) {
+    var out = String(text);
+    for (var i = 0; i < CHAT_PRIVATE.length; i++) {
+      out = out.replace(CHAT_PRIVATE[i], function (m, lead) {
+        var keep = typeof lead === "string" && /^\s*$/.test(lead) ? lead : "";
+        return keep + m.slice(keep.length).replace(/\S/g, "#");
+      });
+    }
+    return out;
+  };
+  // [v1.9] The rules, shown before the first multiplayer game (and with /rules).
+  var MP_RULES_KEY = "dashparkour-mp-rules-1";
+  var MP_RULES_TEXT = "- Be kind: no bullying, hate, or rude or hurtful names.\n" + "- Keep your personal info private: never share your real name, age, school, address, phone number, email or social media.\n" + "- No links, and don't ask people to move to other apps or sites.\n" + "- Don't try to get around the chat filter.\n" + "- Moderators can remove or ban players who break these rules.\n\n" + "Chat goes straight between players: the game's server never sees or saves it. The server keeps party and player names for its last 50 parties so moderators can sort out problems, and a random number for your device to count players and keep bans.\n\n" + "Under 13? Ask a parent before playing online. Chat can be turned off in Settings. Type /rules in chat to see this again.";
+  var mpRulesOk = function mpRulesOk() {
+    try {
+      return window.localStorage.getItem(MP_RULES_KEY) === "yes";
+    } catch (e) {
+      return !!MP.rulesOk;
+    }
+  };
+  var mpShowRules = function mpShowRules(then, readOnly) {
+    MP.focus = null;
+    MP.modal = {
+      title: "Multiplayer rules",
+      text: MP_RULES_TEXT,
+      tall: true,
+      rules: true,
+      yes: readOnly ? "OK" : "I AGREE",
+      no: readOnly ? "Close" : "Back",
+      keep: true,
+      onYes: function () {
+        MP.rulesOk = true;
+        try {
+          window.localStorage.setItem(MP_RULES_KEY, "yes");
+        } catch (e) {}
+        MP.modal = null;
+        if (then) {
+          then();
+        }
+      },
+      onNo: function () {
+        MP.focus = null;
+        if (!readOnly && !transitionActive) {
+          transitionActive = true;
+          sceneToTransition = "Play";
+          worldSubScreenTo = 0;
+        }
+      }
+    };
+  };
   var mpChatLine = function mpChatLine(name, text, colorIdx, ch, dv) {
     var raw = String(text).slice(0, 200);
+    if (name) {
+      raw = mpChatPrivate(raw); // [v1.9]
+    }
     // [v1.1] bad words show as ###, also when split over several messages
     var C = name ? cleanChat(name + "|" + colorIdx, raw) : { text: cleanText(raw), line: null };
     var row = {
@@ -54116,6 +54262,14 @@ function program() {
     if (!b || b.dead || !B || B.n !== b.bossNum || B.rs !== bossRemixStage) {
       return;
     }
+    // [v1.9] Lag: the two fights are briefly in different states (this one already
+    // landed and vulnerable while the host's still flies, or attacking while the host's
+    // is moving). Drawn where the host's boss is, it then flew while vulnerable and fired
+    // while flying. Until they agree again (or this one is snapped back to the host's),
+    // it's shown where its own fight has it, so how it looks matches what it does.
+    if (B.st !== b.state || b.state === "attack" && (B.ca || "") !== (b.currentAttack || "")) {
+      return;
+    }
     // the host's clock now: arrival time back to its clock, plus the trip here
     var hostNow = mpNow() - host.off + (MP.hostRtt || 80) / 2;
     var ahead = __p.constrain(hostNow - L.ts, 0, 150);
@@ -54802,7 +54956,14 @@ function program() {
     MP.gateSent = {};
     MP.finished = false;
     // [v1.5] no name yet: ask for one first
-    if (scene === "Multiplayer" && !MP.active && !MP.join && !String(MP.fields.name || "").replace(/\s+/g, "") && !(MP.modal && MP.modal.nameAsk)) {
+    if (scene === "Multiplayer" && !MP.active && !MP.join && !mpRulesOk() && !(MP.modal && MP.modal.rules)) {
+      // [v1.9] the rules first (once), then the name
+      mpShowRules(function () {
+        if (!String(MP.fields.name || "").replace(/\s+/g, "")) {
+          mpAskName();
+        }
+      });
+    } else if (scene === "Multiplayer" && !MP.active && !MP.join && !String(MP.fields.name || "").replace(/\s+/g, "") && !(MP.modal && MP.modal.nameAsk)) {
       mpAskName();
     }
     if (!MP.active) {
@@ -56030,7 +56191,10 @@ function program() {
     }
     var kr = isPressed(__p.RIGHT) || isPressed('d') ? 1 : 0;
     var kl = isPressed(__p.LEFT) || isPressed('a') ? 1 : 0;
-    var step = MP.click && !MP.modal && !MP.chatOpen ? 1 : kr && !(mpSpecKeyPrev & 1) ? 1 : kl && !(mpSpecKeyPrev & 2) ? -1 : 0;
+    // [v1.9] a click that fires the orbital strike (or teleports) is for that tool: it
+    // doesn't also switch who you're watching (LEFT / RIGHT still do)
+    var toolClick = typeof ADM !== "undefined" && admOn() && (ADM.strike || ADM.teleport);
+    var step = MP.click && !MP.modal && !MP.chatOpen && !toolClick ? 1 : kr && !(mpSpecKeyPrev & 1) ? 1 : kl && !(mpSpecKeyPrev & 2) ? -1 : 0;
     mpSpecKeyPrev = (kr ? 1 : 0) | (kl ? 2 : 0);
     if (MP.chatOpen) {
       step = 0;
@@ -56670,6 +56834,10 @@ function program() {
   //   /kick NAME   out of this game         /ban NAME   out of all multiplayer
   //   /unban NAME  lets them back in        (bans and others' parties: server mode)
   var mpCommand = function mpCommand(msg) {
+    if (/^\/rules\s*$/i.test(msg)) {
+      mpShowRules(null, true); // [v1.9]
+      return true;
+    }
     if (/^\/spec(tate)?\s*$/i.test(msg) && admOn()) {
       mpDevSpectate(!ADM.spectate); // [v1.4]
       return true;
@@ -58554,6 +58722,32 @@ function program() {
     __p.stroke(0);
     __p.strokeWeight(6);
     __p.fill(255);
+    if (M.tall) {
+      // [v1.9] a taller one (the multiplayer rules): the same, with room for more words
+      __p.rect(60, 34, 480, 532, 24);
+      mpArcLine(M.title, 300, 56, 12, __p.color(0, 120, 255), __p.CENTER);
+      // (the ArcDash letters have no line breaks: each line of the text is its own paragraph)
+      var ty = 92,
+        parts = String(M.text).split("\n");
+      for (var pi2 = 0; pi2 < parts.length; pi2++) {
+        ty += parts[pi2] ? mpParagraph(parts[pi2], 84, ty, 432, 14, 40) + 4 : 10;
+      }
+      if (mpButton(84, 500, 205, 48, M.yes, __p.color(0, 160, 90))) {
+        if (!M.keep) {
+          MP.modal = null;
+        }
+        if (M.onYes) {
+          M.onYes();
+        }
+      } else if (mpButton(311, 500, 205, 48, M.no, __p.color(140))) {
+        MP.modal = null;
+        if (M.onNo) {
+          M.onNo();
+        }
+      }
+      mpPopEnd();
+      return;
+    }
     __p.rect(90, 150, 420, 300, 24);
     mpArcLine(M.title, 300, 172, 12, __p.color(0, 120, 255), __p.CENTER);
     mpParagraph(M.text, 115, 212, 370, 14, 40);
@@ -58598,6 +58792,11 @@ function program() {
         var nm = String(MP.fields.name || "").replace(/^\s+|\s+$/g, "");
         if (!nm) {
           mpToast("Type a name first.");
+          MP.focus = "name";
+          return;
+        }
+        if (mpNameBlocked(nm)) {
+          mpToast(MP_BLOCKED_MSG); // [v1.9]
           MP.focus = "name";
           return;
         }
@@ -59862,6 +60061,10 @@ function program() {
           if (msg && mpCommand(msg)) {
             msg = ""; // [v1.1] a /command, not a chat message
           }
+          if (msg && mpChatPrivate(msg) !== msg) {
+            msg = mpChatPrivate(msg); // [v1.9]
+            mpChatLine("", "Links and personal info (phone numbers, emails, addresses, other apps) can't be shared in chat.", -1);
+          }
           if (msg) {
             mpChatLine(mpMyName(MP.players[MP.myId] ? MP.players[MP.myId].name : "me"), msg, mpMyColor(), achievementStates.parkourChampion, admOn() ? ADM.who : "");
             mpBroadcast({
@@ -60847,14 +61050,18 @@ function program() {
     }
   };
   // ---- air jump (a fresh press only, so holding the key doesn't rocket you up) ----
-  window.addEventListener("keydown", function (e) {
-    if (e.repeat || !admOn() || !ADM.airJump || scene !== "game" || !p || p.grounded || MP.chatOpen || ADM.beam) {
+  // ([v1.9] also from the Mobile Controls jump button: see __dashTouch.down)
+  var admAirJump = function admAirJump() {
+    if (!admOn() || !ADM.airJump || scene !== "game" || !p || p.grounded || MP.chatOpen || ADM.beam || admFlying()) {
       return;
     }
-    if (e.key === "ArrowUp" || e.key === "w" || e.key === "W" || e.key === " ") {
-      p.vy = ADM.invNow ? -p.jumpForce : p.jumpForce;
-      p.isVariableJumping = false;
-      spawnParticles(p.x, p.y + (ADM.invNow ? -p.h / 2 : p.h / 2), 6, "dust", 2);
+    p.vy = ADM.invNow ? -p.jumpForce : p.jumpForce;
+    p.isVariableJumping = false;
+    spawnParticles(p.x, p.y + (ADM.invNow ? -p.h / 2 : p.h / 2), 6, "dust", 2);
+  };
+  window.addEventListener("keydown", function (e) {
+    if (!e.repeat && (e.key === "ArrowUp" || e.key === "w" || e.key === "W" || e.key === " ")) {
+      admAirJump();
     }
   });
   // ---- orbital strike ----
@@ -61431,8 +61638,9 @@ function program() {
     return list;
   };
   // flying freely (the final boss, stage 2): up / down / left / right
+  // ([v1.9] and a developer's Fly: it needs a down button too)
   var mobileFlying = function mobileFlying() {
-    return scene === "game" && currentLevel === 15 && finalBossPhase === 3;
+    return scene === "game" && (currentLevel === 15 && finalBossPhase === 3 || typeof ADM !== "undefined" && admFlying());
   };
   var mobileHit = function mobileHit(wx, wy, slack) {
     var list = mobileButtons();
@@ -61518,6 +61726,13 @@ function program() {
       MOBILE.focusAt = __p.millis();
       window.__dashKeyboardOpen = !!(MOBILE.coarse || mobileOn());
       if (window.__dashKeyboardOpen) {
+        // [v1.9] the page keeps its height while the keyboard is up. It used to shrink to
+        // the space above the keyboard, and the game (centred in it: a square in portrait)
+        // moved up with it. (interactive-widget=resizes-visual does this on Android too.)
+        if (!document.body.style.height) {
+          var keepH = document.documentElement.clientHeight || window.innerHeight;
+          document.documentElement.style.height = document.body.style.height = keepH + "px";
+        }
         el.style.top = "2px"; // (right away, before the phone decides to scroll to it)
         el.__dashAt = "";
         if (!window.__dashNoScroll) {
@@ -61569,8 +61784,12 @@ function program() {
       if (window.__dashKeyboardOpen) {
         window.__dashKeyboardOpen = false;
         setTimeout(function () {
-          if (!window.__dashKeyboardOpen && window.__dashWideResize) {
-            window.__dashWideResize();
+          if (!window.__dashKeyboardOpen) {
+            document.documentElement.style.height = document.body.style.height = ""; // [v1.9]
+            window.scrollTo(0, 0);
+            if (window.__dashWideResize) {
+              window.__dashWideResize();
+            }
           }
         }, 350); // (after the keyboard has gone)
       }
@@ -61749,6 +61968,9 @@ function program() {
       }
       MOBILE.ptr[id] = b.id;
       mobileSync();
+      if (b.id === "jump") {
+        admAirJump(); // [v1.9] (a fresh press, like a key)
+      }
       return true;
     },
     move: function (id, cx, cy) {
@@ -61756,7 +61978,7 @@ function program() {
         return false;
       }
       var cur = MOBILE.ptr[id];
-      if (cur === "left" || cur === "right" || cur === "jump" || cur === null) {
+      if (cur === "left" || cur === "right" || cur === "jump" || cur === "down" || cur === null) {
         var w = mobileWorld(cx, cy);
         var b = mobileHit(w.x, w.y, 12);
         // slide between the arrows (or off them) without lifting the finger
@@ -62470,6 +62692,11 @@ function program() {
     });
   };
   var srvAskJoin = function srvAskJoin(party, pass, key, inviteTok) {
+    if (mpNameBlocked(mpMyName("Player"))) {
+      mpToast(MP_BLOCKED_MSG); // [v1.9]
+      MP.focus = "name";
+      return;
+    }
     MP.modal = null;
     mpStartJoin();
     var j = MP.join;
@@ -62668,6 +62895,11 @@ function program() {
     if (!name) {
       mpToast("Give your party a name.");
       MP.focus = "pname";
+      return;
+    }
+    if (mpNameBlocked(name) || mpNameBlocked(mpMyName("Host"))) {
+      mpToast(MP_BLOCKED_MSG); // [v1.9] (the party server says no too)
+      MP.focus = mpNameBlocked(name) ? "pname" : "name";
       return;
     }
     if (SRV.priv && !MP.fields.ppass) {
@@ -63091,7 +63323,7 @@ function program() {
         iv.dev = true;
         SRV.inviteNote = iv;
         SRV.inviteAt = Date.now();
-        sfx("playerJoin");
+        sfx("achievement"); // [v1.9] a golden ticket (see srvDrawInvite)
       }
       // [v1.5] invites from players (a developer's gets through Receive Invites: off)
       var pis = r.pinvites || [];
@@ -63103,7 +63335,7 @@ function program() {
         v.player = true;
         SRV.inviteNote = v;
         SRV.inviteAt = Date.now();
-        sfx("playerJoin");
+        sfx(v.dev ? "achievement" : "playerJoin");
         break;
       }
     }, function () {
@@ -63158,6 +63390,91 @@ function program() {
     }
     SRV.inviteNote = null;
   };
+  // [v1.9] A developer's invite: a golden ticket. Gold card with ticket notches, a
+  // torn-off stub line before JOIN, a shine that sweeps across and twinkling sparkles.
+  var srvTicketPath = function srvTicketPath(ctx, x, y, w, h) {
+    var r = 14,
+      n = 11,
+      my = y + h / 2;
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+    ctx.lineTo(x + w, my - n);
+    ctx.arc(x + w, my, n, -Math.PI / 2, Math.PI / 2, true);
+    ctx.lineTo(x + w, y + h - r);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    ctx.lineTo(x + r, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+    ctx.lineTo(x, my + n);
+    ctx.arc(x, my, n, Math.PI / 2, -Math.PI / 2, true);
+    ctx.lineTo(x, y + r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
+    ctx.closePath();
+  };
+  var srvGoldenTicket = function srvGoldenTicket(ctx, x, y, w, h) {
+    var now = Date.now();
+    ctx.save();
+    ctx.translate(4, 6); // shadow
+    srvTicketPath(ctx, x, y, w, h);
+    ctx.fillStyle = "rgba(0,0,0,0.25)";
+    ctx.fill();
+    ctx.restore();
+    ctx.save();
+    srvTicketPath(ctx, x, y, w, h);
+    var g = ctx.createLinearGradient(x, y, x + w * 0.6, y + h * 1.6);
+    g.addColorStop(0, "#fff4b8");
+    g.addColorStop(0.3, "#f6c445");
+    g.addColorStop(0.55, "#ffe27a");
+    g.addColorStop(0.8, "#e0a515");
+    g.addColorStop(1, "#c98a00");
+    ctx.fillStyle = g;
+    ctx.fill();
+    ctx.clip();
+    // the shine: a band of light sweeping across every 2.6 s
+    var t = now % 2600 / 2600,
+      sx = x - 160 + t * (w + 320);
+    var sg = ctx.createLinearGradient(sx - 70, y, sx + 70, y + h);
+    sg.addColorStop(0, "rgba(255,255,255,0)");
+    sg.addColorStop(0.5, "rgba(255,255,255,0.6)");
+    sg.addColorStop(1, "rgba(255,255,255,0)");
+    ctx.fillStyle = sg;
+    ctx.fillRect(x, y, w, h);
+    // an inner line, like a printed ticket
+    ctx.strokeStyle = "rgba(130,75,0,0.55)";
+    ctx.lineWidth = 2;
+    ctx.strokeRect(x + 9, y + 7, w - 18, h - 14);
+    // the stub: a dotted tear line before JOIN
+    ctx.setLineDash([4, 6]);
+    ctx.beginPath();
+    ctx.moveTo(x + w - 134, y + 12);
+    ctx.lineTo(x + w - 134, y + h - 22);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    // sparkles that twinkle in and out
+    for (var i = 0; i < 8; i++) {
+      var ph = (now / 900 + i * 0.29) % 1,
+        a = Math.sin(ph * Math.PI),
+        px = x + 24 + i * 197 % (w - 48),
+        py = y + 14 + i * 61 % (h - 30),
+        rr = 2 + a * 5;
+      ctx.fillStyle = "rgba(255,255,255," + (a * 0.95).toFixed(2) + ")";
+      ctx.beginPath();
+      ctx.moveTo(px, py - rr);
+      ctx.quadraticCurveTo(px, py, px + rr, py);
+      ctx.quadraticCurveTo(px, py, px, py + rr);
+      ctx.quadraticCurveTo(px, py, px - rr, py);
+      ctx.quadraticCurveTo(px, py, px, py - rr);
+      ctx.fill();
+    }
+    ctx.restore();
+    ctx.save();
+    srvTicketPath(ctx, x, y, w, h);
+    ctx.lineWidth = 5;
+    ctx.strokeStyle = "#000";
+    ctx.stroke();
+    ctx.restore();
+  };
   var srvDrawInvite = function srvDrawInvite() {
     var iv = SRV.inviteNote,
       closing = false,
@@ -63196,18 +63513,26 @@ function program() {
       ga = ctx.globalAlpha;
     ctx.globalAlpha = ga * __p.constrain(closing ? 1 - k : k * 2, 0, 1);
     var click = closing ? false : MP.click;
-    // card with a soft shadow
-    __p.noStroke();
-    __p.fill(0, 0, 0, 50);
-    __p.rect(x + 4, y + 6, w, h, 20);
-    __p.stroke(0);
-    __p.strokeWeight(5);
-    __p.fill(255);
-    __p.rect(x, y, w, h, 20);
+    // card with a soft shadow ([v1.9] a developer's invite is a golden ticket)
+    if (iv.dev) {
+      srvGoldenTicket(ctx, x, y, w, h);
+    } else {
+      __p.noStroke();
+      __p.fill(0, 0, 0, 50);
+      __p.rect(x + 4, y + 6, w, h, 20);
+      __p.stroke(0);
+      __p.strokeWeight(5);
+      __p.fill(255);
+      __p.rect(x, y, w, h, 20);
+    }
     // badge: the two Dashes on a coloured disc, gently bobbing
     var bob = Math.sin(Date.now() / 300) * 2;
     __p.noStroke();
-    __p.fill(iv.dev ? __p.color(255, 140, 0) : __p.color(0, 120, 255));
+    if (iv.dev) {
+      __p.fill(120, 70, 0); // (a dark gold ring round the disc)
+      __p.ellipse(x + 50, y + h / 2 - 6, 74, 74);
+    }
+    __p.fill(iv.dev ? __p.color(255, 200, 40) : __p.color(0, 120, 255));
     __p.ellipse(x + 50, y + h / 2 - 6, 66, 66);
     mpDashIcon(x + 41, y + h / 2 - 2 + bob, 26, __p.color(255, 0, 0));
     mpDashIcon(x + 60, y + h / 2 - 12 - bob, 26, __p.color(0, 120, 255));
@@ -63219,25 +63544,25 @@ function program() {
       ivSize = arcDashSize;
     arcAlign(__p.LEFT);
     arcSize(11);
-    __p.stroke(iv.dev ? __p.color(220, 110, 0) : __p.color(0, 110, 230));
-    arcText(iv.dev ? "INVITE FROM A DEVELOPER" : "PARTY INVITE", x + 96, y + 20);
+    __p.stroke(iv.dev ? __p.color(110, 55, 0) : __p.color(0, 110, 230));
+    arcText(iv.dev ? "GOLDEN TICKET" : "PARTY INVITE", x + 96, y + 20);
     arcAlign(ivAlign);
     arcSize(ivSize);
     __p.noStroke();
     __p.textAlign(__p.LEFT, __p.TOP);
     __p.textFont(mpSans, 16);
-    __p.fill(20);
+    __p.fill(iv.dev ? __p.color(70, 35, 0) : __p.color(20));
     var tw = w - 96 - 132;
-    var rows = mpTextWrap(from + " invited you to join " + party, tw, 0);
+    var rows = mpTextWrap(iv.dev ? "Developer " + from + " invited you to join " + party + "!" : from + " invited you to join " + party, tw, 0);
     for (var r = 0; r < rows.length && r < 3; r++) {
       __p.text(rows[r], x + 96, y + 32 + r * 19);
     }
     // time left
     var left = __p.constrain(1 - (Date.now() - shownAt) / INVITE_SHOW_MS, 0, 1);
     __p.noStroke();
-    __p.fill(230);
+    __p.fill(iv.dev ? __p.color(150, 95, 0, 120) : __p.color(230));
     __p.rect(x + 20, y + h - 14, w - 40, 5, 3);
-    __p.fill(iv.dev ? __p.color(255, 140, 0) : __p.color(0, 170, 90));
+    __p.fill(iv.dev ? __p.color(110, 55, 0) : __p.color(0, 170, 90));
     __p.rect(x + 20, y + h - 14, (w - 40) * left, 5, 3);
     // JOIN (it breathes a little to draw the eye)
     var pulse = 1 + Math.sin(Date.now() / 220) * 0.03;
@@ -63247,7 +63572,7 @@ function program() {
       jy = y + 26 - (jh - 48) / 2;
     var was = MP.click;
     MP.click = click;
-    if (mpButton(jx, jy, jw, jh, "JOIN", __p.color(0, 170, 90)) && !closing) {
+    if (mpButton(jx, jy, jw, jh, "JOIN", iv.dev ? __p.color(150, 60, 200) : __p.color(0, 170, 90)) && !closing) {
       srvInviteClose();
       MP.click = false;
       if (MP.active) {
