@@ -27357,12 +27357,29 @@ function program() {
   SAVE_TEMPLATE_W.musicVolume = 100;
   SAVE_TEMPLATE_W.sfxVolume = 100;
   var SaveW = makeSaveSystem(SAVE_TEMPLATE_W);
+  // [v1.10] The 1.10 layout ("uuuu..."): the 1.5 layout plus mpModes, the multiplayer
+  // modes played (bits 1 linked, 2 race, 4 relay, 8 freeze) and 16 for "Full House".
+  // (A "uuu" code's body never starts with "u", as above.) Older codes still load,
+  // with no modes played yet.
+  var SAVE_TEMPLATE_X = {};
+  for (var KeyX in SAVE_TEMPLATE_W) {
+    if (SAVE_TEMPLATE_W.hasOwnProperty(KeyX)) {
+      SAVE_TEMPLATE_X[KeyX] = SAVE_TEMPLATE_W[KeyX];
+    }
+  }
+  SAVE_TEMPLATE_X.mpModes = 0;
+  var SaveX = makeSaveSystem(SAVE_TEMPLATE_X);
+  var mpModesPlayed = 0; // [v1.10] (bits as above)
+  achievementStates.fullHouse = false; // [v1.10] (after the older layouts: saved in mpModes)
   // Read either kind of code; null if it isn't one.
   var savedPlayerName = "";
   var decodeAnySave = function decodeAnySave(str) {
     str = String(str || "").replace(/^\s+|\s+$/g, "");
     if (!str) {
       return null;
+    }
+    if (str.slice(0, 4) === "uuuu") {
+      return SaveX.load(str.slice(4)); // [v1.10]
     }
     if (str.slice(0, 3) === "uuu") {
       return SaveW.load(str.slice(3)); // [v1.5]
@@ -27600,6 +27617,15 @@ function program() {
       class: "General",
       locked: !achievementStates.emotionalSupport
     }, {
+      // [v1.10]
+      name: "Full House",
+      img: imgs.fullHouseIcon,
+      description: "Linked, raced, relayed and frozen.",
+      tutorial: "Play all 4 multiplayer modes.",
+      rarity: "Rare",
+      class: "General",
+      locked: !achievementStates.fullHouse
+    }, {
       // [v1.1] secret
       name: "That's new",
       img: imgs.orbitalCannonIcon,
@@ -27808,7 +27834,8 @@ function program() {
       "Pixel Perfect": "pixelPerfect",
       "So Long": "soLong",
       "Emotional Support": "emotionalSupport",
-      "That's new": "thatsNew"
+      "That's new": "thatsNew",
+      "Full House": "fullHouse"
     };
     var key = keyMap[achievementName];
     if (key && !achievementStates[key]) {
@@ -27881,7 +27908,8 @@ function program() {
       "Pixel Perfect": "pixelPerfect",
       "So Long": "soLong",
       "Emotional Support": "emotionalSupport",
-      "That's new": "thatsNew"
+      "That's new": "thatsNew",
+      "Full House": "fullHouse"
     };
     var syncVisibility = function syncVisibility(b) {
       if (b.name === "Parkour Champion" || b.name === "Poisonous" || b.name === "Really Pointy") {
@@ -27959,12 +27987,14 @@ function program() {
     data.allAreasComplete = allAreasComplete;
     data.allRunsComplete = allRunsComplete;
     data.speedruns = packTimes(levelTimes);
+    data.mpModes = (mpModesPlayed & 15) + (achievementStates.fullHouse ? 16 : 0); // [v1.10]
+    delete data.fullHouse; // (in mpModes)
     return data;
   };
   var generateSaveString = function generateSaveString() {
     var dataToPack = exportLiveGlobalsToObj();
     dataToPack.playerName = savePlayerName();
-    return "uuu" + SaveW.save(dataToPack); // [v1.5] (the newest layout)
+    return "uuuu" + SaveX.save(dataToPack); // [v1.10] (the newest layout)
   };
   var applyLoadedDataToGlobals = function applyLoadedDataToGlobals(data) {
     if (data === null || data === undefined) {
@@ -28028,6 +28058,10 @@ function program() {
       levelTimes = unpackTimes(data.speedruns);
       levelImproved = unpackImproved(data.speedruns);
     }
+    // [v1.10] multiplayer modes played and Full House (a code from before 1.10: none yet)
+    var mpm = Math.max(0, Math.floor(+data.mpModes || 0));
+    mpModesPlayed = mpm & 15;
+    achievementStates.fullHouse = !!(mpm & 16);
     // [v1.1] the player's name (the multiplayer screen picks it up)
     if (data.playerName) {
       savedPlayerName = data.playerName;
@@ -46764,6 +46798,80 @@ function program() {
         dash(390, 270, 230, 0, 120, 255);
       }
     },
+    fullHouseIcon: {
+      // [v1.10] the four multiplayer modes in their colours: LINKED (a chain), RACE (a
+      // chequered flag), RELAY (a baton changing hands) and FREEZE (a red light)
+      w: __p.width,
+      h: __p.height,
+      mImg: function mImg() {
+        __p.background(255);
+        __p.pushMatrix();
+        __p.translate(300, 300);
+        __p.scale(1.22); // (filling the badge)
+        __p.translate(-300, -300);
+        var tile = function (cx, cy, r, g, b) {
+          __p.stroke(0);
+          __p.strokeWeight(9);
+          __p.fill(r, g, b);
+          __p.rect(cx - 78, cy - 78, 156, 156, 34);
+          __p.noStroke();
+          __p.fill(255, 255, 255, 55);
+          __p.rect(cx - 66, cy - 68, 132, 52, 24); // (a shine)
+        };
+        tile(212, 212, 0, 160, 90);
+        tile(388, 212, 230, 110, 0);
+        tile(212, 388, 165, 70, 255);
+        tile(388, 388, 0, 160, 220);
+        // LINKED: two chain links
+        __p.noFill();
+        __p.stroke(255);
+        __p.strokeWeight(15);
+        __p.rect(158, 192, 66, 40, 20);
+        __p.rect(200, 192, 66, 40, 20);
+        // RACE: a chequered flag on a pole
+        __p.stroke(255);
+        __p.strokeWeight(9);
+        __p.line(346, 168, 346, 262);
+        __p.noStroke();
+        for (var fy = 0; fy < 3; fy++) {
+          for (var fx = 0; fx < 4; fx++) {
+            __p.fill((fx + fy) % 2 ? 40 : 255);
+            __p.rect(352 + fx * 17, 170 + fy * 17, 17, 17);
+          }
+        }
+        __p.noFill();
+        __p.stroke(255);
+        __p.strokeWeight(4);
+        __p.rect(352, 170, 68, 51);
+        // RELAY: a baton, with speed lines
+        __p.noStroke();
+        __p.fill(255);
+        __p.quad(170, 418, 186, 434, 254, 366, 238, 350);
+        __p.fill(255, 215, 80);
+        __p.quad(170, 418, 186, 434, 198, 422, 182, 406);
+        __p.quad(242, 378, 254, 366, 238, 350, 226, 362);
+        __p.stroke(255);
+        __p.strokeWeight(8);
+        __p.line(160, 380, 190, 350);
+        __p.line(168, 352, 186, 334);
+        __p.line(222, 442, 252, 412);
+        // FREEZE: a stoplight on red
+        __p.stroke(0);
+        __p.strokeWeight(6);
+        __p.fill(45, 45, 55);
+        __p.rect(362, 330, 52, 116, 14);
+        __p.noStroke();
+        __p.fill(255, 40, 40);
+        __p.ellipse(388, 356, 30, 30);
+        __p.fill(255, 120, 120);
+        __p.ellipse(383, 351, 9, 9);
+        __p.fill(80, 70, 40);
+        __p.ellipse(388, 389, 26, 26);
+        __p.fill(40, 70, 50);
+        __p.ellipse(388, 420, 26, 26);
+        __p.popMatrix();
+      }
+    },
     orbitalCannonIcon: {
       // [v1.1] the orbital cannon firing down
       w: __p.width,
@@ -57945,6 +58053,13 @@ function program() {
     if (MP.active && scene === "game" && mpCount() > 1 && !achievementStates.emotionalSupport) {
       unlockAchievement("Emotional Support");
     }
+    // [v1.10] Full House: play a level of every multiplayer mode (with someone)
+    if (MP.active && scene === "game" && mpCount() > 1 && !MP.spectating && MP_MODES.indexOf(MP.mode) >= 0) {
+      mpModesPlayed |= 1 << MP_MODES.indexOf(MP.mode);
+      if ((mpModesPlayed & 15) === 15 && !achievementStates.fullHouse) {
+        unlockAchievement("Full House");
+      }
+    }
     // health at the start of the frame (see mpGuardWaiting)
     MP.hpStart = p ? p.health : 0;
     if (MP.active && MP.spectating && scene === "game" && !MP.relayWait) {
@@ -63397,7 +63512,9 @@ function program() {
       vis: document.hidden ? 0 : 1,
       skin: srvSkinName(),
       lv: Math.max(0, Math.min(16, lvlUnlock - 1)),
-      won: allAreasComplete ? 1 : 0
+      won: allAreasComplete ? 1 : 0,
+      // [v1.10] the mode, while playing a multiplayer level (how much each mode is played)
+      md: MP.active && scene === "game" && mpCount() > 1 && MP_MODES.indexOf(MP.mode) >= 0 ? MP.mode : ""
     }).then(function (r) {
       SRV.helloBusy = false;
       SRV.online = typeof r.online === "number" ? r.online : SRV.online;

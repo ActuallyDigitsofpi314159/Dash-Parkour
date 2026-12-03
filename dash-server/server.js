@@ -606,7 +606,8 @@ function statRecount() {
 // [v1.9] how long each device really plays, its skin and how far it got, so a busy
 // day can be told apart from lots of 5-second visits. Playtime is the time between
 // hellos (every 10 s) while the game is on screen (a hidden tab doesn't count).
-const SKIN_MAX = 80; // different skin names kept (they come from the game)
+const SKIN_MAX = 80;
+const MP_MODES = ["linked", "race", "relay", "freeze"]; // [v1.10] // different skin names kept (they come from the game)
 function statPlay(h, d, was, now, game, extra) {
   if (!d.time) Object.assign(d, { time: {}, gameTime: 0, skinTime: {}, skinDev: {}, levels: 0, won: 0 });
   if (!pstats.prog) Object.assign(pstats, { prog: {}, won: {} });
@@ -615,6 +616,11 @@ function statPlay(h, d, was, now, game, extra) {
     const dt = Math.min(20, (now - was.seen) / 1000);
     d.time[h] = Math.round(((d.time[h] || 0) + dt) * 10) / 10;
     if (game) d.gameTime += dt;
+    // [v1.10] multiplayer playing time by mode (the game sends md while in a multiplayer level)
+    if (game && MP_MODES.includes(extra.md)) {
+      if (!d.modeTime) d.modeTime = {};
+      d.modeTime[extra.md] = Math.round(((d.modeTime[extra.md] || 0) + dt) * 10) / 10;
+    }
     if (extra.skin) {
       d.skinTime[extra.skin] = (d.skinTime[extra.skin] || 0) + dt;
     }
@@ -1465,7 +1471,7 @@ async function handle(req, res) {
     // [v1.7] (not listed under a developer's name)
     // [v1.9] vis: the game is on screen; skin, lv (levels beaten), won: for dash-party stats
     const skin = clean(body.skin, 24).replace(/[^\w '.!?-]/g, "");
-    const h = statHello(bdev, body.mp, body.game, { name: devName(hname) ? "" : hname, inv: body.inv !== 0 && body.inv !== false, banned, vis: body.vis !== 0 && body.vis !== false, skin, lv: body.lv, won: !!body.won });
+    const h = statHello(bdev, body.mp, body.game, { name: devName(hname) ? "" : hname, inv: body.inv !== 0 && body.inv !== false, banned, vis: body.vis !== 0 && body.vis !== false, skin, lv: body.lv, won: !!body.won, md: body.md });
     const out = { online: onlineNow().n };
     if (invite && Date.now() < invite.until && invite.fromDev !== bdev && parties.has(invite.party) && !banned && !(invite.skip && invite.skip.has(devHash(bdev)))) {
       out.invite = { id: invite.id, from: invite.from, party: invite.party, name: invite.name, token: invite.token };

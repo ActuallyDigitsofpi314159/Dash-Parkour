@@ -77,6 +77,14 @@ stats() {
         "   \(.n | pad(4)) players  \(if $all > 0 then ($t / $all * 100 | round) else 0 end | pad(3))%  \($k)")
       end ),
     "",
+    "  Multiplayer modes (last 7 days): share of multiplayer playing time",
+    ( [$tdays | .[-7:][] | .value.modeTime // {} | to_entries[]] | group_by(.key) | map({k: .[0].key, t: (map(.value) | add)}) as $mt |
+      ($mt | map(.t) | add // 0) as $all |
+      if $all == 0 then "   nothing yet (starts with v1.10)" else
+      (["linked", "race", "relay", "freeze"][] as $m | ($mt | map(select(.k == $m)) | .[0].t // 0) as $t |
+        "   \($m | ascii_upcase | . + (" " * (7 - length)))  \($t / $all * 100 | round | pad(3))%  \($t | mins | pad(5))  \("#" * ($t / $all * 30 | floor))")
+      end ),
+    "",
     "  How far players got (players with a minute or more):",
     ( .devices as $dv | (.prog // {} | with_entries(select($dv[.key] != null))) as $p | (.won // {} | with_entries(select($dv[.key] != null))) as $won | ($p | length) as $n |
       if $n == 0 then "   nothing yet" else
