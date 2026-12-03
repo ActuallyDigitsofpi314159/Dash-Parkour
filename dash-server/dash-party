@@ -38,6 +38,7 @@ stats() {
     "  Most at once ever:  \u001b[1m\(.peak.n)\u001b[0m  (\(.peak.at | when))",
     "  Most in multiplayer at once: \(.mpPeak.n)  (\(.mpPeak.at | when))",
     "  Different players since \(.since/1000 | strflocaltime("%b %-d")): \u001b[1m\(.devices | length)\u001b[0m",
+    "  \u001b[2m(A player counts after a minute of play that day: quick visits are left out. Days from before playtime was kept (v1.9) still count everyone.)\u001b[0m",
     "",
     "  Day          players  new  multiplayer  most at once  parties  joins",
     (.days | to_entries | sort_by(.key) | .[-14:] | reverse[] |
@@ -59,11 +60,11 @@ stats() {
     def median: sort | if length == 0 then 0 elif length % 2 == 1 then .[length / 2 | floor] else (.[length / 2 - 1] + .[length / 2]) / 2 end;
     ([.days | to_entries[] | select(.value.time)] | sort_by(.key)) as $tdays |
     "",
-    "  How long people played (time with the game on screen; starts with this update):",
+    "  How long people played (time with the game on screen; players with a minute or more):",
     if ($tdays | length) == 0 then "   nothing yet: it fills in as people play" else
-    "  Day          visits  under 1 min  1-10 min  10+ min  median  total  levels beaten  beat the game",
-    ($tdays | .[-14:] | reverse[] | .key as $k | .value as $d | ($d.time | [.[]]) as $t |
-      "  \($k)  \($t | length | pad(6))  \($t | map(select(. < 60)) | length | pad(11))  \($t | map(select(. >= 60 and . < 600)) | length | pad(8))  \($t | map(select(. >= 600)) | length | pad(7))  \($t | median | mins | pad(6))  \($t | add // 0 | mins | pad(5))  \($d.levels // 0 | pad(13))  \($d.won // 0 | pad(13))")
+    "  Day          players  1-10 min  10+ min  median  total  levels beaten  beat the game  quick visits (left out)",
+    ($tdays | .[-14:] | reverse[] | .key as $k | .value as $d | ($d.time | [.[]]) as $all | ($all | map(select(. >= 60))) as $t |
+      "  \($k)  \($t | length | pad(7))  \($t | map(select(. < 600)) | length | pad(8))  \($t | map(select(. >= 600)) | length | pad(7))  \($t | median | mins | pad(6))  \($t | add // 0 | mins | pad(5))  \($d.levels // 0 | pad(13))  \($d.won // 0 | pad(13))  \($all | map(select(. < 60)) | length | pad(23))")
     end,
     "",
     "  Skins (last 7 days): players who used each, and its share of playtime",
@@ -76,16 +77,13 @@ stats() {
         "   \(.n | pad(4)) players  \(if $all > 0 then ($t / $all * 100 | round) else 0 end | pad(3))%  \($k)")
       end ),
     "",
-    "  How far players got (every device seen since this update):",
-    ( (.prog // {}) as $p | (.won // {}) as $won | ($p | length) as $n |
-      ([.days[] | .time // {} | to_entries[] | select(.value >= 60) | .key] | unique) as $real |
-      ($real | map(select($p[.] != null))) as $realp |
+    "  How far players got (players with a minute or more):",
+    ( .devices as $dv | (.prog // {} | with_entries(select($dv[.key] != null))) as $p | (.won // {} | with_entries(select($dv[.key] != null))) as $won | ($p | length) as $n |
       if $n == 0 then "   nothing yet" else
       ( [range(1; 17)][] as $l | ($p | [.[] | select(. >= $l)] | length) as $c |
         "   beat level \($l | pad(2)):  \($c | pad(5))  (\($c / $n * 100 | round)%)  \("#" * ($c / $n * 30 | floor))" ),
       "",
-      "   Beat the game: \u001b[1m\($won | length)\u001b[0m of \($n) players (\(($won | length) / $n * 100 | round)%)",
-      "   Counting only players who played at least a minute: \($realp | map(select($won[.])) | length) of \($realp | length)\(if ($realp | length) > 0 then " (\(($realp | map(select($won[.])) | length) / ($realp | length) * 100 | round)%)" else "" end)"
+      "   Beat the game: \u001b[1m\($won | length)\u001b[0m of \($n) players (\(($won | length) / $n * 100 | round)%)"
       end )
   '
   echo

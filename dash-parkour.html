@@ -21363,6 +21363,7 @@ function program() {
     "y": 1.2,
     "z": 1.4,
     "|": 1,
+    "/": 1.1, // [v1.10] ("Type /rules in chat" lost its slash)
     " ": 1,
     "\n": 0
   };
@@ -21807,6 +21808,10 @@ function program() {
       case '|':
         glyphLine(x, y - s * 0.9, x, y + s * 0.6);
         return 1 * s;
+      case '/':
+        // [v1.10] a slash, the height of the capitals
+        glyphLine(x, y + s / 1.7, x + s * 0.7, y - s);
+        return 1.1 * s;
       //]
 
       case ' ':
@@ -21910,7 +21915,11 @@ function program() {
   var arcRasterGraphics = null,
     arcStyleSnapshot = {};
   function arcDrawCached(layout, x, y, s) {
-    if (layout.uses < 2 || typeof __p.__dashStyle !== "function" || typeof document === "undefined" || !isFinite(layout.width) || s <= 0 || typeof _s === "function" && __p.stroke !== _s) {
+    // ([v1.10] not while drawing into the offscreen art (beginArt). This asked whether
+    // stroke was still the original, and Dark Mode's colour wrapper (v1.6) replaces it
+    // for good: since then every letter of every menu was drawn stroke by stroke each
+    // frame, which took the Multiplayer screen down to 10 fps on a slow computer)
+    if (layout.uses < 2 || typeof __p.__dashStyle !== "function" || typeof document === "undefined" || !isFinite(layout.width) || s <= 0 || typeof pg !== "undefined" && pg && __p.stroke === pg.stroke) {
       return false;
     }
     var style = __p.__dashStyle(arcStyleSnapshot);
@@ -26400,7 +26409,7 @@ function program() {
       __p.cursor(__p.HAND);
     }
     // [v1.6] where it is, so a finger in Mobile mode can grab it (see __dashTouch.grabs)
-    sliderSpots.push({ x0: x - 10, x1: x + this.w + 10, y0: y - 8, y1: y + this.h + 8, f: __p.frameCount });
+    sliderSpots.push({ x0: x - 10, x1: x + this.w + 10, y0: y - 8, y1: y + this.h + 8, f: dashDrawN }); // [v1.10] (drawn frames)
     if (sliderSpots.length > 12) {
       sliderSpots.shift();
     }
@@ -38822,7 +38831,7 @@ function program() {
     }
     // [v1.6] a cutscene telling him where to look (this.look, set every frame it
     // applies: x and y about -1 .. 1, up and left being negative)
-    var lookAt = this.look && __p.frameCount - this.look.f <= 2 ? this.look : null;
+    var lookAt = this.look && __p.frameCount - this.look.f <= 2 * __p.max(1, gameRealDT) ? this.look : null; // ([v1.10] slow frames)
     if (lookAt) {
       ilx = lookAt.x;
       ily = lookAt.y;
@@ -38916,7 +38925,7 @@ function program() {
         // [v1.6] each Dash rolls by his own movement (every Sphere turned with
         // yours): one that isn't updated here (another player) rolls by how far
         // he moved since he was last drawn
-        if (__p.frameCount - (this.ballRotF || -9) > 2 && this !== fxDummy) {
+        if (__p.frameCount - (this.ballRotF || -9) > 2 * __p.max(1, gameRealDT) && this !== fxDummy) { // ([v1.10] slow frames: yours rolled twice)
           var bdx = this.ballLX === undefined ? 0 : this.x - this.ballLX;
           if (this.ballDF !== __p.frameCount && __p.abs(bdx) < 80) {
             this.ballRot = (this.ballRot || 0) + bdx * 2.6;
@@ -44170,7 +44179,7 @@ function program() {
   var backBtnAt = null;
   var overBackBtn = function overBackBtn() {
     var b = backBtnAt;
-    return !!b && __p.frameCount - b.f < 3 && __p.dist(worldMouseX, worldMouseY, b.x, b.y) < b.r;
+    return !!b && dashDrawN - b.f < 3 && __p.dist(worldMouseX, worldMouseY, b.x, b.y) < b.r;
   };
   var equipButton = function equipButton(x, y, s, skinId, btnIndex) {
     var isEquipped = currentSkin === skinId;
@@ -44449,7 +44458,7 @@ function program() {
 
     // Use the current animated size for the hover detection
     var hovered = __p.dist(worldMouseX, worldMouseY, x, y) < buttonStates.back / 2;
-    backBtnAt = { x: x, y: y, r: __p.max(buttonStates.back, baseSize) / 2 + 4, f: __p.frameCount };
+    backBtnAt = { x: x, y: y, r: __p.max(buttonStates.back, baseSize) / 2 + 4, f: dashDrawN }; // [v1.10] (drawn frames)
 
     // Update the size for this specific button
     buttonStates.back = animateButton(buttonStates.back, baseSize, hovered);
@@ -47066,6 +47075,12 @@ function program() {
   // Draw loop
   var redLightFreeze = false; // [v1.8]
   var playerFrame = 0;
+  // [v1.10] dashDrawN goes up by one for every frame drawn. "Was this drawn last frame?"
+  // checks use it: frameCount goes up by DT, 6 a frame at 10 fps, so on a slow device
+  // everything looked gone after every frame (pop-ups kept starting their fade-in
+  // again, many times a second). dashSlowDT: DT smoothed, how slowly frames come.
+  var dashDrawN = 0;
+  var dashSlowDT = 1;
   // run fn on the players' clock (on a red light: real time, the players' frame count)
   var withPlayerClock = function withPlayerClock(fn) {
     if (!redLightFreeze) {
@@ -47102,6 +47117,8 @@ function program() {
     // [PAUSE] In single player the Q menu pauses the game: game time stands
     // still (DT = 0, frame counter held) while the menu itself keeps animating.
     gameRealDT = DT;
+    dashDrawN++; // [v1.10]
+    dashSlowDT += (__p.constrain(DT, 0.5, 7.5) - dashSlowDT) * 0.15;
     gamePaused = !loading && scene === "game" && qMenuActive && !MP.active && !transitionActive && !levelEnd && !cutsceneIs && !p.gameOver;
     // [v1.7] a race someone else won: everyone else's game stands still while the
     // results show, and the camera goes to the winner
@@ -55893,6 +55910,7 @@ function program() {
     p.health = 0;
     p.hurtFrames = 15;
     MP.fzOutPend = true; // (until the death plays: past the red light's guard and Invincible)
+    MP.fzOutLife = MP.lifeN || 0; // [v1.10] (this life only: see mpFzTick)
   };
   var mpFzApply = function mpFzApply(m) {
     if (m.ses !== MP.session) {
@@ -55908,6 +55926,7 @@ function program() {
       s: m.s,
       ses: m.ses,
       at: Date.now(),
+      d: +m.d > 0 ? +m.d : 0, // [v1.10] how long it lasts (see mpFzTick: a red light that never ends)
       prev: was && was.ses === m.ses ? was.s : null // [v1.9] (he turns away again after a red light)
     };
     if (m.s === "red") {
@@ -55958,13 +55977,14 @@ function program() {
       el: !!m.el
     };
   };
-  var mpFzSend = function mpFzSend(s, n) {
+  var mpFzSend = function mpFzSend(s, n, d) {
     var msg = {
       t: "fz",
       id: 0,
       ses: MP.session,
       n: n,
-      s: s
+      s: s,
+      d: __p.round(d || 0)
     };
     mpBroadcast(msg);
     mpFzApply(msg);
@@ -55993,7 +56013,7 @@ function program() {
         s: "green",
         until: now + mpFzRand(4000, 8000)
       };
-      mpFzSend("green", H.n);
+      mpFzSend("green", H.n, H.until - now);
     } else if (now >= H.until) {
       H.n = MP.fzN = (MP.fzN || 0) + 1;
       if (H.s === "green") {
@@ -56013,20 +56033,25 @@ function program() {
         H.s = "green";
         H.until = now + mpFzRand(3000, 7500);
       }
-      mpFzSend(H.s, H.n);
+      mpFzSend(H.s, H.n, H.until - now);
     }
     if (H.judge && now >= H.judge.at) {
       var J = H.judge;
       H.judge = null;
-      var reps = MP.fzReps && MP.fzReps[J.n] || {};
+      // [v1.10] not once the red light is over (a host whose tab was in the background
+      // caught up late): the one who stopped last was knocked out on a green light
+      var stillRed = H.s === "red" && H.redN === J.n;
+      var reps = stillRed && MP.fzReps && MP.fzReps[J.n] || {};
       var anyOut = false,
         best = -1,
-        bestLp = -1;
+        bestLp = -1,
+        playing = 0;
       for (var id in reps) {
         var r = reps[id];
         if (!r.el) {
           continue;
         }
+        playing++;
         if (r.k) {
           anyOut = true;
         }
@@ -56042,12 +56067,24 @@ function program() {
           }
         }
       }
-      if (!anyOut) {
+      // [v1.10] "the last to stop" needs someone to compare with: on their own (the
+      // others finished, out or watching) a player was out for any press at all
+      if (!stillRed) {
+        // (nothing: see above)
+      } else if (!anyOut && best >= 0 && playing < 2) {
+        var okm = {
+          t: "sys",
+          x: "Red light: everyone stopped in time."
+        };
+        mpBroadcast(okm);
+        mpChatLine("", okm.x, -1);
+      } else if (!anyOut) {
         if (best >= 0) {
           var km = {
             t: "fzk",
             id: 0,
             ses: MP.session,
+            n: J.n,
             who: best
           };
           mpBroadcast(km);
@@ -56065,9 +56102,19 @@ function program() {
   };
   // every game: watch this player's keys on a red light
   var mpFzTick = function mpFzTick() {
+    // [v1.10] the host's next light never came (its tab in the background, where the
+    // game stops, or a lost link): the red light ends here after its time and a bit.
+    // It used to stay red, with the world frozen, until the host came back.
+    if (MP.fz && MP.fz.s === "red" && Date.now() - MP.fz.at > (MP.fz.d || 4500) + 1500) {
+      MP.fz = { n: MP.fz.n, s: "green", ses: MP.fz.ses, at: Date.now(), d: 0, prev: "red" };
+      mpFzSendReport();
+    }
     MP.fzWorld = mpFreezeWorld();
     if (MP.fzOutPend) {
-      if (!p || p.dead || p.deathTriggered || !mpFreezeOn()) {
+      // [v1.10] ...or the death has already played: with Instant Respawn (or away) a
+      // player dies and is back in the same frame, so this never saw them dead and
+      // knocked them out again every frame ("jamal died" many times a second)
+      if (!p || p.dead || p.deathTriggered || !mpFreezeOn() || (MP.lifeN || 0) !== MP.fzOutLife) {
         MP.fzOutPend = false;
       } else {
         p.health = 0; // (nothing brings them back before the death plays)
@@ -56078,7 +56125,13 @@ function program() {
       return;
     }
     var R = MP.fzRed;
-    var t = (Date.now() - MP.fz.at) / 1000;
+    // [v1.10] the 0.75 s count from when this player could first stop: the red light, or
+    // a new life during it (back from a death still holding a key: out at once, before)
+    if (mpFzEligible() && !R.out && (R.from === undefined || R.life !== (MP.lifeN || 0))) {
+      R.from = R.from === undefined ? MP.fz.at : Date.now();
+      R.life = MP.lifeN || 0;
+    }
+    var t = (Date.now() - (R.from === undefined ? MP.fz.at : R.from)) / 1000;
     if (!mpFzEligible()) {
       if (R.el && t >= FZ_GRACE + 0.05) {
         mpFzSendReport(); // [v1.9] (out or finished since: what they did still counts)
@@ -56459,6 +56512,23 @@ function program() {
         }
         return;
       case "sys":
+        // [v1.10] the same line over and over (a game stuck dying every frame, like the
+        // FREEZE bug in older versions): shown at most 3 times in 2 seconds
+        var sysNow = Date.now(),
+          SR = MP.sysRep || (MP.sysRep = {}),
+          sysKey = String(m.x).slice(0, 200),
+          sr = SR[sysKey];
+        if (!sr || sysNow - sr.at > 2000) {
+          for (var srk in SR) {
+            if (sysNow - SR[srk].at > 2000) {
+              delete SR[srk];
+            }
+          }
+          sr = SR[sysKey] = { at: sysNow, n: 0 };
+        }
+        if (++sr.n > 3) {
+          return;
+        }
         mpChatLine("", mpScrub(m.x), -1);
         return;
       case "st":
@@ -56679,7 +56749,8 @@ function program() {
         mpFzReport(m, fromId);
         return;
       case "fzk":
-        if ((m.id | 0) === 0 && m.ses === MP.session && m.who === MP.myId && MP.fzRed) {
+        // ([v1.10] only during that red light: a late one knocked a player out on green)
+        if ((m.id | 0) === 0 && m.ses === MP.session && m.who === MP.myId && MP.fzRed && MP.fz && MP.fz.s === "red" && MP.fz.n === MP.fzRed.n && (m.n === undefined || m.n === MP.fzRed.n)) {
           mpFzOut("moved last on a red light");
         }
         return;
@@ -58311,7 +58382,7 @@ function program() {
       h: h,
       masked: !!masked,
       at: __p.millis(),
-      frame: __p.frameCount // ([v1.10] "still on screen" counts frames: slow frames dropped the keyboard)
+      frame: dashDrawN // ([v1.10] "still on screen" counts drawn frames: slow frames dropped the keyboard)
     }; // [v1.1] mobile: a tap here opens the phone keyboard
     var hov = worldMouseX > x && worldMouseX < x + w && worldMouseY > y && worldMouseY < y + h;
     if (MP.click) {
@@ -58540,10 +58611,22 @@ function program() {
     arcAlign(__p.LEFT);
   };
   // A wrapped paragraph; "size" is roughly a normal text size. Returns its height.
+  // ([v1.10] the wrapped lines are remembered: working them out again every frame,
+  // measuring every word, was most of what was left of drawing the rules)
+  var mpWrapMemo = {},
+    mpWrapMemoN = 0;
   var mpParagraph = function mpParagraph(str, x, y, w, size, col) {
     var s = size * 0.52,
       lh = s * 2.35;
-    var lines = mpArcWrap(str, w, s);
+    var wk = w + "|" + s + "|" + str;
+    var lines = mpWrapMemo[wk];
+    if (!lines) {
+      if (++mpWrapMemoN > 400) {
+        mpWrapMemo = {};
+        mpWrapMemoN = 1;
+      }
+      lines = mpWrapMemo[wk] = mpArcWrap(str, w, s);
+    }
     for (var i = 0; i < lines.length; i++) {
       mpArcLine(lines[i], x, y + i * lh, s, col === undefined ? 40 : col);
     }
@@ -58662,8 +58745,9 @@ function program() {
     var a = A[id];
     // ([v1.10] "gone" means not drawn last frame: timed in milliseconds, a slow
     // frame on a stuttering device counted as closing and reopening, so the
-    // name box and CREATE PARTY panels kept popping in again)
-    var frame = __p.frameCount;
+    // name box and CREATE PARTY panels kept popping in again. Counted in drawn
+    // frames: frameCount jumps by several a frame on a slow device)
+    var frame = dashDrawN;
     if (!a || frame - a.frame > 2) {
       a = A[id] = {
         at: now
@@ -58674,7 +58758,9 @@ function program() {
     var k = __p.constrain((now - a.at) / 240, 0, 1);
     var c1 = 1.70158,
       back = 1 + (c1 + 1) * Math.pow(k - 1, 3) + c1 * Math.pow(k - 1, 2); // (ease out, a small overshoot)
-    var sc = 0.82 + 0.18 * back;
+    // ([v1.10] below about 24 fps only a fade: scaled text can't come from the cached
+    // bitmaps, and redrawing every letter while it grows took a slow device down to 10 fps)
+    var sc = dashSlowDT > 2.5 ? 1 : 0.82 + 0.18 * back;
     var ctx = __p.externals.context;
     mpPopStack.push(ctx.globalAlpha);
     __p.pushMatrix();
@@ -58695,7 +58781,7 @@ function program() {
     mpPopStack.push(ctx.globalAlpha);
     __p.pushMatrix();
     __p.translate(cx, cy);
-    __p.scale(0.84 + 0.16 * k);
+    __p.scale(dashSlowDT > 2.5 ? 1 : 0.84 + 0.16 * k); // [v1.10] (as mpPop)
     __p.translate(-cx, -cy);
     ctx.globalAlpha = mpPopStack[mpPopStack.length - 1] * k;
     return true;
@@ -58732,14 +58818,15 @@ function program() {
       for (var pi2 = 0; pi2 < parts.length; pi2++) {
         ty += parts[pi2] ? mpParagraph(parts[pi2], 84, ty, 432, 14, 40) + 4 : 10;
       }
-      if (mpButton(84, 500, 205, 48, M.yes, __p.color(0, 160, 90))) {
+      // ([v1.10] I AGREE on the right, Back on the left)
+      if (mpButton(311, 500, 205, 48, M.yes, __p.color(0, 160, 90))) {
         if (!M.keep) {
           MP.modal = null;
         }
         if (M.onYes) {
           M.onYes();
         }
-      } else if (mpButton(311, 500, 205, 48, M.no, __p.color(140))) {
+      } else if (mpButton(84, 500, 205, 48, M.no, __p.color(140))) {
         MP.modal = null;
         if (M.onNo) {
           M.onNo();
@@ -61864,7 +61951,7 @@ function program() {
     var R = MP.fieldRects || {};
     for (var k in R) {
       var f = R[k];
-      if (f && (f.frame >= __p.frameCount - 3 || f.at > __p.millis() - 400) && wx > f.x && wx < f.x + f.w && wy > f.y && wy < f.y + f.h) {
+      if (f && (f.frame >= dashDrawN - 3 || f.at > __p.millis() - 400) && wx > f.x && wx < f.x + f.w && wy > f.y && wy < f.y + f.h) {
         return k;
       }
     }
@@ -61884,7 +61971,7 @@ function program() {
       var R = MP.fieldRects || {};
       for (var key in R) {
         var f = R[key];
-        if (f && (f.frame >= __p.frameCount - 2 || f.at > __p.millis() - 250)) {
+        if (f && (f.frame >= dashDrawN - 2 || f.at > __p.millis() - 250)) {
           want[key] = f;
         }
       }
@@ -61932,7 +62019,7 @@ function program() {
       var w = mobileWorld(cx, cy);
       for (var i = 0; i < sliderSpots.length; i++) {
         var sp = sliderSpots[i];
-        if (__p.frameCount - sp.f <= 2 && w.x >= sp.x0 && w.x <= sp.x1 && w.y >= sp.y0 && w.y <= sp.y1) {
+        if (dashDrawN - sp.f <= 2 && w.x >= sp.x0 && w.x <= sp.x1 && w.y >= sp.y0 && w.y <= sp.y1) {
           return true;
         }
       }
@@ -63613,6 +63700,9 @@ function program() {
       try {
         srvTick();
       } catch (e) {}
+      try {
+        mpFzHostTick(); // [v1.10] FREEZE: the lights go on while the host is in another tab
+      } catch (e2) {}
     }
   }, 1000);
   // [v1.5] The relay (TURN) logins from the party server (none if it has no relay,

@@ -539,20 +539,69 @@ function statHello(dev, mp, game, extra) {
   online.set(h, { seen: now, mp: !!mp, game: !!game, name: extra.name || "", inv: extra.inv !== false, pid, banned: !!extra.banned });
   pstats.hellos++;
   const d = statDay(now);
-  if (!d.seen[h]) {
-    d.seen[h] = 1;
+  // [v1.10] seen today (a visit); it counts as a player in statReal, after a minute of play
+  d.seen[h] = 1;
+  if (mp) d.mpSeen[h] = 1;
+  statPlay(h, d, was, now, !!game, extra);
+  return h;
+}
+// [v1.10] a player counts (players, new players, multiplayer, skins and the different
+// players ever) once it has played a minute that day: quick visits are left out.
+// d.real: 1 counted, 2 counted in multiplayer too.
+const REAL_S = 60;
+function statReal(h, d, now) {
+  if (!d.real) d.real = {};
+  if (!d.real[h]) {
+    if (!d.time || (d.time[h] || 0) < REAL_S) return false;
+    d.real[h] = 1;
     d.players++;
     if (!pstats.devices[h]) {
       pstats.devices[h] = dayKey(now);
       d.newPlayers++;
     }
   }
-  if (mp && !d.mpSeen[h]) {
-    d.mpSeen[h] = 1;
+  if (d.mpSeen[h] && d.real[h] !== 2) {
+    d.real[h] = 2;
     d.mpPlayers++;
   }
-  statPlay(h, d, was, now, !!game, extra);
-  return h;
+  return true;
+}
+// [v1.10] once: the days that have playtime (since v1.9) counted again that way. Days
+// before that keep their counts (nobody knows how long those players stayed), and so
+// do devices seen on a day before playtime was kept that day.
+function statRecount() {
+  if (pstats.minPlay === REAL_S) return;
+  const keys = Object.keys(pstats.days).sort();
+  const devs = {};
+  for (const h in pstats.devices) {
+    const k = pstats.devices[h];
+    if (!(pstats.days[k] && pstats.days[k].time)) devs[h] = k;
+  }
+  for (const k of keys) {
+    const d = pstats.days[k];
+    if (!d.time) continue;
+    d.real = {};
+    d.players = d.mpPlayers = d.newPlayers = 0;
+    for (const h in d.seen) {
+      if (h in d.time && d.time[h] < REAL_S) continue; // (not in d.time: seen before the v1.9 update that day)
+      d.real[h] = d.mpSeen && d.mpSeen[h] ? 2 : 1;
+      d.players++;
+      if (d.real[h] === 2) d.mpPlayers++;
+      if (!devs[h]) {
+        devs[h] = k;
+        d.newPlayers++;
+      }
+    }
+    for (const sk in d.skinDev || {}) {
+      for (const h in d.skinDev[sk]) if (!d.real[h]) delete d.skinDev[sk][h];
+      if (!Object.keys(d.skinDev[sk]).length) delete d.skinDev[sk];
+    }
+  }
+  pstats.devices = devs;
+  pstats.minPlay = REAL_S;
+  try {
+    writeJson(STATS_FILE, pstats);
+  } catch (e) {}
 }
 // [v1.9] how long each device really plays, its skin and how far it got, so a busy
 // day can be told apart from lots of 5-second visits. Playtime is the time between
@@ -570,11 +619,12 @@ function statPlay(h, d, was, now, game, extra) {
       d.skinTime[extra.skin] = (d.skinTime[extra.skin] || 0) + dt;
     }
   } else if (!(h in d.time)) {
-    d.time[h] = 0; // opened today (still counts as a visit)
+    d.time[h] = 0; // opened today (a visit, not a player yet)
   }
-  // skin: which players used it today
+  const real = statReal(h, d, now);
+  // skin: which players used it today ([v1.10] players who played a minute)
   const sk = extra.skin;
-  if (sk && (d.skinDev[sk] || Object.keys(d.skinDev).length < SKIN_MAX)) {
+  if (real && sk && (d.skinDev[sk] || Object.keys(d.skinDev).length < SKIN_MAX)) {
     const ds = d.skinDev[sk] || (d.skinDev[sk] = {});
     ds[h] = 1;
   }
@@ -592,6 +642,7 @@ function statPlay(h, d, was, now, game, extra) {
     d.won++;
   }
 }
+statRecount();
 function onlineNow() {
   const now = Date.now();
   let n = 0, mp = 0, game = 0;
