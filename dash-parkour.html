@@ -28418,7 +28418,8 @@ function program() {
       return;
     }
     var rColor = badge.rarityColor;
-    __p.stroke(rColor);
+    // [v1.10] a Secret badge's colour is white: its title was invisible on the page
+    __p.stroke(badge.rarity === "Secret" ? __p.color(45, 35, 70) : rColor);
     arcAlign(__p.LEFT);
     arcSize(s);
     if (!badge.locked) {
@@ -63749,7 +63750,7 @@ function program() {
     arcAlign(__p.LEFT);
     arcSize(11);
     __p.stroke(iv.dev ? __p.color(110, 55, 0) : __p.color(0, 110, 230));
-    arcText(iv.dev ? "GOLDEN TICKET" : "PARTY INVITE", x + 96, y + 20);
+    arcText(iv.dev ? "You're Invited!" : "PARTY INVITE", x + 96, y + 20); // [v1.10] (the gold card says "golden ticket" by itself)
     arcAlign(ivAlign);
     arcSize(ivSize);
     __p.noStroke();
