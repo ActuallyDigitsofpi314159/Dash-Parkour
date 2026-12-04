@@ -50542,9 +50542,10 @@ function program() {
             }
             // [v5] The clock always runs (hidden until Runs are unlocked), so best
             // times are already recorded in the save code before you unlock them.
-            if (!levelEnd && !p.dead && !p.spawning) {
+            if (!levelEnd && !p.dead && !p.spawning && !mpHoldActive()) {
               // ([v1.6] stopped while you die and appear again, so instant respawn
-              // and short spawn animations are no faster)
+              // and short spawn animations are no faster; [v1.10] and while a
+              // multiplayer level waits at the start line)
               speedClock.update();
             }
             // [v1.7] no boss / Master HUD while the screen wipes to another X-4 part
@@ -50974,7 +50975,7 @@ function program() {
               speedClock.draw();
               __p.popMatrix();
             }
-            if (!levelEnd && !p.gameOver && !p.dead && !p.spawning) {
+            if (!levelEnd && !p.gameOver && !p.dead && !p.spawning && !mpHoldActive()) {
               speedClock.update();
             }
             // Fades while you are behind it so it never hides you
@@ -55102,9 +55103,13 @@ function program() {
       // ([v1.8] goSent stays set until the transition has finished: it was cleared
       // here, half way through, and a second "go" started the level again for
       // everyone else, with a new session)
-      MP.race = null;
+      // [v1.10] a result for this very level that came in while this game was still
+      // loading in stays: it was wiped here, and that player raced on alone
+      if (!(MP.race && MP.raceShownSes === MP.session)) {
+        MP.race = null;
+        MP.raceWinner = null;
+      }
       MP.raceDecided = false;
-      MP.raceWinner = null;
       MP.myHits = 0;
       // everyone waits at the start until all players have loaded, then a
       // shared 3-2-1 countdown starts the level for all at the same moment
@@ -55133,6 +55138,11 @@ function program() {
         mpChatLine("", "The host is still playing that level. Press WATCH at the top of the map to spectate it.", -1);
       }
       MP.spectating = false; // [v1.3] (back on the map: nobody spectates)
+      MP.relayWait = false; // [v1.10] (nor waits for a RELAY turn)
+      // [v1.10] the next level start sends its own "go". The host who left a level
+      // during the wait at the start and came straight back in sent none (this was
+      // only cleared after a frame in the level): alone in the level, the team on the map.
+      MP.goSent = false;
       if (MP.isHost && MP.lastScene === "game") {
         mpBroadcast({
           t: "map"
