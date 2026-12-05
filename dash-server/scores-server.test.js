@@ -308,3 +308,38 @@ test("it all survives a restart (saved to disk)", () => {
   const boards = JSON.parse(fs.readFileSync(path.join(process.env.DATA_DIR, "boards.json"), "utf8"));
   assert.ok(Object.keys(boards.wumpus).length >= 1);
 });
+test("a game going on survives a restart of the server", async () => {
+  const s = await call("/api/wumpus/start", { mode: "normal" }, kKey);
+  const g = s.j;
+  const before = JSON.stringify(wumpusOf(g.run));
+  S.saveRuns();
+  const file = path.join(process.env.DATA_DIR, "runs.json");
+  assert.ok(fs.existsSync(file));
+  S.runs.clear(); // (as if the server stopped)
+  S.loadRuns();
+  assert.ok(!fs.existsSync(file), "the saved games are read once, then the file goes");
+  assert.strictEqual(JSON.stringify(wumpusOf(g.run)), before, "the same cave");
+  const c = wumpusOf(g.run);
+  const d = ["u", "d", "l", "r"].find((d) => {
+    const [dx, dy] = { u: [0, -1], d: [0, 1], l: [-1, 0], r: [1, 0] }[d];
+    const x = c.px + dx, y = c.py + dy;
+    return x >= 1 && y >= 1 && x <= 6 && y <= 6 && !c.p.some((p) => p.x === x && p.y === y) && !c.w.some((w) => w.x === x && w.y === y);
+  });
+  const a = await call("/api/wumpus/act", { run: g.run, token: g.token, seq: 0, a: "m", d }, kKey);
+  assert.strictEqual(a.code, 200, JSON.stringify(a.j));
+  assert.strictEqual(a.j.seq, 1);
+});
+test("a round left alone ends after 30 minutes; after a win the streak waits 12 hours", async () => {
+  const { g } = await startUntilWin("normal", kKey);
+  const r = S.runs.get(g.run);
+  const mid = (await call("/api/wumpus/start", { mode: "normal" }, k2Key)).j;
+  const m = S.runs.get(mid.run);
+  const t = Date.now();
+  S.sweepRuns(t + 31 * 60000);
+  assert.ok(m.endedAt, "half-way through a round: ended");
+  assert.ok(!r.endedAt, "between rounds: still going");
+  S.sweepRuns(t + 11 * 3600000);
+  assert.ok(!r.endedAt);
+  S.sweepRuns(t + 12 * 3600000 + 60000);
+  assert.ok(r.endedAt);
+});

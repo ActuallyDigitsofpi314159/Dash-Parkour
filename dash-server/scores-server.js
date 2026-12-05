@@ -62,7 +62,7 @@ function flush() {
   dirty.clear();
 }
 setInterval(flush, 2000).unref();
-for (const sig of ["SIGTERM", "SIGINT"]) process.on(sig, () => { flush(); process.exit(0); });
+for (const sig of ["SIGTERM", "SIGINT"]) process.on(sig, () => { flush(); saveRuns(); process.exit(0); });
 
 const byKey = new Map(); // key hash -> player id
 const byName = new Map(); // lower-case name -> player id
@@ -199,14 +199,27 @@ function boardView(board, viewer, n) {
 // round half-way (or never coming back) ends the run too, so a hard cave can't be
 // skipped. Each win adds the mode's points; the player's board best follows the run.
 const runs = new Map(); // id -> { id, token, ip, pid, streak, round, cave, seq, last, endedAt }
-const RUN_IDLE = 30 * 60000, CLAIM_FOR = 15 * 60000, MAX_RUNS = 5000;
-setInterval(() => {
-  const t = now();
+// a round left alone for 30 minutes ends the streak; between rounds (after a win, on the
+// title screen) it waits 12 hours
+const RUN_IDLE = 30 * 60000, RUN_BETWEEN = 12 * 3600000, CLAIM_FOR = 15 * 60000, MAX_RUNS = 5000;
+// games going on survive a restart of the server: saved when it stops, read back (and the
+// file removed, so a crash later can't bring back an old cave) when it starts
+const RUNS_FILE = path.join(DATA_DIR, "runs.json");
+function saveRuns() {
+  try { writeJson(RUNS_FILE, [...runs.values()].map((r) => ({ ...r, lastOut: null }))); } catch (e) { log("SAVE FAILED runs", e.message); }
+}
+function loadRuns() {
+  for (const r of readJson(RUNS_FILE, [])) if (r && r.id && r.cave) runs.set(r.id, Object.assign(r, { lastOut: null }));
+  try { fs.unlinkSync(RUNS_FILE); } catch (e) {}
+}
+loadRuns();
+function sweepRuns(t = now()) {
   for (const [id, r] of runs) {
-    if (!r.endedAt && t - r.last > RUN_IDLE) endRun(r, "idle");
+    if (!r.endedAt && t - r.last > (r.cave.won ? RUN_BETWEEN : RUN_IDLE)) endRun(r, "idle");
     if (r.endedAt && t - r.endedAt > CLAIM_FOR) runs.delete(id);
   }
-}, 60000).unref();
+}
+setInterval(sweepRuns, 60000).unref();
 function endRun(r, why) {
   if (r.endedAt) return;
   r.endedAt = now();
@@ -461,4 +474,4 @@ if (require.main === module) {
   server.listen(PORT, HOST, () => log("D&K scores on http://" + HOST + ":" + PORT + PREFIX));
   admin.listen(ADMIN_PORT, "127.0.0.1", () => log("admin on 127.0.0.1:" + ADMIN_PORT));
 }
-module.exports = { server, admin, flush, DB, runs };
+module.exports = { server, admin, flush, DB, runs, saveRuns, loadRuns, sweepRuns };
