@@ -382,3 +382,146 @@ test("a round left alone ends after 30 minutes; after a win the streak waits 12 
   S.sweepRuns(t + 12 * 3600000 + 60000);
   assert.ok(r.endedAt);
 });
+
+// ---------------- Maze Man 2 ----------------
+const M = require("./scores-maze");
+const zlib = require("zlib");
+// plays a level the way the game moves (60 ticks a second, the same smoothing, positions on
+// the 1/1024 grid), walking the shortest way to the exit; the Larrys as the server has them
+function mazeBot(lv, seed, larrySeed) {
+  const w = M.generateLevel(lv, seed), Q = M.Q, T = M.TICK, r = M.CFG.playerRadius;
+  const start = [Math.floor(w.spawn.x), Math.floor(w.spawn.y)], key = (x, y) => y * w.w + x;
+  const prev = new Map([[key(...start), null]]), q = [start];
+  while (q.length) {
+    const [x, y] = q.shift();
+    if (w.g[key(x, y)] === 3) break;
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const nx = x + dx, ny = y + dy;
+      if (nx < 0 || ny < 0 || nx >= w.w || ny >= w.h || prev.has(key(nx, ny)) || (w.g[key(nx, ny)] !== 0 && w.g[key(nx, ny)] !== 3)) continue;
+      prev.set(key(nx, ny), [x, y]); q.push([nx, ny]);
+    }
+  }
+  const path = [];
+  for (let c = [w.exit.x, w.exit.y]; c; c = prev.get(key(...c))) path.unshift(c);
+  const rnd = M.rng(larrySeed);
+  let PX = Math.round(w.spawn.x * Q), PY = Math.round(w.spawn.y * Q), vx = 0, vy = 0, k = 1;
+  const P = { x: PX / Q, y: PY / Q }, steps = [];
+  let freeze = lv === 1 ? M.FREEZE_FIRST : M.FREEZE_NEXT;
+  for (let tick = 0; tick < 60 * 600; tick++) {
+    let tx = path[k][0] + 0.5, ty = path[k][1] + 0.5;
+    if (Math.hypot(tx - P.x, ty - P.y) < 0.12 && k < path.length - 1) { k++; tx = path[k][0] + 0.5; ty = path[k][1] + 0.5; }
+    const d = Math.hypot(tx - P.x, ty - P.y) || 1, mx = (tx - P.x) / d, my = (ty - P.y) / d;
+    const sm = 1 - Math.exp(-T * 16);
+    vx += (mx * M.CFG.playerSpeed - vx) * sm; vy += (my * M.CFG.playerSpeed - vy) * sm;
+    let nx = Math.round((P.x + vx * T) * Q); if (!w.free(nx / Q, P.y, r)) { nx = PX; vx = 0; }
+    let ny = Math.round((P.y + vy * T) * Q); if (!w.free(nx / Q, ny / Q, r)) { ny = PY; vy = 0; }
+    steps.push(nx - PX, ny - PY); PX = nx; PY = ny; P.x = PX / Q; P.y = PY / Q;
+    freeze--;
+    let caught = false;
+    if (freeze <= 0) for (const L of w.larrys) if (L.update(T, w, P, rnd)) caught = true;
+    if (caught) return { caught: true, steps: Int8Array.from(steps), tick };
+    const er = 0.32;
+    for (let yy = Math.floor(P.y - er); yy <= Math.floor(P.y + er); yy++)
+      for (let xx = Math.floor(P.x - er); xx <= Math.floor(P.x + er); xx++)
+        if (w.at(xx, yy) === 3) return { done: true, steps: Int8Array.from(steps), tick };
+  }
+  return { stuck: true, steps: Int8Array.from(steps) };
+}
+function mazeWin(lv) { // seeds the bot gets through
+  for (let i = 0; i < 400; i++) {
+    const seed = (Math.random() * 2 ** 32) >>> 0, ls = (Math.random() * 2 ** 32) >>> 0;
+    const b = mazeBot(lv, seed, ls);
+    if (b.done) return { seed, ls, b };
+  }
+  throw new Error("the bot couldn't finish level " + lv);
+}
+
+test("Maze Man 2 mazes follow the game's rules", () => {
+  for (let lv = 1; lv <= 30; lv++) {
+    const w = M.generateLevel(lv, (Math.random() * 2 ** 32) >>> 0);
+    assert.strictEqual(w.w, M.getMapSize(lv) + 2);
+    assert.strictEqual(w.larrys.length, M.getLarryCount(lv));
+    assert.strictEqual([...w.g].filter((v) => v === 3).length, 1);
+    assert.ok([...w.g].every((v) => v <= 3));
+    assert.strictEqual(w.g[Math.floor(w.spawn.y) * w.w + Math.floor(w.spawn.x)], 0);
+    // the same seed, the same maze
+    const s = (Math.random() * 2 ** 32) >>> 0;
+    assert.deepStrictEqual(M.generateLevel(lv, s).g, M.generateLevel(lv, s).g);
+  }
+});
+test("a Maze Man 2 level played by the rules checks out; cheats don't", () => {
+  const { seed, ls, b } = mazeWin(1);
+  const ok = M.replay(1, seed, ls, b.steps);
+  assert.ok(ok.ok, JSON.stringify(ok));
+  assert.strictEqual(ok.ticks, b.steps.length / 2);
+  // too fast: one step three times as long
+  const fast = Int8Array.from(b.steps); const i = 2 * 300; fast[i] *= 3; fast[i + 1] *= 3;
+  if (fast[i] || fast[i + 1]) assert.strictEqual(M.replay(1, seed, ls, fast).why, "too fast");
+  // stopping short of the exit
+  assert.strictEqual(M.replay(1, seed, ls, b.steps.slice(0, b.steps.length - 20)).why, "never reached the exit");
+  // through a wall at walking speed
+  const w = M.generateLevel(1, seed);
+  const wall = [[41, 0], [-41, 0], [0, 41], [0, -41]].find(([dx, dy]) => w.solid(w.spawn.x + Math.sign(dx), w.spawn.y + Math.sign(dy)));
+  const into = new Int8Array(400); for (let t = 0; t < 200; t++) { into[2 * t] = wall[0]; into[2 * t + 1] = wall[1]; }
+  assert.strictEqual(M.replay(1, seed, ls, into).why, "into a wall");
+  // another maze's steps don't fit this one
+  assert.ok(!M.replay(1, (seed + 1) >>> 0, ls, b.steps).ok);
+  // a Larry that caught the bot catches it in the replay too, at the same moment
+  for (let n = 0; n < 300; n++) {
+    const s2 = (Math.random() * 2 ** 32) >>> 0, l2 = (Math.random() * 2 ** 32) >>> 0, b2 = mazeBot(1, s2, l2);
+    if (!b2.caught) continue;
+    const r2 = M.replay(1, s2, l2, b2.steps);
+    assert.strictEqual(r2.why, "caught");
+    assert.strictEqual(r2.tick, b2.tick);
+    break;
+  }
+});
+test("Maze Man 2 through the server: levels count once they check out", async () => {
+  const n = await call("/api/name", { name: "Maze_Runner" });
+  const key = n.j.key;
+  // (play until the bot gets through a level 1 the server made)
+  let s, b;
+  for (let i = 0; i < 100; i++) {
+    s = await call("/api/maze/start", {}, key);
+    assert.strictEqual(s.code, 200, JSON.stringify(s.j));
+    const r = S.mazeRuns.get(s.j.run);
+    assert.deepStrictEqual(s.j.g, M.levelFor(1, r.seed, r.larrySeed).g);
+    assert.strictEqual(s.j.seed, r.larrySeed);
+    assert.ok(!("larrySeed" in s.j) && !JSON.stringify(s.j).includes(String(r.seed)), "the maze's seed stays on the server");
+    b = mazeBot(1, r.seed, r.larrySeed);
+    if (b.done) break;
+  }
+  assert.ok(b.done);
+  assert.strictEqual((await call("/api/board/maze", undefined, key)).j.me.s, 1);
+  const steps = Buffer.from(b.steps.buffer).toString("base64");
+  const d = await call("/api/maze/done", { run: s.j.run, token: s.j.token, level: 1, steps }, key);
+  assert.strictEqual(d.code, 200, JSON.stringify(d.j));
+  assert.strictEqual(d.j.level, 2);
+  assert.strictEqual(d.j.freeze, M.FREEZE_NEXT);
+  assert.strictEqual((await call("/api/board/maze", undefined, key)).j.me.s, 2);
+  const again = await call("/api/maze/done", { run: s.j.run, token: s.j.token, level: 1, steps }, key);
+  assert.deepStrictEqual(again.j, d.j, "a lost answer comes again");
+  // level 2 sent gzipped (as browsers that can do it send it)
+  const r = S.mazeRuns.get(s.j.run);
+  const b2 = mazeBot(2, r.seed, r.larrySeed);
+  if (b2.done) {
+    const z = zlib.gzipSync(Buffer.from(b2.steps.buffer)).toString("base64");
+    const d2 = await call("/api/maze/done", { run: s.j.run, token: s.j.token, level: 2, steps: z, z: 1 }, key);
+    assert.strictEqual(d2.j.level, 3);
+  }
+  // a cheated level ends the game's counting
+  const lv = S.mazeRuns.get(s.j.run).level;
+  const bad = await call("/api/maze/done", { run: s.j.run, token: s.j.token, level: lv, steps: Buffer.from(new Int8Array(10).fill(100).buffer).toString("base64") }, key);
+  assert.strictEqual(bad.code, 409);
+  assert.ok(bad.j.denied);
+  const after = await call("/api/maze/done", { run: s.j.run, token: s.j.token, level: lv, steps }, key);
+  assert.strictEqual(after.code, 409);
+  assert.strictEqual((await call("/api/board/maze", undefined, key)).j.me.s, b2.done ? 3 : 2);
+});
+test("a Maze Man 2 game played before setting a name can be claimed after", async () => {
+  const s = await call("/api/maze/start", {});
+  const n = await call("/api/name", { name: "Late_Mazer" });
+  const c = await call("/api/maze/claim", { run: s.j.run, token: s.j.token }, n.j.key);
+  assert.strictEqual(c.j.level, 1);
+  assert.strictEqual((await call("/api/board/maze", undefined, n.j.key)).j.me.s, 1);
+});

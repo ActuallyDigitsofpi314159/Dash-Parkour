@@ -21,7 +21,9 @@ const http = require("http");
 const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
+const zlib = require("zlib");
 const W = require("./scores-wumpus");
+const M = require("./scores-maze");
 
 const PORT = Number(process.env.PORT) || 8790;
 const ADMIN_PORT = Number(process.env.ADMIN_PORT) || 8791;
@@ -73,7 +75,8 @@ for (const p of Object.values(DB.players.list)) {
 
 // The boards: higher or lower is better. More games join later.
 const BOARDS = {
-  wumpus: { game: "Wumpus Hunt", what: "Longest win streak (points)", better: "high" }
+  wumpus: { game: "Wumpus Hunt", what: "Longest win streak (points)", better: "high" },
+  maze: { game: "Maze Man 2", what: "Highest level reached", better: "high" }
 };
 
 // ---------------- names ----------------
@@ -206,17 +209,29 @@ const RUN_IDLE = 30 * 60000, RUN_BETWEEN = 12 * 3600000, CLAIM_FOR = 15 * 60000,
 // file removed, so a crash later can't bring back an old cave) when it starts
 const RUNS_FILE = path.join(DATA_DIR, "runs.json");
 function saveRuns() {
-  try { writeJson(RUNS_FILE, [...runs.values()].map((r) => ({ ...r, lastOut: null }))); } catch (e) { log("SAVE FAILED runs", e.message); }
+  const strip = (m) => [...m.values()].map((r) => ({ ...r, lastOut: null }));
+  try { writeJson(RUNS_FILE, { wumpus: strip(runs), maze: strip(mazeRuns) }); } catch (e) { log("SAVE FAILED runs", e.message); }
 }
 function loadRuns() {
-  for (const r of readJson(RUNS_FILE, [])) if (r && r.id && r.cave) runs.set(r.id, Object.assign(r, { lastOut: null }));
+  const saved = readJson(RUNS_FILE, {});
+  const wl = Array.isArray(saved) ? saved : saved.wumpus || []; // (an array: before Maze Man 2)
+  for (const r of wl) if (r && r.id && r.cave) runs.set(r.id, Object.assign(r, { lastOut: null }));
+  for (const r of (Array.isArray(saved) ? [] : saved.maze || [])) if (r && r.id && r.level) mazeRuns.set(r.id, Object.assign(r, { lastOut: null }));
   try { fs.unlinkSync(RUNS_FILE); } catch (e) {}
 }
+// Maze Man 2: a run is one go from level 1 until a death. The server only learns of the
+// levels finished, so a run just stops when the player does: it's dropped after 6 hours.
+const mazeRuns = new Map(); // id -> { id, token, ip, pid, level, seed, larrySeed, last, endedAt, why }
+const MAZE_IDLE = 6 * 3600000;
 loadRuns();
 function sweepRuns(t = now()) {
   for (const [id, r] of runs) {
     if (!r.endedAt && t - r.last > (r.cave.won ? RUN_BETWEEN : RUN_IDLE)) endRun(r, "idle");
     if (r.endedAt && t - r.endedAt > CLAIM_FOR) runs.delete(id);
+  }
+  for (const [id, r] of mazeRuns) {
+    if (!r.endedAt && t - r.last > MAZE_IDLE) { r.endedAt = t; r.why = "idle"; }
+    if (r.endedAt && t - r.endedAt > CLAIM_FOR) mazeRuns.delete(id);
   }
 }
 setInterval(sweepRuns, 60000).unref();
@@ -229,10 +244,21 @@ function endRun(r, why) {
   const p = r.pid && DB.players.list[r.pid];
   r.recorded = p ? record("wumpus", p, r.streak) : false;
 }
-function runFor(body) {
-  const r = runs.get(String(body.run || ""));
+function runFor(body, map) {
+  const r = (map || runs).get(String(body.run || ""));
   return r && sameText(r.token, String(body.token || "")) ? r : null;
 }
+const seed32 = () => crypto.randomBytes(4).readUInt32BE(0);
+// a Maze Man 2 level as the game gets it (the next one after a level checks out)
+function mazeLevel(r) { return { run: r.id, ...M.levelFor(r.level, r.seed, r.larrySeed) }; }
+// the steps of a level: base64 of two signed bytes a tick, gzipped when the browser can
+function mazeSteps(b) {
+  let buf = Buffer.from(String(b.steps || ""), "base64");
+  if (b.z) buf = zlib.gunzipSync(buf, { maxOutputLength: MAZE_MAX_TICKS * 2 + 2 });
+  if (buf.length > MAZE_MAX_TICKS * 2) throw new Error("too long");
+  return new Int8Array(buf.buffer, buf.byteOffset, buf.length);
+}
+const MAZE_MAX_TICKS = 60 * 60 * 120; // (2 hours of play in one level)
 function caveOut(r, extra) {
   return { run: r.id, round: r.round, seq: r.seq, mode: r.cave.mode, streak: r.streak, ended: !!r.endedAt, ...W.view(r.cave), ...extra };
 }
@@ -244,12 +270,14 @@ function send(res, code, obj, origin) {
   res.writeHead(code, h);
   res.end(code === 204 ? undefined : JSON.stringify(obj));
 }
-function body(req) {
+function body(req, max) {
   return new Promise((ok) => {
-    let s = "";
-    req.on("data", (c) => { s += c; if (s.length > 4096) req.destroy(); });
-    req.on("end", () => { try { ok(JSON.parse(s || "{}") || {}); } catch (e) { ok({}); } });
-    req.on("error", () => ok({}));
+    let s = "", done = false;
+    const fin = (v) => { if (!done) { done = true; ok(v); } };
+    req.on("data", (c) => { s += c; if (s.length > (max || 4096)) { fin({}); req.destroy(); } });
+    req.on("end", () => { try { fin(JSON.parse(s || "{}") || {}); } catch (e) { fin({}); } });
+    req.on("error", () => fin({}));
+    req.on("close", () => fin({}));
   });
 }
 const clientIp = (req) => {
@@ -270,7 +298,7 @@ async function handle(req, res) {
   if (req.method === "OPTIONS") return send(res, 204, null, origin);
   if (over("req", ip, 1000, 10000)) return fail(429, "Too many requests. Slow down a little.");
 
-  if (req.method === "GET" && p0 === "/api/health") return ok({ ok: true, what: "D&K scores", players: Object.keys(DB.players.list).length, runs: runs.size });
+  if (req.method === "GET" && p0 === "/api/health") return ok({ ok: true, what: "D&K scores", players: Object.keys(DB.players.list).length, runs: runs.size + mazeRuns.size });
 
   const me = playerFor(req);
   if (req.method === "GET" && p0 === "/api/me") return ok({ player: pub(me) });
@@ -282,7 +310,7 @@ async function handle(req, res) {
     return ok(boardView(board, me, n));
   }
   if (req.method !== "POST") return fail(404, "Not found.");
-  const b = await body(req);
+  const b = await body(req, p0 === "/api/maze/done" ? 1600000 : 4096); // (a level's steps can be long)
 
   // ---- a name: make one, sign in with a passcode, or change yours ----
   if (p0 === "/api/name") {
@@ -409,6 +437,52 @@ async function handle(req, res) {
     if (r) endRun(r, "closed");
     return ok({ ok: true });
   }
+
+  // ---- Maze Man 2 ----
+  // a new go from level 1: the server makes the maze (reaching level 1 counts as level 1)
+  if (p0 === "/api/maze/start") {
+    if (over("runs", ip, 600, 3600000)) return fail(429, "Too many games from here. Try again later.");
+    if (mazeRuns.size >= MAX_RUNS) return fail(503, "Too busy right now. This game won't count.");
+    const r = { id: crypto.randomBytes(9).toString("base64url"), token: crypto.randomBytes(18).toString("base64url"), ip, pid: me ? me.id : 0, level: 1, seed: seed32(), larrySeed: seed32(), last: now(), endedAt: 0 };
+    mazeRuns.set(r.id, r);
+    if (me) record("maze", me, 1);
+    return ok({ ...mazeLevel(r), token: r.token });
+  }
+  // the exit of a level: its steps are replayed here; if they check out, the next level
+  if (p0 === "/api/maze/done") {
+    const r = runFor(b, mazeRuns);
+    if (!r) return fail(404, "This game isn't counted any more.", { gone: true });
+    const lv = Number(b.level);
+    if (lv === r.level - 1 && r.lastOut) return ok(r.lastOut); // (the same level again: its answer was lost)
+    if (r.endedAt) return fail(409, "This game doesn't count any more.", { gone: true });
+    if (lv !== r.level) return fail(409, "Out of step.", { level: r.level });
+    if (over("mazedone", r.id, 20, 60000) || over("mazedoneip", ip, 600, 3600000)) return fail(429, "Too fast.");
+    let steps;
+    try { steps = mazeSteps(b); } catch (e) { return fail(400, "Those steps can't be read."); }
+    const res = M.replay(r.level, r.seed, r.larrySeed, steps);
+    r.last = now();
+    if (!res.ok) {
+      // (a browser playing by the rules never gets here: the replay is the game itself)
+      r.endedAt = now(); r.why = "denied: " + res.why;
+      log("MAZE denied", r.id, "level", r.level, res.why, "at tick", res.tick, "of", steps.length >> 1);
+      return fail(409, "That level didn't check out, so this game doesn't count any more.", { denied: true, gone: true });
+    }
+    r.level++;
+    r.seed = seed32(); r.larrySeed = seed32();
+    const p = r.pid && DB.players.list[r.pid];
+    if (p) record("maze", p, r.level);
+    r.lastOut = { ...mazeLevel(r), checked: res.ticks, endLarrys: res.larrys };
+    return ok(r.lastOut);
+  }
+  // after a game: "set a username to put this on the leaderboard"
+  if (p0 === "/api/maze/claim") {
+    if (!me) return fail(401, "Set a name first.");
+    const r = runFor(b, mazeRuns);
+    if (!r) return fail(404, "That game is too old to count now.");
+    if (r.pid && r.pid !== me.id) return fail(409, "That game already counted for another name.");
+    r.pid = me.id;
+    return ok({ level: r.level, recorded: record("maze", me, r.level) });
+  }
   return fail(404, "Not found.");
 }
 
@@ -433,7 +507,7 @@ const admin = http.createServer(async (req, res) => {
   const b = req.method === "POST" ? await body(req) : {};
   const a = url.pathname;
   if (a === "/status") {
-    return reply(200, { players: Object.keys(DB.players.list).length, hidden: Object.values(DB.players.list).filter((p) => p.hide).length, runs: runs.size, boards: Object.fromEntries(Object.keys(BOARDS).map((k) => [k, Object.keys(DB.boards[k] || {}).length])) });
+    return reply(200, { players: Object.keys(DB.players.list).length, hidden: Object.values(DB.players.list).filter((p) => p.hide).length, runs: runs.size, mazeRuns: mazeRuns.size, boards: Object.fromEntries(Object.keys(BOARDS).map((k) => [k, Object.keys(DB.boards[k] || {}).length])) });
   }
   if (a === "/board") {
     const board = String(url.searchParams.get("b") || "wumpus");
@@ -484,4 +558,4 @@ if (require.main === module) {
   server.listen(PORT, HOST, () => log("D&K scores on http://" + HOST + ":" + PORT + PREFIX));
   admin.listen(ADMIN_PORT, "127.0.0.1", () => log("admin on 127.0.0.1:" + ADMIN_PORT));
 }
-module.exports = { server, admin, flush, DB, runs, saveRuns, loadRuns, sweepRuns };
+module.exports = { server, admin, flush, DB, runs, mazeRuns, saveRuns, loadRuns, sweepRuns };

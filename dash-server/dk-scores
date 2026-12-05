@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # dk-scores: look after the D&K leaderboards (the scores server on this Pi).
 #   dk-scores                    players, boards and games going on now
-#   dk-scores top [BOARD]        a board's top 100 (BOARD: wumpus; hidden players marked)
+#   dk-scores top [BOARD]        a board's top 100 (BOARD: wumpus, maze; hidden players marked)
 #   dk-scores players [TEXT]     players (whose names contain TEXT)
 #   dk-scores rename NAME NEW    give a player another name (their scores stay)
 #   dk-scores hide NAME          hide-ban: their scores only show to themselves
@@ -30,7 +30,7 @@ case "${1:-}" in
   "")
     j="$(get /status)" || { echo "${R}The scores server isn't answering.${N} Try: sudo systemctl restart dk-scores"; exit 1; }
     echo "${B}D&K scores${N}"
-    printf '%s' "$j" | jq -r '"  Players: \(.players)  (\(.hidden) hidden)\n  Games going on (Wumpus Hunt): \(.runs)\n  Boards: " + ([.boards | to_entries[] | "\(.key) (\(.value))"] | join(", "))' ;;
+    printf '%s' "$j" | jq -r '"  Players: \(.players)  (\(.hidden) hidden)\n  Games going on: Wumpus Hunt \(.runs), Maze Man 2 \(.mazeRuns // 0)\n  Boards: " + ([.boards | to_entries[] | "\(.key) (\(.value))"] | join(", "))' ;;
   top)
     get "/board?b=${2:-wumpus}" | jq -r "$when"' .rows | to_entries[] | "  \(.key + 1 | tostring | (" " * (3 - length)) + .).  \(.value.name)\(if .value.hide then " (hidden)" else "" end)  \(.value.s)  \(.value.at | when)"' ;;
   players)

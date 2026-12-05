@@ -115,13 +115,13 @@ if [ "$NET" = up ] && [ -d "$APP/repo/.git" ] && [ $((now - last)) -ge 900 ]; th
   # the leaderboards the same way (a restart keeps the games going on)
   if systemctl is-enabled --quiet dk-scores 2>/dev/null; then
     changed=no
-    for f in scores-server.js scores-wumpus.js; do
+    for f in scores-server.js scores-wumpus.js scores-maze.js; do
       [ -f "$APP/repo/dash-server/$f" ] && ! cmp -s "$APP/repo/dash-server/$f" "$APP/$f" && changed=yes
     done
     if [ "$changed" = yes ]; then
-      if node --check "$APP/repo/dash-server/scores-server.js" 2>/dev/null && node --check "$APP/repo/dash-server/scores-wumpus.js" 2>/dev/null; then
-        install -m 644 "$APP/repo/dash-server/scores-server.js" "$APP/scores-server.js" &&
-          install -m 644 "$APP/repo/dash-server/scores-wumpus.js" "$APP/scores-wumpus.js" &&
+      ok=yes; for f in scores-server.js scores-wumpus.js scores-maze.js; do node --check "$APP/repo/dash-server/$f" 2>/dev/null || ok=no; done
+      if [ "$ok" = yes ]; then
+        for f in scores-server.js scores-wumpus.js scores-maze.js; do install -m 644 "$APP/repo/dash-server/$f" "$APP/$f"; done &&
           systemctl restart dk-scores && note "UPDATE new leaderboards server installed"
       else
         note "PROBLEM the new leaderboards server on GitHub has a mistake in it, kept the old one"
