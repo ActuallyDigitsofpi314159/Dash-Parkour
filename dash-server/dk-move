@@ -33,7 +33,7 @@ step() { printf '\n%s%s%s\n' "$B" "$*" "$N"; }
 LOG=/var/log/dk-move.log
 note() { echo "$(date '+%F %T') $*" | sudo tee -a "$LOG" >/dev/null; }
 
-MAINT_TEXT="Sorry, we are currently updating the Digits & Kineto server. Please stand by for about a minute as it finishes."
+MAINT_TEXT="Updating the D&K server, please stand by. This will take about a minute."
 
 # ---------------- what there is to move ----------------
 # Units: moved only if this Pi has them; started on the new Pi only if enabled here.

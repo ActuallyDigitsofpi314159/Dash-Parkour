@@ -438,7 +438,7 @@ What the new Pi needs: Raspberry Pi OS, a name different from the old Pi's (for 
 
 What `switch` does:
 
-1. Players see "Sorry, we are currently updating the Digits & Kineto server. Please stand by for about a minute as it finishes." The party server saves once more and stops saving.
+1. Players see "Updating the D&K server, please stand by. This will take about a minute." The party server saves once more and stops saving.
 2. The watchdog, the console commands, the email sender and the leaderboards stop on the old Pi, so nothing writes or sends twice.
 3. The last changes are copied.
 4. The new Pi starts. If it doesn't answer, everything goes back to the old Pi by itself.

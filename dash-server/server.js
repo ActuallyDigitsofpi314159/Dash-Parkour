@@ -2160,7 +2160,7 @@ function adminAction(res, who, body) {
 // and from that moment nothing is saved: the copy the other Pi takes over stays exact.
 // Removing the file (dk-move back) turns it off again.
 const MAINT_FILE = path.join(DATA_DIR, "maintenance");
-const MAINT_TEXT = "Sorry, we are currently updating the Digits & Kineto server. Please stand by for about a minute as it finishes.";
+const MAINT_TEXT = "Updating the D&K server, please stand by. This will take about a minute.";
 let maint = "";
 function maintCheck() {
   let txt = null;

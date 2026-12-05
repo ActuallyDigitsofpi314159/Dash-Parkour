@@ -21,7 +21,7 @@ KH=/etc/dk-backup.known_hosts
 ALIAS=dk-backup-new-pi                        # the new Pi is known by its key, whatever its address
 LOGF=/var/log/dk-backup.log
 LAN='10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fe80::/10,fd00::/8'
-MAINT_TEXT="Sorry, we are currently updating the Digits & Kineto server. Please stand by for about a minute as it finishes."
+MAINT_TEXT="Updating the D&K server, please stand by. This will take about a minute."
 B=$'\e[1m'; D=$'\e[2m'; R=$'\e[31m'; G=$'\e[32m'; Y=$'\e[33m'; N=$'\e[0m'
 die() { printf '%s%s%s\n' "$R" "$*" "$N" >&2; exit 1; }
 log() { echo "$(date '+%F %T') $*" >> "$LOGF"; }
