@@ -1044,3 +1044,74 @@ test("DASH: a time from before setting a name, its recording, and the totals", a
     assert.ok((await call("/api/board/dash-a3", undefined, key)).j.me);
   } finally { clockOff(); }
 });
+
+// ---------------- the admins' usernames, hidden minimums, saved progress ----------------
+test("Kineto's username exists from the start; its passcode is the admin code", async () => {
+  assert.ok(Object.values(S.DB.players.list).some((p) => p.name === "Kineto" && p.adminPass));
+  let r = await call("/api/name", { name: "kineto" });
+  assert.strictEqual(r.code, 409);
+  assert.strictEqual(r.j.pass, true);
+  r = await call("/api/name", { name: "Kineto", pass: "not-the-code" });
+  assert.strictEqual(r.code, 403);
+  r = await call("/api/name", { name: "Kineto", pass: ADMIN_KEY });
+  assert.strictEqual(r.code, 200);
+  assert.deepStrictEqual(r.j.player, { name: "Kineto", pass: true });
+  r = await call("/api/pass", { pass: "something" }, r.j.key);
+  assert.strictEqual(r.code, 400, "the admin code stays the passcode");
+});
+test("DASH: a time under the level's hidden minimum waits for review, flagged; only an admin key shows the minimum", async () => {
+  clockOn();
+  const fake = [];
+  try {
+    // 20 faster players: this time isn't top 20, but it's under the minimum
+    for (let i = 0; i < 20; i++) {
+      const id = 90000 + i;
+      S.DB.players.list[id] = { id, name: "Fast_" + i, lc: "fast_" + i, keys: [], at: 1, dashWon: 1 };
+      (S.DB.boards["dash-3"] = S.DB.boards["dash-3"] || {})[id] = [1000 + i, 1];
+      fake.push(id);
+    }
+    assert.strictEqual((await adm("/min", { board: "dash-3", ms: 600000 })).j.min["1-3"], 600000);
+    const key = await named("Under_Min");
+    const s = await call("/api/timed/start", { game: "dash" }, key);
+    const P = dashPlayer(s, key);
+    await P.ev("go", null, { level: 2, w: 1 });
+    const L = require("./scores-dash").LEVELS[2];
+    await P.run([L.portal[0], L.portal[1] - 30], 380);
+    const g = await P.ev("goal", P.at(), { level: 2, w: 1 });
+    assert.ok(g.j.pending && g.j.rec, JSON.stringify(g.j));
+    const e = S.DB.review.list[g.j.rec];
+    assert.strictEqual(e.under, true);
+    assert.ok(!("under" in (await call("/api/dash/rec/" + e.id)).j), "the public view doesn't say");
+    assert.strictEqual((await call("/api/dash/review-info", { id: e.id, admin: "nope-nope-nope" })).code, 403);
+    const info = (await call("/api/dash/review-info", { id: e.id, admin: ADMIN_KEY })).j;
+    assert.deepStrictEqual(info, { min: 600000, under: true, first: false });
+    assert.ok((await adm("/pending")).j.runs.some((x) => x.id === e.id && x.under));
+    // approved anyway: on the board
+    assert.strictEqual((await call("/api/dash/review", { id: e.id, ok: true, admin: ADMIN_KEY })).j.recorded, true);
+    await adm("/min", { board: "dash-3", ms: 0 });
+    assert.strictEqual((await adm("/min")).j.min["1-3"], 0);
+  } finally {
+    clockOff();
+    for (const id of fake) { delete S.DB.players.list[id]; delete S.DB.boards["dash-3"][id]; }
+  }
+});
+test("saved progress: the same on every device with the name, never overwritten by an older copy", async () => {
+  assert.strictEqual((await call("/api/save/dash")).code, 401);
+  let r = await call("/api/name", { name: "Two_Devices", pass: "pass1234" });
+  const k1 = r.j.key;
+  assert.deepStrictEqual((await call("/api/save/dash", undefined, k1)).j, { data: null, v: 0 });
+  assert.strictEqual((await call("/api/save", { game: "dash", data: "uuuuAAAA", base: 0 }, k1)).j.v, 1);
+  // the second device signs in: it gets the first one's save
+  const k2 = (await call("/api/name", { name: "Two_Devices", pass: "pass1234" }, undefined, "10.9.9.9")).j.key;
+  assert.deepStrictEqual((await call("/api/save/dash", undefined, k2)).j, { data: "uuuuAAAA", v: 1 });
+  assert.strictEqual((await call("/api/save", { game: "dash", data: "uuuuBBBB", base: 1 }, k2)).j.v, 2);
+  // the first device, still on version 1: told about version 2 instead (to combine them)
+  r = await call("/api/save", { game: "dash", data: "uuuuCCCC", base: 1 }, k1);
+  assert.strictEqual(r.code, 409);
+  assert.deepStrictEqual([r.j.data, r.j.v], ["uuuuBBBB", 2]);
+  assert.strictEqual((await call("/api/save", { game: "dash", data: "uuuuBBCC", base: 2 }, k1)).j.v, 3);
+  // limits
+  assert.strictEqual((await call("/api/save", { game: "maze", data: "x".repeat(600), base: 0 }, k1)).code, 400);
+  assert.strictEqual((await call("/api/save", { game: "nope", data: "x", base: 0 }, k1)).code, 400);
+  assert.strictEqual((await call("/api/save", { game: "maze", data: "12", base: 0 }, k1)).j.v, 1);
+});

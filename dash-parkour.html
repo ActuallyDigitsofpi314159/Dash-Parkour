@@ -46246,7 +46246,7 @@ function program() {
   var DKV = {
     id: "", on: false, view: null, R: null, t: 0, total: 0, playing: false, speed: 1, last: 0,
     ghost: null, shown: false, st: null, flipAt: 0, wasDead: false, wasSpn: false, seeked: true,
-    el: null, drag: false, done: false, busy: false, arm: null, shownText: {}
+    el: null, drag: false, done: false, busy: false, arm: null, shownText: {}, minKey: "", minLine: ""
   };
   var dkPlaying = function dkPlaying() {
     return !loading && scene === "game" && !qMenuActive && !gamePaused && !transitionActive && !(typeof MP !== "undefined" && MP.active && MP.spectating) && !DKV.on;
@@ -46543,7 +46543,7 @@ function program() {
     var shown = c ? c.shown : j.shown;
     var line = "Leaderboard: " + tx(j.ms);
     if (pending) {
-      line += ", a top-20 time:\nit shows once Digits or Kineto watch it";
+      line += ", waiting for review:\nit shows once Digits or Kineto watch it";
     } else if (j.recorded || c && c.recorded && c.recorded.indexOf("dash-" + (R.lv + 1)) >= 0) {
       line += ", your best!";
     } else if (j.best) {
@@ -46555,7 +46555,8 @@ function program() {
     return line;
   };
   // [v1.11] D&K leaderboards: watching a run to review it (?review=ID, the link in the
-  // phone notice Digits and Kineto get for a top-20 time). The recording plays in its
+  // phone notice Digits and Kineto get for a top-20 time, or one under its level's hidden
+  // minimum). The recording plays in its
   // level: the Dash you see is the recorded one (yours waits hidden at the start, like a
   // multiplayer spectator's), the camera follows it, and the enemies and the boss go
   // after it. Only Dash (where, how big, which way, dead or not) is recorded, 20 times a
@@ -46591,6 +46592,7 @@ function program() {
     window.DKScores.call("/dash/rec/" + encodeURIComponent(DKV.id), undefined, 30000).then(function (v) {
       DKV.view = v;
       dkvInfo();
+      dkvMinInfo(""); // (an admin key this device keeps for the game, if there is one)
       if (!v.data) {
         dkvMsg("Its recording hasn't arrived (yet). You can still approve or deny it.");
         return;
@@ -46940,7 +46942,9 @@ function program() {
     E.key.type = "password";
     E.key.placeholder = "DASH admin key";
     E.key.autocomplete = "off";
-    E.key.style.display = "none";
+    E.key.onchange = function () {
+      dkvMinInfo(E.key.value.trim());
+    };
     E.ok = dkvMk("button", "ok", "Approve", act);
     E.no = dkvMk("button", "no", "Deny", act);
     E.leave = dkvMk("a", "", "Play DASH Parkour", act);
@@ -46954,8 +46958,12 @@ function program() {
     };
     E.key.onkeydown = function (e) {
       e.stopPropagation();
-      if (e.key === "Enter" && DKV.arm !== null) {
-        dkvDecide(DKV.arm);
+      if (e.key === "Enter") {
+        if (DKV.arm !== null) {
+          dkvDecide(DKV.arm);
+        } else {
+          dkvMinInfo(E.key.value.trim());
+        }
       }
     };
     var bar = dkvMk("div", "", undefined, document.body);
@@ -47070,9 +47078,41 @@ function program() {
     if (!V.won) {
       t2 += "\nThey haven't beaten the game yet: their times show once they do.";
     }
+    if (DKV.minLine) {
+      t2 += "\n" + DKV.minLine;
+    }
     E.t2.style.whiteSpace = "pre-line";
     dkvSet(E.t2, t2);
     dkvButtons();
+  };
+  // [v1.11] each level's minimum time is kept on the server only (never shown to
+  // players): with an admin key, a run that would be #1, or one faster than its level's
+  // minimum, shows the minimum here
+  var dkvMinInfo = function dkvMinInfo(key) {
+    if (!key) {
+      try {
+        key = window.localStorage.getItem("dashparkour-mod-key") || "";
+      } catch (e) {}
+    }
+    if (!key || !DKV.view || DKV.done || DKV.minKey === key) {
+      return;
+    }
+    DKV.minKey = key;
+    window.DKScores.call("/dash/review-info", {
+      id: DKV.id,
+      admin: key
+    }).then(function (j) {
+      var tx = window.DKScores.time;
+      DKV.minLine = j.under ? "FASTER THAN THE LEVEL'S MINIMUM (" + tx(j.min) + ")!" : !j.first ? "" : j.min ? "The level's minimum: " + tx(j.min) : "The level has no minimum yet.";
+      if (DKV.view && !DKV.done) {
+        dkvInfo();
+      }
+    }, function (e) {
+      DKV.minKey = "";
+      if (e && e.code === 403) {
+        dkvMsg(e.error || "That isn't a DASH admin key.");
+      }
+    });
   };
   // the marks on the bar: what happened when (a tap goes to just before it)
   var DKV_MARKS = {
@@ -47174,7 +47214,6 @@ function program() {
       } catch (e) {}
     }
     if (!key) {
-      E.key.style.display = "";
       E.key.focus();
       dkvMsg("Type your DASH admin key, then " + (ok ? "Approve" : "Deny") + " again.");
       return;
@@ -47200,11 +47239,85 @@ function program() {
         dkvLeave(true);
       } else if (e && e.code === 403) {
         E.key.value = "";
-        E.key.style.display = "";
         E.key.focus();
       }
       dkvButtons();
       dkvMsg(e && e.error || "Couldn't send that.");
+    });
+  };
+  // [v1.11] On the website your progress is kept with your D&K username: every device
+  // signed in to the name has the same. Two devices' progress combine as the best of
+  // both: every level, area, skin and achievement either one has, each level's faster
+  // time, the higher coin count (and deaths). Settings and the skin you wear stay this
+  // device's. (Not on a review page: nothing done there is saved.)
+  var dkSync = null;
+  var dkSaveMerge = function dkSaveMerge(theirs) {
+    var d = decodeAnySave(String(theirs || ""));
+    if (!d || window.__dashFresh) {
+      return;
+    }
+    var k, i;
+    var toastWas = achToastOn;
+    achToastOn = false; // (combined in, not a new unlock)
+    for (k in achievementStates) {
+      if (achievementStates.hasOwnProperty(k) && d[k] === true) {
+        achievementStates[k] = true;
+      }
+    }
+    for (i = 0; i < skins.length; i++) {
+      if (skins[i].slot) {
+        skins[i].owned = !!achievementStates[skins[i].slot];
+      } else if (d["skin_" + skins[i].id] === true) {
+        skins[i].owned = true;
+      }
+    }
+    var more = function (a, b) {
+      return Math.max(+a || 0, +b || 0);
+    };
+    lvlUnlock = more(lvlUnlock, d.lvlUnlock);
+    vouchers = more(vouchers, d.vouchers);
+    deaths = more(deaths, d.deaths);
+    area2Unlocked = !!(area2Unlocked || d.area2Unlocked);
+    area3Unlocked = !!(area3Unlocked || d.area3Unlocked);
+    areaXUnlocked = !!(areaXUnlocked || d.areaXUnlocked);
+    allAreasComplete = !!(allAreasComplete || d.allAreasComplete);
+    allRunsComplete = !!(allRunsComplete || d.allRunsComplete);
+    if (d.speedruns) {
+      var t = unpackTimes(d.speedruns),
+        imp = unpackImproved(d.speedruns);
+      for (i = 0; i <= MAX_LEVELS; i++) {
+        if (t[i] > 0 && !(levelTimes[i] > 0 && levelTimes[i] <= t[i])) {
+          levelTimes[i] = t[i];
+        }
+      }
+      for (i = 0; i < PM_LEVELS; i++) {
+        levelImproved[i] = !!(levelImproved[i] || imp[i]);
+      }
+    }
+    var mpm = Math.max(0, Math.floor(+d.mpModes || 0));
+    mpModesPlayed |= mpm & 15;
+    if (mpm & 16) {
+      achievementStates.fullHouse = true;
+    }
+    syncSkinAndAchievementStates();
+    initAchievements();
+    groupBadges();
+    achToastOn = toastWas;
+    try {
+      MOBILE.lastSave = generateSaveString();
+      window.localStorage.setItem("dashparkour-save-code", MOBILE.lastSave);
+    } catch (e) {}
+  };
+  // (started once the game and its save are loaded)
+  var dkSaveTick = function dkSaveTick() {
+    if (dkSync || DKV.id || loading || window.__dashBootHold || window.__dashFresh || !(window.DKScores && window.DKScores.sync)) {
+      return;
+    }
+    dkSync = window.DKScores.sync("dash", {
+      read: function () {
+        return window.__dashFresh ? "" : generateSaveString();
+      },
+      merge: dkSaveMerge
     });
   };
   // [v1.11] On the website the multiplayer name is the D&K username (one name in every D&K
@@ -47249,7 +47362,7 @@ function program() {
     }
     var pl = window.DKScores.player;
     // (the plain font: names can have _ in them, which the arcade letters don't draw)
-    var txt = pl ? "Playing as " + pl.name : "Leaderboard: set a username";
+    var txt = window.DKScores.nameLine();
     __p.pushStyle();
     __p.textFont(mpSans, size);
     __p.textAlign(align === __p.RIGHT ? __p.RIGHT : __p.LEFT, __p.BASELINE);
@@ -59042,6 +59155,7 @@ function program() {
     srvTick(); // [v1.1 beta] server mode
     mpLinkTick(); // [v1.7] opened with a party link
     dkvTick(); // [v1.11] opened with a review link
+    dkSaveTick(); // [v1.11] progress kept with the D&K username
     mpLinkedUnlock(); // [v1.1]
     // a press is latched by the mousedown event too, so very slow frames can't miss it
     MP.click = MP.clickLatch || __p.mouseIsPressed && !MP.mousePrev;
@@ -63689,6 +63803,9 @@ function program() {
           window.localStorage.setItem("dashparkour-save-code", MOBILE.lastSave);
           window.localStorage.setItem("dashparkour-save-top", String(window.__dashTopSave || ""));
         } catch (e) {}
+        if (dkSync) {
+          dkSync.pull(); // [v1.11] the D&K username's saved progress is combined in again
+        }
         sfx("achievement");
         say("Loaded! Your progress is now this code's.", false);
         msg.style.color = "#080";
@@ -63741,6 +63858,9 @@ function program() {
       window.localStorage.setItem("dashparkour-save-code", code);
       window.localStorage.setItem("dashparkour-save-top", String(window.__dashTopSave || ""));
     } catch (e) {}
+    if (dkSync) {
+      dkSync.changed(); // [v1.11] (sent with the D&K username within 10 seconds)
+    }
   };
   // a lost window (another app, a selection...) lets go of every key and button
   var mobileLetGo = function mobileLetGo() {
@@ -66047,7 +66167,7 @@ window.__dashParkourBootPromise = runPJS(program);
   // otherwise press the game's keys).
   window.__dashBootHold = true;
   function holdKeys(e) {
-    if (e.target && e.target.closest && e.target.closest("#dash-load-box")) return; // (the save code panel's Enter and Esc)
+    if (e.target && e.target.closest && e.target.closest("#dash-load-box, #dkv-top")) return; // (the save code panel's Enter and Esc, and the review page's admin key)
     if (window.__dashBootHold) e.stopImmediatePropagation(); // (the letters still go into the box)
   }
   ["keydown", "keyup", "keypress"].forEach(function (n) { window.addEventListener(n, holdKeys, true); });

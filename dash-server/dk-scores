@@ -17,6 +17,9 @@
 #                                their DASH playtime)
 #   dk-scores nopass NAME        clear a forgotten passcode (the name then works only
 #                                on the devices that already use it, until a new one is set)
+#   dk-scores min                DASH's real minimum per level (kept on this Pi only)
+#   dk-scores min LEVEL TIME     set one (LEVEL 1-1 to X-4, TIME 12.34 or 1:02.34, 0 clears
+#                                it): a faster time waits for review, flagged
 #   dk-scores log                what the server is doing (Ctrl+C to leave)
 set -u
 PORT="${DK_SCORES_ADMIN_PORT:-8791}"
@@ -42,7 +45,7 @@ case "${1:-}" in
   top)
     get "/board?b=${2:-wumpus}" | jq -r "$when"' .time as $t | .dur as $u | .rows | to_entries[] | "  \(.key + 1 | tostring | (" " * (3 - length)) + .).  \(.value.name)\(if .value.hide then " (hidden)" else "" end)  \(if $t then (.value.s | secs) elif $u then (.value.s | hm) else .value.s end)  \(.value.at | when)"' ;;
   pending)
-    get /pending | jq -r "$when"' if (.runs | length) == 0 then "  No DASH runs waiting for review." else .runs[] | "  \(.what)  \(.name)  \(.ms | secs)  \(.at | when)\(if .rec then "" else "  (no recording yet)" end)\(if .won then "" else "  (hasn'"'"'t beaten the game yet)" end)\n    \(.link)\n    id: \(.id)" end' ;;
+    get /pending | jq -r "$when"' if (.runs | length) == 0 then "  No DASH runs waiting for review." else .runs[] | "  \(.what)  \(.name)  \(.ms | secs)  \(.at | when)\(if .rec then "" else "  (no recording yet)" end)\(if .won then "" else "  (hasn'"'"'t beaten the game yet)" end)\(if .under then "  UNDER ITS MINIMUM" else "" end)\n    \(.link)\n    id: \(.id)" end' ;;
   approve|deny) [ $# -ge 2 ] || { echo "Use: dk-scores $1 ID   (the ids are in: dk-scores pending)"; exit 1; }
     post /review "$(js "$2" "$1" "" '{id: $a, ok: ($b == "approve")}')" && { [ "$1" = approve ] && echo "${G}Approved:${N} it's on the board." || echo "${G}Denied.${N}"; } ;;
   players)
@@ -52,6 +55,20 @@ case "${1:-}" in
   unhide) [ $# -ge 2 ] || { echo "Use: dk-scores unhide NAME"; exit 1; }; post /hide "$(js "$2" "" "" '{name: $a, on: false}')" && echo "${G}$2 shows again.${N}" ;;
   remove) [ $# -ge 3 ] || { echo "Use: dk-scores remove BOARD NAME"; exit 1; }; post /remove "$(js "$2" "$3" "" '{board: $a, name: $b}')" && echo "${G}Removed $3's score from $2.${N}" ;;
   nopass) [ $# -ge 2 ] || { echo "Use: dk-scores nopass NAME"; exit 1; }; post /nopass "$(js "$2" "" "" '{name: $a}')" && echo "${G}$2's passcode is cleared.${N}" ;;
+  min)
+    if [ $# -lt 2 ]; then
+      get /min | jq -r '.min | to_entries[] | "  \(.key)  \(if .value <= 0 then "-" elif .value >= 60000 then (.value / 60000 | floor) as $m | (.value - $m * 60000) as $r | "\($m):\(if $r < 10000 then "0" else "" end)\($r / 10 | round / 100)" else "\(.value / 10 | round / 100)s" end)"'
+      exit 0
+    fi
+    [ $# -ge 3 ] || { echo "Use: dk-scores min LEVEL TIME   (e.g. dk-scores min 1-1 12.34; 0 clears it)"; exit 1; }
+    lv="$(printf '%s' "$2" | tr 'x' 'X')"
+    case "$lv" in [123X]-[1-4]) ;; *) echo "Which level? 1-1 to X-4."; exit 1 ;; esac
+    a="${lv%-*}"; [ "$a" = X ] && a=4
+    n=$(( (a - 1) * 4 + ${lv#*-} ))
+    ms="$(printf '%s' "$3" | awk -F: '/^[0-9]+(\.[0-9]+)?$/ { printf "%d", $1 * 1000 + 0.5; exit } /^[0-9]+:[0-9]+(\.[0-9]+)?$/ { printf "%d", ($1 * 60 + $2) * 1000 + 0.5; exit } { print "bad" }')"
+    [ "$ms" != bad ] || { echo "That isn't a time: 12.34 or 1:02.34"; exit 1; }
+    case "$3" in *:*) shown="$3" ;; *) shown="${3}s" ;; esac
+    post /min "$(js "dash-$n" "$ms" "" '{board: $a, ms: ($b | tonumber)}')" && { [ "$ms" = 0 ] && echo "${G}$lv has no minimum now.${N}" || echo "${G}$lv's minimum is $shown.${N} (It's kept on this Pi only.)"; } ;;
   log) journalctl -u dk-scores -f -n 40 --no-pager ;;
-  *) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *) sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//' ;;
 esac
