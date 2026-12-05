@@ -471,7 +471,7 @@ The DK News state (which posts were already emailed) is not in the backup on pur
 
 ## Leaderboards (`dk-scores`)
 
-The scores server (`scores-server.js`) keeps one username per player for every D&K game and the leaderboards, at `https://party.YOURSITE/scores`. It is its own service, so a bug in it can't take parties down, and it never trusts a score a browser sends: Wumpus Hunt games are played against the server (`scores-wumpus.js` makes each cave and judges every move, with the game's own rules).
+The scores server (`scores-server.js`) keeps one username per player for every D&K game and the leaderboards, at `https://party.YOURSITE/scores`. It is its own service, so a bug in it can't take parties down, and it never trusts a score a browser sends: it plays, replays or times every game itself (below).
 
 `dash-party update` installs it (the `dk-scores` service, data in `/var/lib/dk-scores`) and has the tunnel send `https://party.YOURSITE/scores` to it. It moves with everything else (`dk-move`: the games going on wait with "Reconnecting..." for that minute and then go on), the nightly backup copies its data, and the watchdog restarts it if it stops answering and installs its updates from GitHub, like the party server's. It's on the `dash-party` screen as "Leaderboards". The games only use it once their pages (with `assets/dk-scores.js`) are on the website.
 
@@ -479,12 +479,14 @@ The scores server (`scores-server.js`) keeps one username per player for every D
 - Scores are stored under the player's number, so a new name shows everywhere at once. Only each player's best per board is kept.
 - Wumpus Hunt: the board is the longest win streak in points (Normal 1, Blindfolded 2, Mega Mode 3, Predator 2), put on the board once the streak ends (no live "on a streak"): a death, leaving a round half-way (so a hard cave can't be skipped), or closing the page. A game played before setting a name can still be put on the board for 15 minutes after. A round left alone for 30 minutes ends the streak; between rounds (after a win) it waits 12 hours. Games going on survive a restart of the server.
 - Maze Man 2: the board is the highest level reached. The server makes every maze (`scores-maze.js`, the game's own rules), and at each exit the game sends every step it took (60 a second, on a 1/1024-tile grid). The server replays them: no step faster than walking, none into a wall, the Larrys chasing exactly as they did in the game (the server hands out their random seed), and the exit reached without being caught. Only then does the next level count. A level that doesn't check out ends that game's counting. A game played before setting a name can be put on the board too.
+- Generic Platformer and Path of Light (`scores-timed.js`): the server times every level itself, from the game's "go" to its "goal", and stops its clock while the game is paused. About once a second the game checks in its position, and each one must be reachable from the ones before it at the game's top speed (walking plus the fastest moving platform, jumps and trampolines; a second of slack for the internet). A pause must end where it began, the last position must be on the goal (worked out from the game's own levels; Path of Light's two random levels are built from a seed the server hands out), and no level can be faster than its minimum time (`MIN_MS`, otherwise the time to walk straight there at top speed). Generic Platformer: a respawn starts the level's time again, as in the game; a board per level, and a total that is the sum of a player's best level times (once all 9 have one). Path of Light: one go from the first level to the end, deaths included; a board per level and one for the whole go. Times are in milliseconds.
+- A score that fails a check is denied at once, and that player alone sees it ("Denied" and why) on that board for 24 hours.
 - Tests: `node --test scores-server.test.js`
 
 | Command | What it does |
 |---|---|
 | `dk-scores` | players, boards and games going on now |
-| `dk-scores top [BOARD]` | a board's top 100 (hidden players marked) |
+| `dk-scores top [BOARD]` | a board's top 100 (hidden players marked). Boards: `wumpus`, `maze`, `gp-total`, `gp-1` to `gp-9`, `pol-total`, `pol-1` to `pol-9` |
 | `dk-scores players [TEXT]` | players, or those whose names contain TEXT |
 | `dk-scores rename NAME NEW` | another name for a player (their scores stay) |
 | `dk-scores hide NAME` / `unhide NAME` | hide-ban: their scores only show to themselves |

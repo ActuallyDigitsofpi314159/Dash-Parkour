@@ -167,6 +167,7 @@ if [ -f "$SRC/server.js" ]; then
     sudo install -m 644 "$SRC/scores-server.js" "$APP/scores-server.js"
     sudo install -m 644 "$SRC/scores-wumpus.js" "$APP/scores-wumpus.js"
     sudo install -m 644 "$SRC/scores-maze.js" "$APP/scores-maze.js"
+    sudo install -m 644 "$SRC/scores-timed.js" "$APP/scores-timed.js"
     sudo install -m 755 "$SRC/dk-scores" /usr/local/bin/dk-scores
     sudo mkdir -p /var/lib/dk-scores
     sudo chown "$SVC_USER:$SVC_USER" /var/lib/dk-scores; sudo chmod 700 /var/lib/dk-scores

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # dk-scores: look after the D&K leaderboards (the scores server on this Pi).
 #   dk-scores                    players, boards and games going on now
-#   dk-scores top [BOARD]        a board's top 100 (BOARD: wumpus, maze; hidden players marked)
+#   dk-scores top [BOARD]        a board's top 100 (BOARD: wumpus, maze, gp-total, gp-1 to
+#                                gp-9, pol-total, pol-1 to pol-9; hidden players marked)
 #   dk-scores players [TEXT]     players (whose names contain TEXT)
 #   dk-scores rename NAME NEW    give a player another name (their scores stay)
 #   dk-scores hide NAME          hide-ban: their scores only show to themselves
@@ -24,15 +25,15 @@ post() { # post PATH JSON: prints the error, if any
   echo "${R}$(printf '%s' "$out" | jq -r '.error // "It didn'"'"'t work."')${N}"; exit 1
 }
 js() { jq -n --arg a "${1:-}" --arg b "${2:-}" --arg c "${3:-}" "$4"; }
-when='def when: (./1000 | strflocaltime("%b %-d %Y"));'
+when='def when: (./1000 | strflocaltime("%b %-d %Y")); def secs: (. / 10 | round) as $c | "\($c / 100 | floor).\($c % 100 | tostring | if length < 2 then "0" + . else . end)s";'
 
 case "${1:-}" in
   "")
     j="$(get /status)" || { echo "${R}The scores server isn't answering.${N} Try: sudo systemctl restart dk-scores"; exit 1; }
     echo "${B}D&K scores${N}"
-    printf '%s' "$j" | jq -r '"  Players: \(.players)  (\(.hidden) hidden)\n  Games going on: Wumpus Hunt \(.runs), Maze Man 2 \(.mazeRuns // 0)\n  Boards: " + ([.boards | to_entries[] | "\(.key) (\(.value))"] | join(", "))' ;;
+    printf '%s' "$j" | jq -r '"  Players: \(.players)  (\(.hidden) hidden)\n  Games going on: Wumpus Hunt \(.runs), Maze Man 2 \(.mazeRuns // 0), Generic Platformer and Path of Light \(.timedRuns // 0)\n  Boards: " + ([.boards | to_entries[] | "\(.key) (\(.value))"] | join(", "))' ;;
   top)
-    get "/board?b=${2:-wumpus}" | jq -r "$when"' .rows | to_entries[] | "  \(.key + 1 | tostring | (" " * (3 - length)) + .).  \(.value.name)\(if .value.hide then " (hidden)" else "" end)  \(.value.s)  \(.value.at | when)"' ;;
+    get "/board?b=${2:-wumpus}" | jq -r "$when"' .time as $t | .rows | to_entries[] | "  \(.key + 1 | tostring | (" " * (3 - length)) + .).  \(.value.name)\(if .value.hide then " (hidden)" else "" end)  \(if $t then (.value.s | secs) else .value.s end)  \(.value.at | when)"' ;;
   players)
     get "/players?q=$(printf '%s' "${2:-}" | jq -sRr @uri)" | jq -r "$when"' .players[] | "  \(.name)  since \(.at | when)\(if .pass then ", passcode" else "" end), \(.devices) device(s)\(if .hide then "  HIDDEN" else "" end)"' ;;
   rename) [ $# -ge 3 ] || { echo "Use: dk-scores rename NAME NEW"; exit 1; }; post /rename "$(js "$2" "$3" "" '{name: $a, to: $b}')" && echo "${G}Renamed $2 to $3.${N}" ;;
@@ -41,5 +42,5 @@ case "${1:-}" in
   remove) [ $# -ge 3 ] || { echo "Use: dk-scores remove BOARD NAME"; exit 1; }; post /remove "$(js "$2" "$3" "" '{board: $a, name: $b}')" && echo "${G}Removed $3's score from $2.${N}" ;;
   nopass) [ $# -ge 2 ] || { echo "Use: dk-scores nopass NAME"; exit 1; }; post /nopass "$(js "$2" "" "" '{name: $a}')" && echo "${G}$2's passcode is cleared.${N}" ;;
   log) journalctl -u dk-scores -f -n 40 --no-pager ;;
-  *) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//' ;;
 esac

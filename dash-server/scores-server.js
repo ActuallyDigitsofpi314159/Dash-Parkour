@@ -6,7 +6,9 @@
 // take parties down, and it can't write the party server's files.
 //
 // The server never trusts a score a browser sends: each game's score is worked out here
-// (Wumpus Hunt: the server makes each cave and judges every move, see scores-wumpus.js).
+// (Wumpus Hunt: the server makes each cave and judges every move, see scores-wumpus.js;
+// Maze Man 2: it replays every level, scores-maze.js; Generic Platformer and Path of
+// Light: it times every level itself and checks the positions, scores-timed.js).
 //
 // Players: one name for every game, 3-16 letters, numbers or _; unique (capitals don't
 // count). Setting a name gives the device a secret key (the server keeps only its hash).
@@ -15,6 +17,7 @@
 // grow into full accounts later (email, password, saves): nothing here depends on the name.
 //
 // Storage (DATA_DIR): players.json, boards.json. Only each player's best per board.
+// denied.json: a score that failed a check shows (to that player only) for 24 hours.
 // The admin port (ADMIN_PORT, this Pi only, never through the tunnel) is for the
 // dk-scores command: it needs the token in DATA_DIR/admin.token.
 const http = require("http");
@@ -24,6 +27,7 @@ const path = require("path");
 const zlib = require("zlib");
 const W = require("./scores-wumpus");
 const M = require("./scores-maze");
+const T = require("./scores-timed");
 
 const PORT = Number(process.env.PORT) || 8790;
 const ADMIN_PORT = Number(process.env.ADMIN_PORT) || 8791;
@@ -42,7 +46,7 @@ const rnd = () => crypto.randomBytes(6).readUIntBE(0, 6) / 2 ** 48; // [0, 1), u
 const now = () => Date.now();
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
-const FILES = { players: path.join(DATA_DIR, "players.json"), boards: path.join(DATA_DIR, "boards.json") };
+const FILES = { players: path.join(DATA_DIR, "players.json"), boards: path.join(DATA_DIR, "boards.json"), denied: path.join(DATA_DIR, "denied.json") };
 function readJson(f, fallback) { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch (e) { return fallback; } }
 function writeJson(f, data) {
   const tmp = f + ".tmp";
@@ -54,7 +58,8 @@ function writeJson(f, data) {
 // players: { next, list: { id: { id, name, lc, keys: [sha], pass, at, hide, dev } } }
 //   (room for later: email, pw, news, saves)
 // boards: { boardId: { id: [score, at] } }   (each player's best)
-const DB = { players: readJson(FILES.players, { next: 1, list: {} }), boards: readJson(FILES.boards, {}) };
+// denied: { boardId: { id: [score, at, why] } }   (shown to that player for 24 hours)
+const DB = { players: readJson(FILES.players, { next: 1, list: {} }), boards: readJson(FILES.boards, {}), denied: readJson(FILES.denied, {}) };
 const dirty = new Set();
 function save(which) { dirty.add(which); }
 function flush() {
@@ -78,6 +83,11 @@ const BOARDS = {
   wumpus: { game: "Wumpus Hunt", what: "Longest win streak (points)", better: "high" },
   maze: { game: "Maze Man 2", what: "Highest level reached", better: "high" }
 };
+// the timed games: times in milliseconds (time: true), the total first, then each level
+for (const [g, game, what] of [["gp", "Generic Platformer", "Total time (best of each level)"], ["pol", "Path of Light", "Total time (one go)"]]) {
+  BOARDS[g + "-total"] = { game, what, better: "low", time: true };
+  for (let i = 1; i <= 9; i++) BOARDS[g + "-" + i] = { game, what: "Level " + i, better: "low", time: true };
+}
 
 // ---------------- names ----------------
 // (the same rules as the DASH Parkour party server: developers' names need an admin key,
@@ -171,6 +181,13 @@ function record(board, p, score) {
   save("boards");
   return true;
 }
+// a score that failed a check: only that player sees it ("Denied"), for 24 hours
+const DENIED_FOR = 24 * 3600000;
+function deny(board, p, score, why) {
+  if (!p || !BOARDS[board]) return;
+  (DB.denied[board] = DB.denied[board] || {})[p.id] = [score, now(), String(why || "")];
+  save("denied");
+}
 function ranked(board, viewer, all) {
   const b = DB.boards[board] || {};
   const rows = [];
@@ -193,6 +210,8 @@ function boardView(board, viewer, n) {
       const worse = rows.filter((r) => r.s !== rows[i].s && !better(board, r.s, rows[i].s)).length;
       out.me = { r: i + 1, s: rows[i].s, of: rows.length, betterThan: rows.length > 1 ? Math.round((worse / (rows.length - 1)) * 100) : 100 };
     }
+    const d = DB.denied[board] && DB.denied[board][viewer.id];
+    if (d && now() - d[1] < DENIED_FOR) out.denied = { s: d[0], at: d[1], why: d[2] };
   }
   return out;
 }
@@ -210,19 +229,24 @@ const RUN_IDLE = 30 * 60000, RUN_BETWEEN = 12 * 3600000, CLAIM_FOR = 15 * 60000,
 const RUNS_FILE = path.join(DATA_DIR, "runs.json");
 function saveRuns() {
   const strip = (m) => [...m.values()].map((r) => ({ ...r, lastOut: null }));
-  try { writeJson(RUNS_FILE, { wumpus: strip(runs), maze: strip(mazeRuns) }); } catch (e) { log("SAVE FAILED runs", e.message); }
+  try { writeJson(RUNS_FILE, { wumpus: strip(runs), maze: strip(mazeRuns), timed: strip(timedRuns) }); } catch (e) { log("SAVE FAILED runs", e.message); }
 }
 function loadRuns() {
   const saved = readJson(RUNS_FILE, {});
   const wl = Array.isArray(saved) ? saved : saved.wumpus || []; // (an array: before Maze Man 2)
   for (const r of wl) if (r && r.id && r.cave) runs.set(r.id, Object.assign(r, { lastOut: null }));
   for (const r of (Array.isArray(saved) ? [] : saved.maze || [])) if (r && r.id && r.level) mazeRuns.set(r.id, Object.assign(r, { lastOut: null }));
+  for (const r of (Array.isArray(saved) ? [] : saved.timed || [])) if (r && r.id && T.GAMES[r.game]) timedRuns.set(r.id, Object.assign(r, { lastOut: null }));
   try { fs.unlinkSync(RUNS_FILE); } catch (e) {}
 }
 // Maze Man 2: a run is one go from level 1 until a death. The server only learns of the
 // levels finished, so a run just stops when the player does: it's dropped after 6 hours.
 const mazeRuns = new Map(); // id -> { id, token, ip, pid, level, seed, larrySeed, last, endedAt, why }
 const MAZE_IDLE = 6 * 3600000;
+// Generic Platformer: a run is a visit to the game (a ticket from its title screen), with
+// any number of levels played. Path of Light: a run is one go from level 1 to the end.
+// Either is dropped 6 hours after the game last checked in.
+const timedRuns = new Map(); // id -> { id, token, ip, pid, game, seed, level, act, runAt, pausePos, pts, seq, lvT0, bad, results, denials, last, endedAt }
 loadRuns();
 function sweepRuns(t = now()) {
   for (const [id, r] of runs) {
@@ -232,6 +256,14 @@ function sweepRuns(t = now()) {
   for (const [id, r] of mazeRuns) {
     if (!r.endedAt && t - r.last > MAZE_IDLE) { r.endedAt = t; r.why = "idle"; }
     if (r.endedAt && t - r.endedAt > CLAIM_FOR) mazeRuns.delete(id);
+  }
+  for (const [id, r] of timedRuns) {
+    if (!r.endedAt && t - r.last > MAZE_IDLE) { r.endedAt = t; r.why = "idle"; }
+    if (r.endedAt && t - r.endedAt > CLAIM_FOR) timedRuns.delete(id);
+  }
+  for (const board of Object.keys(DB.denied)) {
+    for (const id of Object.keys(DB.denied[board])) if (t - DB.denied[board][id][1] >= DENIED_FOR) { delete DB.denied[board][id]; save("denied"); }
+    if (!Object.keys(DB.denied[board]).length) delete DB.denied[board];
   }
 }
 setInterval(sweepRuns, 60000).unref();
@@ -259,6 +291,38 @@ function mazeSteps(b) {
   return new Int8Array(buf.buffer, buf.byteOffset, buf.length);
 }
 const MAZE_MAX_TICKS = 60 * 60 * 120; // (2 hours of play in one level)
+// ---- the timed games ----
+// the level's clock: time played (not paused) since the level started, in ms
+function activeMs(r, t) { return r.act + (r.runAt ? t - r.runAt : 0); }
+// a position from the game: it must be reachable from where the player was. The first
+// thing that doesn't check out marks the level (it's denied at the goal).
+function timedStep(r, G, a, pos) {
+  if (r.bad) return;
+  if (!r.runAt) { // (paused: nothing moves)
+    if (r.pausePos && Math.hypot(pos[0] - r.pausePos[0], pos[1] - r.pausePos[1], pos[2] - r.pausePos[2]) > G.stillD) r.bad = "moved while paused";
+    return;
+  }
+  const p = [a, pos[0], pos[1], pos[2]];
+  // from the start of the level, and from each of the last minute's positions (so the
+  // slack for the internet's delays can't add up)
+  for (let i = 0; i < r.pts.length; i++) {
+    const why = T.reachable(G, r.pts[i], p);
+    if (why) { r.bad = why; return; }
+  }
+  r.pts.push(p);
+  if (r.pts.length > 61) r.pts.splice(1, 1);
+}
+// Generic Platformer's total: the sum of a player's best time on every level
+function gpTotal(p) {
+  let sum = 0;
+  for (const lv of T.GAMES.gp.levels) {
+    const s = DB.boards["gp-" + lv] && DB.boards["gp-" + lv][p.id];
+    if (!s) return {};
+    sum += s[0];
+  }
+  const totalRecorded = record("gp-total", p, sum);
+  return { total: DB.boards["gp-total"][p.id][0], totalRecorded };
+}
 function caveOut(r, extra) {
   return { run: r.id, round: r.round, seq: r.seq, mode: r.cave.mode, streak: r.streak, ended: !!r.endedAt, ...W.view(r.cave), ...extra };
 }
@@ -298,7 +362,7 @@ async function handle(req, res) {
   if (req.method === "OPTIONS") return send(res, 204, null, origin);
   if (over("req", ip, 1000, 10000)) return fail(429, "Too many requests. Slow down a little.");
 
-  if (req.method === "GET" && p0 === "/api/health") return ok({ ok: true, what: "D&K scores", players: Object.keys(DB.players.list).length, runs: runs.size + mazeRuns.size });
+  if (req.method === "GET" && p0 === "/api/health") return ok({ ok: true, what: "D&K scores", players: Object.keys(DB.players.list).length, runs: runs.size + mazeRuns.size + timedRuns.size });
 
   const me = playerFor(req);
   if (req.method === "GET" && p0 === "/api/me") return ok({ player: pub(me) });
@@ -465,6 +529,7 @@ async function handle(req, res) {
       // (a browser playing by the rules never gets here: the replay is the game itself)
       r.endedAt = now(); r.why = "denied: " + res.why;
       log("MAZE denied", r.id, "level", r.level, res.why, "at tick", res.tick, "of", steps.length >> 1);
+      deny("maze", r.pid && DB.players.list[r.pid], r.level + 1, res.why);
       return fail(409, "That level didn't check out, so this game doesn't count any more.", { denied: true, gone: true });
     }
     r.level++;
@@ -482,6 +547,114 @@ async function handle(req, res) {
     if (r.pid && r.pid !== me.id) return fail(409, "That game already counted for another name.");
     r.pid = me.id;
     return ok({ level: r.level, recorded: record("maze", me, r.level) });
+  }
+
+  // ---- Generic Platformer and Path of Light ----
+  // the ticket: the game asks for it on its title screen (Path of Light's random levels
+  // are built from its seed)
+  if (p0 === "/api/timed/start") {
+    const game = String(b.game || "");
+    if (!T.GAMES[game]) return fail(400, "Unknown game.");
+    if (over("runs", ip, 600, 3600000)) return fail(429, "Too many games from here. Try again later.");
+    if (timedRuns.size >= MAX_RUNS) return fail(503, "Too busy right now. This game won't count.");
+    const r = { id: crypto.randomBytes(9).toString("base64url"), token: crypto.randomBytes(18).toString("base64url"), ip, pid: me ? me.id : 0, game, seed: seed32(), level: -1, started: false, act: 0, runAt: 0, pausePos: null, pts: [], seq: 0, lvT0: 0, bad: "", results: {}, denials: [], last: now(), endedAt: 0 };
+    timedRuns.set(r.id, r);
+    return ok({ run: r.id, token: r.token, seed: r.seed });
+  }
+  // what happens in the game, in order (seq): go (a level starts), spawn (back at the
+  // start), cp (where the player is, about once a second), pause, resume, goal
+  if (p0 === "/api/timed/ev") {
+    const r = runFor(b, timedRuns);
+    if (!r) return fail(404, "This game isn't counted any more.", { gone: true });
+    const seq = Number(b.seq) || 0;
+    if (seq <= r.seq) return ok(seq === r.seq && r.lastOut ? r.lastOut : { ok: true, late: true }); // (sent again, or overtaken)
+    if (r.endedAt) return fail(409, "This game doesn't count any more.", { gone: true });
+    if (over("tev", r.id, 60, 10000) || over("tevip", ip, 3000, 60000)) return fail(429, "Too fast.");
+    const G = T.GAMES[r.game], t = now(), a = activeMs(r, t), e = String(b.e || "");
+    r.seq = seq; r.lastOut = null; r.last = t;
+    if (e === "go") {
+      const lv = Number(b.level);
+      if (!G.levels.includes(lv)) return fail(400, "No such level.");
+      if (G.oneGo && (r.started || lv !== G.levels[0])) { r.endedAt = t; r.why = "started again"; return fail(409, "This go has started already.", { gone: true }); }
+      r.started = true;
+      r.level = lv; r.bad = ""; r.act = 0; r.lvT0 = 0;
+      r.runAt = b.paused ? 0 : t;
+      r.pausePos = b.paused ? G.spawn() : null;
+      r.pts = [[0, ...G.spawn()]];
+      return ok({ ok: true, level: lv });
+    }
+    if (r.level === -1) return fail(409, "No level is going.", { level: -1 });
+    if (e === "spawn") {
+      if (G.restartOnSpawn) { r.act = 0; r.lvT0 = 0; r.bad = ""; if (r.runAt) r.runAt = t; }
+      if (!r.runAt) r.pausePos = G.spawn();
+      r.pts = [[G.restartOnSpawn ? 0 : a, ...G.spawn()]];
+      return ok({ ok: true });
+    }
+    const pos = T.posOf(b);
+    if (!pos) return fail(400, "Where is that?");
+    if (e === "cp") { timedStep(r, G, a, pos); return ok({ ok: true }); }
+    if (e === "pause") {
+      timedStep(r, G, a, pos);
+      if (r.runAt) { r.act = a; r.runAt = 0; r.pausePos = pos; }
+      return ok({ ok: true });
+    }
+    if (e === "resume") {
+      timedStep(r, G, a, pos);
+      if (!r.runAt) { r.runAt = t; r.pausePos = null; if (!r.bad) r.pts.push([a, pos[0], pos[1], pos[2]]); }
+      return ok({ ok: true });
+    }
+    if (e !== "goal") return fail(400, "Unknown event.");
+    const lv = Number(b.level);
+    if (lv !== r.level) return fail(409, "Out of step.", { level: r.level });
+    timedStep(r, G, a, pos);
+    const ms = Math.round(a - r.lvT0), board = G.board(lv);
+    const why = r.bad || (G.atGoal(lv, r.seed, pos) ? "" : "not at the goal") || (ms < T.minMs(r.game, lv, r.seed) ? "faster than the level allows" : "");
+    const p = r.pid && DB.players.list[r.pid];
+    if (why) {
+      log("TIMED denied", r.game, r.id, "level", lv, why, ms + "ms");
+      r.denials.push([board, ms, why]);
+      deny(board, p, ms, why);
+      r.level = -1;
+      if (G.oneGo) { r.endedAt = t; r.why = "denied: " + why; }
+      r.lastOut = { denied: true, why, level: lv, ms, gone: G.oneGo || undefined };
+      return ok(r.lastOut);
+    }
+    r.results[board] = Math.min(r.results[board] || Infinity, ms);
+    const out = { ok: true, level: lv, ms, counted: !!p };
+    if (p) { out.recorded = record(board, p, ms); out.best = DB.boards[board][p.id][0]; }
+    if (!G.oneGo) {
+      r.level = -1;
+      if (p) Object.assign(out, gpTotal(p));
+    } else {
+      const i = G.levels.indexOf(lv);
+      if (i === G.levels.length - 1) {
+        // the end of the go: its whole time (deaths included, pauses not)
+        const total = Math.round(a);
+        r.results[r.game + "-total"] = total;
+        out.total = total;
+        if (p) { out.totalRecorded = record(r.game + "-total", p, total); out.totalBest = DB.boards[r.game + "-total"][p.id][0]; }
+        r.level = -1; r.endedAt = t; r.why = "won";
+      } else {
+        r.level = G.levels[i + 1]; r.lvT0 = a;
+        r.pts = [[a, ...G.spawn()]];
+      }
+    }
+    r.lastOut = out;
+    return ok(out);
+  }
+  // after a level or a game: "set a username to put this on the leaderboard"
+  if (p0 === "/api/timed/claim") {
+    if (!me) return fail(401, "Set a name first.");
+    const r = runFor(b, timedRuns);
+    if (!r) return fail(404, "That game is too old to count now.");
+    if (r.pid && r.pid !== me.id) return fail(409, "That game already counted for another name.");
+    r.pid = me.id;
+    const recorded = [];
+    for (const [board, ms] of Object.entries(r.results)) if (record(board, me, ms)) recorded.push(board);
+    for (const [board, ms, why] of r.denials) deny(board, me, ms, why);
+    const out = { recorded };
+    if (r.game === "gp") Object.assign(out, gpTotal(me));
+    return ok(out);
   }
   return fail(404, "Not found.");
 }
@@ -507,12 +680,12 @@ const admin = http.createServer(async (req, res) => {
   const b = req.method === "POST" ? await body(req) : {};
   const a = url.pathname;
   if (a === "/status") {
-    return reply(200, { players: Object.keys(DB.players.list).length, hidden: Object.values(DB.players.list).filter((p) => p.hide).length, runs: runs.size, mazeRuns: mazeRuns.size, boards: Object.fromEntries(Object.keys(BOARDS).map((k) => [k, Object.keys(DB.boards[k] || {}).length])) });
+    return reply(200, { players: Object.keys(DB.players.list).length, hidden: Object.values(DB.players.list).filter((p) => p.hide).length, runs: runs.size, mazeRuns: mazeRuns.size, timedRuns: timedRuns.size, boards: Object.fromEntries(Object.keys(BOARDS).map((k) => [k, Object.keys(DB.boards[k] || {}).length])) });
   }
   if (a === "/board") {
     const board = String(url.searchParams.get("b") || "wumpus");
     if (!BOARDS[board]) return reply(404, { error: "No such board: " + Object.keys(BOARDS).join(", ") });
-    return reply(200, { rows: ranked(board, null, true).slice(0, 100).map((r) => ({ name: r.name, s: r.s, at: r.at, hide: !!r.hide })) });
+    return reply(200, { time: !!BOARDS[board].time, rows: ranked(board, null, true).slice(0, 100).map((r) => ({ name: r.name, s: r.s, at: r.at, hide: !!r.hide })) });
   }
   if (a === "/players") {
     const q = String(url.searchParams.get("q") || "").toLowerCase();
@@ -542,6 +715,8 @@ const admin = http.createServer(async (req, res) => {
     const board = String(b.board || "");
     if (!DB.boards[board] || !DB.boards[board][p.id]) return reply(404, { error: p.name + " has no score on " + board });
     delete DB.boards[board][p.id];
+    // (Generic Platformer's total is the sum of every level: without one it goes too)
+    if (/^gp-\d$/.test(board) && DB.boards["gp-total"]) delete DB.boards["gp-total"][p.id];
     save("boards");
     log("ADMIN removed", p.name, "from", board);
     return reply(200, { ok: true });
@@ -558,4 +733,4 @@ if (require.main === module) {
   server.listen(PORT, HOST, () => log("D&K scores on http://" + HOST + ":" + PORT + PREFIX));
   admin.listen(ADMIN_PORT, "127.0.0.1", () => log("admin on 127.0.0.1:" + ADMIN_PORT));
 }
-module.exports = { server, admin, flush, DB, runs, mazeRuns, saveRuns, loadRuns, sweepRuns };
+module.exports = { server, admin, flush, DB, runs, mazeRuns, timedRuns, saveRuns, loadRuns, sweepRuns };

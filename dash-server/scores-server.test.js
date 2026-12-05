@@ -525,3 +525,229 @@ test("a Maze Man 2 game played before setting a name can be claimed after", asyn
   assert.strictEqual(c.j.level, 1);
   assert.strictEqual((await call("/api/board/maze", undefined, n.j.key)).j.me.s, 1);
 });
+
+// ---------------- Generic Platformer and Path of Light ----------------
+const T = require("./scores-timed");
+// the server's clock, moved on by hand (so a level doesn't take real seconds)
+const realNow = Date.now;
+let skew = 0;
+function clockOn() { Date.now = () => realNow() + skew; }
+function clockOff() { Date.now = realNow; }
+const wait = (ms) => { skew += ms; };
+// a player in a timed game: sends events in order
+function timedPlayer(s, key) {
+  let seq = 0;
+  const ev = (e, pos, extra) => call("/api/timed/ev", { run: s.j.run, token: s.j.token, seq: ++seq, e, ...(pos ? { x: pos[0], y: pos[1], z: pos[2] } : {}), ...extra }, key);
+  // walk in a straight line to a spot at a speed (units a second), checking in each second
+  async function walk(from, to, speed) {
+    const d = Math.hypot(to[0] - from[0], to[1] - from[1], to[2] - from[2]);
+    const n = Math.max(1, Math.ceil(d / speed));
+    for (let i = 1; i <= n; i++) {
+      wait(1000);
+      const f = i / n;
+      const r = await ev("cp", [from[0] + (to[0] - from[0]) * f, from[1] + (to[1] - from[1]) * f, from[2] + (to[2] - from[2]) * f]);
+      assert.strictEqual(r.code, 200, JSON.stringify(r.j));
+    }
+    return n * 1000;
+  }
+  return { ev, walk, seq: () => seq };
+}
+const GP_SPAWN = [0, 5, 0];
+// (real milliseconds pass between the requests too)
+const near = (a, b, what) => assert.ok(Math.abs(a - b) <= 100, (what || "") + " " + a + " vs " + b);
+
+test("the timed games' goals and minimum times", () => {
+  assert.deepStrictEqual(T.GP_GOALS[9], [0, 3.5, 10]);
+  for (const lv of T.GAMES.gp.levels) assert.ok(T.minMs("gp", lv) >= 1000, "level " + lv);
+  // Path of Light's random levels come from the seed: the same seed, the same goal
+  assert.deepStrictEqual(T.polGoal(5, 77), T.polGoal(5, 77));
+  assert.notDeepStrictEqual(T.polGoal(5, 77).c, T.polGoal(5, 78).c);
+  assert.notDeepStrictEqual(T.polGoal(6, 77).c, T.polGoal(6, 78).c);
+  assert.deepStrictEqual(T.polGoal(7, 77).c, T.polGoal(7, 78).c, "the spiral's goal isn't random");
+  const G = T.GAMES.gp;
+  assert.strictEqual(T.reachable(G, [0, 0, 5, 0], [1000, 6, 5, 0]), "");
+  assert.strictEqual(T.reachable(G, [0, 0, 5, 0], [1000, 30, 5, 0]), "moved too fast");
+  assert.strictEqual(T.reachable(G, [0, 0, 5, 0], [1000, 0, 80, 0]), "went up too fast");
+  assert.strictEqual(T.reachable(G, [0, 0, 5, 0], [1000, 0, -80, 0]), "", "falling is fine");
+});
+
+test("Generic Platformer: the server times a level, without pauses, from the last respawn", async () => {
+  clockOn();
+  try {
+    const n = await call("/api/name", { name: "Plat_Hopper" });
+    const key = n.j.key;
+    const s = await call("/api/timed/start", { game: "gp" }, key);
+    assert.strictEqual(s.code, 200, JSON.stringify(s.j));
+    const P = timedPlayer(s, key);
+    // level 9: the goal is 10 away. A first try, a respawn, then a pause on the way
+    assert.strictEqual((await P.ev("go", null, { level: 9 })).j.level, 9);
+    await P.walk(GP_SPAWN, [0, 3.5, 6], 6);
+    wait(500);
+    assert.strictEqual((await P.ev("spawn")).code, 200);
+    await P.walk(GP_SPAWN, [0, 3.5, 5], 6);
+    await P.ev("pause", [0, 3.5, 5]);
+    wait(20000); // (paused for 20 seconds: doesn't count)
+    await P.ev("resume", [0, 3.5, 5]);
+    await P.walk([0, 3.5, 5], [0, 3.5, 9.5], 6);
+    const g = await P.ev("goal", [0, 3.5, 9.5], { level: 9 });
+    assert.strictEqual(g.code, 200, JSON.stringify(g.j));
+    near(g.j.ms, 2000, "1 s to the pause and 1 s after it");
+    assert.ok(g.j.counted && g.j.recorded);
+    assert.strictEqual(g.j.best, g.j.ms);
+    assert.strictEqual(g.j.total, undefined, "no total before every level has a time");
+    // its answer was lost: sent again (the same number), the same answer
+    assert.deepStrictEqual((await call("/api/timed/ev", { run: s.j.run, token: s.j.token, seq: P.seq(), e: "goal", level: 9, x: 0, y: 3.5, z: 9.5 }, key)).j, g.j, "a goal sent again gets the same answer");
+    // a new goal with no level going
+    assert.strictEqual((await P.ev("goal", [0, 3.5, 9.5], { level: 9 })).code, 409);
+    const b = await call("/api/board/gp-9", undefined, key);
+    assert.strictEqual(b.j.me.s, g.j.ms);
+    assert.strictEqual(b.j.time, true);
+    // a slower time doesn't replace it
+    await P.ev("go", null, { level: 9 });
+    await P.walk(GP_SPAWN, [0, 3.5, 9.5], 3);
+    const slow = await P.ev("goal", [0, 3.5, 9.5], { level: 9 });
+    assert.ok(slow.j.ms > 2500 && !slow.j.recorded);
+    assert.strictEqual(slow.j.best, g.j.ms);
+  } finally { clockOff(); }
+});
+
+test("Generic Platformer: cheats are denied, and only that player sees it", async () => {
+  clockOn();
+  try {
+    const n = await call("/api/name", { name: "Warp_Zone" });
+    const key = n.j.key;
+    const s = await call("/api/timed/start", { game: "gp" }, key);
+    const P = timedPlayer(s, key);
+    const goal = T.GP_GOALS[8];
+    // a teleport to the goal
+    await P.ev("go", null, { level: 8 });
+    wait(3000);
+    let g = await P.ev("goal", goal, { level: 8 });
+    assert.ok(g.j.denied);
+    assert.strictEqual(g.j.why, "moved too fast");
+    // moving while paused
+    await P.ev("go", null, { level: 8 });
+    wait(1000);
+    await P.ev("pause", [-5, 5, 0]);
+    wait(30000);
+    await P.ev("resume", [-60, 5, 0]);
+    g = await P.ev("goal", [-60, 5, 0], { level: 8 });
+    assert.strictEqual(g.j.why, "moved while paused");
+    // stopping short of the goal
+    await P.ev("go", null, { level: 9 });
+    await P.walk(GP_SPAWN, [0, 3.5, 6], 6);
+    g = await P.ev("goal", [0, 3.5, 6], { level: 9 });
+    assert.strictEqual(g.j.why, "not at the goal");
+    // faster than the level allows (but not too fast to get there)
+    await P.ev("go", null, { level: 9 });
+    wait(500);
+    g = await P.ev("goal", [0, 3.5, 9.5], { level: 9 });
+    assert.strictEqual(g.j.why, "faster than the level allows");
+    // a goal for a level that isn't going
+    assert.strictEqual((await P.ev("goal", [0, 3.5, 9.5], { level: 9 })).code, 409);
+    // the player sees "Denied" on the board for a day; nobody else does
+    const mine = await call("/api/board/gp-9", undefined, key);
+    assert.strictEqual(mine.j.denied.why, "faster than the level allows");
+    assert.strictEqual(mine.j.me, undefined);
+    assert.strictEqual((await call("/api/board/gp-9")).j.denied, undefined);
+    assert.ok(!(await call("/api/board/gp-9")).j.rows.some((r) => r.name === "Warp_Zone"));
+    wait(24 * 3600000);
+    S.sweepRuns(Date.now());
+    assert.strictEqual((await call("/api/board/gp-9", undefined, key)).j.denied, undefined, "gone after 24 hours");
+  } finally { clockOff(); }
+});
+
+test("Generic Platformer: the total is the sum of every level's best", async () => {
+  clockOn();
+  try {
+    const s = await call("/api/timed/start", { game: "gp" });
+    const P = timedPlayer(s);
+    let sum = 0;
+    for (const lv of T.GAMES.gp.levels) {
+      await P.ev("go", null, { level: lv });
+      const ms = await P.walk(GP_SPAWN, T.GP_GOALS[lv], 9);
+      const g = await P.ev("goal", T.GP_GOALS[lv], { level: lv });
+      assert.strictEqual(g.code, 200, JSON.stringify(g.j));
+      assert.ok(!g.j.denied, "level " + lv + ": " + g.j.why);
+      assert.strictEqual(g.j.counted, false, "no name yet");
+      near(g.j.ms, ms, "level " + lv);
+      sum += g.j.ms;
+    }
+    // a name afterwards puts every level on the board, and the total
+    const n = await call("/api/name", { name: "All_Nine" });
+    const c = await call("/api/timed/claim", { run: s.j.run, token: s.j.token }, n.j.key);
+    assert.strictEqual(c.j.recorded.length, 9);
+    assert.strictEqual(c.j.total, sum);
+    assert.ok(c.j.totalRecorded);
+    assert.strictEqual((await call("/api/board/gp-total", undefined, n.j.key)).j.me.s, sum);
+    // the same run can't count for another name
+    const other = await call("/api/name", { name: "Copy_Cat" });
+    assert.strictEqual((await call("/api/timed/claim", { run: s.j.run, token: s.j.token }, other.j.key)).code, 409);
+    // taking a level's time away takes the total too
+    assert.strictEqual((await adm("/remove", { board: "gp-3", name: "All_Nine" })).code, 200);
+    assert.strictEqual((await call("/api/board/gp-total", undefined, n.j.key)).j.me, undefined);
+  } finally { clockOff(); }
+});
+
+test("Path of Light: one go, deaths included, every level and the total", async () => {
+  clockOn();
+  try {
+    const n = await call("/api/name", { name: "Light_Walker" });
+    const key = n.j.key;
+    const s = await call("/api/timed/start", { game: "pol" }, key);
+    assert.ok(Number.isInteger(s.j.seed));
+    const P = timedPlayer(s, key);
+    const spawn = T.GAMES.pol.spawn();
+    assert.strictEqual((await P.ev("go", null, { level: 3 })).code, 409, "a go starts at the first level");
+    const s2 = await call("/api/timed/start", { game: "pol" }, key);
+    const Q = timedPlayer(s2, key);
+    await Q.ev("go", null, { level: 0 });
+    let total = 0;
+    for (const lv of T.GAMES.pol.levels) {
+      const goal = T.polGoal(lv, s2.j.seed).c;
+      let ms = 0;
+      if (lv === 2) { // a death half-way: back to the start, and the clock keeps going
+        ms += await Q.walk(spawn, [goal[0] / 2, goal[1] / 2, goal[2] / 2], 160);
+        wait(3000); ms += 3000;
+        await Q.ev("spawn");
+      }
+      ms += await Q.walk(spawn, goal, 160);
+      const g = await Q.ev("goal", goal, { level: lv });
+      assert.strictEqual(g.code, 200, JSON.stringify(g.j));
+      assert.ok(!g.j.denied, "level " + lv + ": " + g.j.why);
+      near(g.j.ms, ms, "level " + lv);
+      total += g.j.ms;
+      if (lv === 8) {
+        near(g.j.total, total, "the levels add up to the go");
+        assert.ok(g.j.totalRecorded);
+      }
+    }
+    assert.strictEqual((await call("/api/board/pol-total", undefined, key)).j.me.s, (await call("/api/board/pol-total", undefined, key)).j.rows.find((r) => r.me).s);
+    near((await call("/api/board/pol-total", undefined, key)).j.me.s, total);
+    assert.ok((await call("/api/board/pol-3", undefined, key)).j.me.s > 3000);
+    assert.strictEqual((await Q.ev("go", null, { level: 0 })).code, 409, "the go is over");
+    // a level that doesn't check out ends the go's counting
+    const s3 = await call("/api/timed/start", { game: "pol" }, key);
+    const R = timedPlayer(s3, key);
+    await R.ev("go", null, { level: 0 });
+    wait(1000);
+    const bad = await R.ev("goal", T.polGoal(0).c, { level: 0 });
+    assert.ok(bad.j.denied && bad.j.gone);
+    assert.strictEqual((await R.ev("cp", spawn)).code, 409);
+  } finally { clockOff(); }
+});
+
+test("timed games going on survive a restart of the server", async () => {
+  const s = await call("/api/timed/start", { game: "gp" });
+  const before = S.timedRuns.size;
+  S.saveRuns();
+  S.timedRuns.clear();
+  S.loadRuns();
+  assert.strictEqual(S.timedRuns.size, before);
+  assert.ok(S.timedRuns.get(s.j.run));
+  const h = await call("/api/health");
+  assert.ok(h.j.runs >= before);
+  const st = await adm("/status");
+  assert.strictEqual(st.j.timedRuns, before);
+  assert.ok("gp-total" in st.j.boards && "pol-9" in st.j.boards);
+});
