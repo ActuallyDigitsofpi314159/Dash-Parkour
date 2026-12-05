@@ -9,7 +9,10 @@
 // (Wumpus Hunt: the server makes each cave and judges every move, see scores-wumpus.js;
 // Maze Man 2: it replays every level, scores-maze.js; Generic Platformer and Path of
 // Light: it times every level itself and checks the positions, scores-timed.js).
-// DASH Parkour's playtime is counted here too, from the game's check-ins (see "playtime").
+// DASH Parkour's playtime is counted here too, from the game's check-ins (see "playtime"),
+// and its speedruns are timed and checked like the other timed games (scores-dash.js);
+// a DASH time that would make its board's top 20 waits for Digits or Kineto to watch its
+// recording ("Pending") before it shows.
 //
 // Players: one name for every game, 3-16 letters, numbers or _; unique (capitals don't
 // count). Setting a name gives the device a secret key (the server keeps only its hash).
@@ -20,6 +23,7 @@
 // Storage (DATA_DIR): players.json, boards.json. Only each player's best per board.
 // denied.json: a score that failed a check shows (to that player only) for 24 hours.
 // play.json: DASH Parkour's playtime, for players and for devices with no name yet.
+// review.json and recs/: DASH runs waiting for review, and their recordings.
 // The admin port (ADMIN_PORT, this Pi only, never through the tunnel) is for the
 // dk-scores command: it needs the token in DATA_DIR/admin.token.
 const http = require("http");
@@ -30,6 +34,7 @@ const zlib = require("zlib");
 const W = require("./scores-wumpus");
 const M = require("./scores-maze");
 const T = require("./scores-timed");
+const D = require("./scores-dash");
 
 const PORT = Number(process.env.PORT) || 8790;
 const ADMIN_PORT = Number(process.env.ADMIN_PORT) || 8791;
@@ -40,6 +45,10 @@ const PREFIX = "/scores";
 const ORIGINS = (process.env.ALLOW_ORIGINS || "https://digitsandkineto.com,https://www.digitsandkineto.com").split(",").map((s) => s.trim()).filter(Boolean);
 const LOCAL_ORIGIN = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/;
 const QUIET = !!process.env.QUIET;
+// the website (the review links in phone notices go there) and the party server's phone
+// notice settings (dash-party notify on), which these notices use too
+const SITE = process.env.SITE || ORIGINS[0] || "https://digitsandkineto.com";
+const NOTIFY_FILE = process.env.NOTIFY_FILE || path.join(path.dirname(ADMINS_FILE), "notify.json");
 
 const log = (...a) => { if (!QUIET) console.log(new Date().toISOString(), ...a); };
 const sha = (s) => crypto.createHash("sha256").update(String(s)).digest("hex");
@@ -48,7 +57,8 @@ const rnd = () => crypto.randomBytes(6).readUIntBE(0, 6) / 2 ** 48; // [0, 1), u
 const now = () => Date.now();
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
-const FILES = { players: path.join(DATA_DIR, "players.json"), boards: path.join(DATA_DIR, "boards.json"), denied: path.join(DATA_DIR, "denied.json"), play: path.join(DATA_DIR, "play.json") };
+const FILES = { players: path.join(DATA_DIR, "players.json"), boards: path.join(DATA_DIR, "boards.json"), denied: path.join(DATA_DIR, "denied.json"), play: path.join(DATA_DIR, "play.json"), review: path.join(DATA_DIR, "review.json") };
+const RECS_DIR = path.join(DATA_DIR, "recs");
 function readJson(f, fallback) { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch (e) { return fallback; } }
 function writeJson(f, data) {
   const tmp = f + ".tmp";
@@ -62,7 +72,8 @@ function writeJson(f, data) {
 // boards: { boardId: { id: [score, at] } }   (each player's best)
 // denied: { boardId: { id: [score, at, why] } }   (shown to that player for 24 hours)
 // play: { dash: { p: { id: rec }, dev: { deviceHash: rec } } }, rec = { all, d: { day: ms }, at }
-const DB = { players: readJson(FILES.players, { next: 1, list: {} }), boards: readJson(FILES.boards, {}), denied: readJson(FILES.denied, {}), play: readJson(FILES.play, {}) };
+// review: { list: { id: { id, board, pid, ms, at, run, rec, z, gt, mode, notified } } }   (DASH runs to watch)
+const DB = { players: readJson(FILES.players, { next: 1, list: {} }), boards: readJson(FILES.boards, {}), denied: readJson(FILES.denied, {}), play: readJson(FILES.play, {}), review: readJson(FILES.review, { list: {} }) };
 const dirty = new Set();
 function save(which) { dirty.add(which); }
 function flush() {
@@ -91,6 +102,14 @@ for (const [g, game, what] of [["gp", "Generic Platformer", "Total time (best of
   BOARDS[g + "-total"] = { game, what, better: "low", time: true };
   for (let i = 1; i <= 9; i++) BOARDS[g + "-" + i] = { game, what: "Level " + i, better: "low", time: true };
 }
+// DASH Parkour's speedruns: a board per level (dash-1 is 1-1 ... dash-16 is X-4, the final
+// chase included), each area's total and the full game's (the sum of a player's best level
+// times, once every level of it has one). Only players who have beaten the game show on
+// them (dash: true); their times are kept from the start all the same.
+const DASH_AREAS = ["1", "2", "3", "X"];
+for (let i = 0; i < 16; i++) BOARDS["dash-" + (i + 1)] = { game: "DASH Parkour", what: DASH_AREAS[i >> 2] + "-" + ((i % 4) + 1), better: "low", time: true, dash: true };
+DASH_AREAS.forEach((a, k) => { BOARDS["dash-a" + a.toLowerCase()] = { game: "DASH Parkour", what: "Area " + a + " (its 4 levels)", better: "low", time: true, dash: true, rows: () => dashSum(k * 4, k * 4 + 4) }; });
+BOARDS["dash-total"] = { game: "DASH Parkour", what: "Full game (best time of every level)", better: "low", time: true, dash: true, rows: () => dashSum(0, 16) };
 // DASH Parkour's playtime (worked out from play.json: dur = a length of time in ms)
 BOARDS["dash-play"] = { game: "DASH Parkour", what: "Playtime (all time)", better: "high", dur: true, rows: () => playRows("dash", 0) };
 BOARDS["dash-play7"] = { game: "DASH Parkour", what: "Playtime (last 7 days)", better: "high", dur: true, rows: () => playRows("dash", 7) };
@@ -180,6 +199,8 @@ function over(kind, who, max, ms) {
   buckets.set(k, b);
   return b.n > max;
 }
+// (only looks: true if `kind` has already had `max` within `ms`)
+function tooMany(kind, who, max, ms) { const b = buckets.get(kind + "|" + who); return !!b && now() - b.t <= ms && b.n >= max; }
 setInterval(() => { const t = now(); for (const [k, b] of buckets) if (t - b.t > 3600000) buckets.delete(k); }, 600000).unref();
 
 // ---------------- boards ----------------
@@ -206,6 +227,7 @@ function ranked(board, viewer, all) {
   for (const id of Object.keys(b)) {
     const p = DB.players.list[id];
     if (!p || (p.hide && !all && (!viewer || viewer.id !== p.id))) continue;
+    if (BOARDS[board].dash && !p.dashWon && !all && (!viewer || viewer.id !== p.id)) continue; // (not beaten the game yet)
     rows.push({ id: p.id, name: p.name, s: b[id][0], at: b[id][1], dev: p.dev || undefined, hide: p.hide || undefined });
   }
   const sign = BOARDS[board].better === "low" ? 1 : -1;
@@ -224,8 +246,106 @@ function boardView(board, viewer, n) {
     }
     const d = DB.denied[board] && DB.denied[board][viewer.id];
     if (d && now() - d[1] < DENIED_FOR) out.denied = { s: d[0], at: d[1], why: d[2] };
+    if (BOARDS[board].dash) {
+      const pe = pendingOf(board, viewer.id);
+      if (pe) out.pending = { s: pe.ms, at: pe.at };
+      if (!viewer.dashWon) out.notWon = true; // (their times show once they beat the game)
+    }
   }
   return out;
+}
+// ---------------- DASH Parkour: totals, review ----------------
+// an area's (or the full game's) total: the sum of each level's best, levels from..to-1
+function dashSum(from, to) {
+  const out = {};
+  const first = DB.boards["dash-" + (from + 1)] || {};
+  for (const id of Object.keys(first)) {
+    let sum = 0, at = 0, ok = true;
+    for (let i = from; i < to && ok; i++) {
+      const s = DB.boards["dash-" + (i + 1)] && DB.boards["dash-" + (i + 1)][id];
+      if (!s) ok = false; else { sum += s[0]; at = Math.max(at, s[1]); }
+    }
+    if (ok) out[id] = [sum, at];
+  }
+  return out;
+}
+// would this time make the board's top 20 (among the players shown, not counting p)?
+function dashTop20(board, ms, p) {
+  const rows = ranked(board, null).filter((r) => !p || r.id !== p.id);
+  return rows.filter((r) => r.s <= ms).length < 20;
+}
+function pendingOf(board, pid) {
+  let best = null;
+  for (const e of Object.values(DB.review.list)) if (e.board === board && e.pid === pid && (!best || e.ms < best.ms)) best = e;
+  return best;
+}
+const recFile = (id) => path.join(RECS_DIR, id + ".bin");
+function dropReview(e) {
+  delete DB.review.list[e.id];
+  save("review");
+  try { fs.unlinkSync(recFile(e.id)); } catch (er) {}
+}
+// a DASH time that checked out, for player p: on the board, or waiting for review (a
+// top-20 time). held: a review entry already made for it (with its recording). Returns
+// { recorded, pending, entry }
+function dashTime(board, p, ms, held, info) {
+  const cur = DB.boards[board] && DB.boards[board][p.id];
+  if (cur && ms >= cur[0]) { if (held) dropReview(held); return { recorded: false, pending: false }; }
+  if (!dashTop20(board, ms, p)) { if (held) dropReview(held); return { recorded: record(board, p, ms), pending: false }; }
+  const old = pendingOf(board, p.id);
+  if (old && old !== held && old.ms <= ms) { if (held) dropReview(held); return { recorded: false, pending: true, entry: old }; }
+  if (old && old !== held) dropReview(old);
+  const e = held || { id: crypto.randomBytes(12).toString("base64url"), board, ms, at: now(), run: "", rec: false, z: false, ...info };
+  e.pid = p.id;
+  DB.review.list[e.id] = e;
+  save("review");
+  if (e.rec) reviewNotice(e);
+  return { recorded: false, pending: true, entry: e };
+}
+// ---- phone notices (ntfy, the party server's settings) ----
+let notifyConf = readJson(NOTIFY_FILE, null);
+fs.watchFile(NOTIFY_FILE, { interval: 10000 }, () => { notifyConf = readJson(NOTIFY_FILE, null); }).unref();
+function notifySend(title, body, click) {
+  const c = notifyConf;
+  if (!c || !c.topic || !/^[\w-]{8,64}$/.test(c.topic)) return;
+  let u;
+  try { u = new URL("/" + c.topic, c.server || "https://ntfy.sh"); } catch (e) { return; }
+  if (u.protocol !== "https:" && u.protocol !== "http:") return;
+  const ascii = (x) => String(x).replace(/[^\x20-\x7e]/g, "?");
+  const headers = { Title: ascii(title), Tags: "stopwatch", Priority: "default", "Content-Type": "text/plain; charset=utf-8", "Content-Length": Buffer.byteLength(body) };
+  if (click) headers.Click = click;
+  const req = require(u.protocol === "https:" ? "https" : "http").request(u, { method: "POST", timeout: 8000, headers });
+  req.on("response", (res) => { if (res.statusCode >= 300) log("notify: ntfy said", res.statusCode); res.resume(); });
+  req.on("timeout", () => req.destroy(new Error("timed out")));
+  req.on("error", (e) => log("notify: couldn't reach ntfy:", e.message));
+  req.end(body);
+}
+const reviewLink = (e) => SITE.replace(/\/$/, "") + "/dash-parkour/?review=" + e.id;
+const secs = (ms) => (Math.round(ms / 10) / 100).toFixed(2) + "s";
+// (a player who hasn't beaten the game yet: once they do, as their times only show then)
+function reviewNotice(e) {
+  if (e.notified || !e.pid || !e.rec) return;
+  const p = DB.players.list[e.pid];
+  if (!p || !p.dashWon) return;
+  e.notified = now();
+  save("review");
+  const what = BOARDS[e.board] ? BOARDS[e.board].what : e.board;
+  log("DASH run to review:", p && p.name, e.board, e.ms + "ms", e.id);
+  notifySend("DASH run to review: " + what, p.name + " ran " + what + " in " + secs(e.ms) + ". Tap to watch it and approve or deny it.", reviewLink(e));
+}
+// approve (on the board, if it's still their best) or deny (they see "Denied" for a day)
+function reviewDecide(e, okay, by) {
+  const p = DB.players.list[e.pid];
+  dropReview(e);
+  if (!p) return { done: "gone" };
+  if (okay) {
+    const recorded = record(e.board, p, e.ms);
+    log("DASH run approved by", by, p.name, e.board, e.ms + "ms");
+    return { done: "approved", recorded };
+  }
+  deny(e.board, p, e.ms, "didn't pass the review");
+  log("DASH run denied by", by, p.name, e.board, e.ms + "ms");
+  return { done: "denied" };
 }
 
 // ---------------- playtime ----------------
@@ -305,7 +425,7 @@ function loadRuns() {
   const wl = Array.isArray(saved) ? saved : saved.wumpus || []; // (an array: before Maze Man 2)
   for (const r of wl) if (r && r.id && r.cave) runs.set(r.id, Object.assign(r, { lastOut: null }));
   for (const r of (Array.isArray(saved) ? [] : saved.maze || [])) if (r && r.id && r.level) mazeRuns.set(r.id, Object.assign(r, { lastOut: null }));
-  for (const r of (Array.isArray(saved) ? [] : saved.timed || [])) if (r && r.id && T.GAMES[r.game]) timedRuns.set(r.id, Object.assign(r, { lastOut: null }));
+  for (const r of (Array.isArray(saved) ? [] : saved.timed || [])) if (r && r.id && (T.GAMES[r.game] || r.game === "dash")) timedRuns.set(r.id, Object.assign(r, { lastOut: null }));
   try { fs.unlinkSync(RUNS_FILE); } catch (e) {}
 }
 // Maze Man 2: a run is one go from level 1 until a death. The server only learns of the
@@ -329,6 +449,10 @@ function sweepRuns(t = now()) {
   for (const [id, r] of timedRuns) {
     if (!r.endedAt && t - r.last > MAZE_IDLE) { r.endedAt = t; r.why = "idle"; }
     if (r.endedAt && t - r.endedAt > CLAIM_FOR) timedRuns.delete(id);
+  }
+  for (const e of Object.values(DB.review.list)) {
+    // (a time made before a name was set, never claimed)
+    if (!e.pid && !timedRuns.has(e.run)) dropReview(e);
   }
   for (const game of Object.keys(DB.play)) {
     const g = DB.play[game];
@@ -447,8 +571,14 @@ async function handle(req, res) {
     const n = Math.max(1, Math.min(100, Number(url.searchParams.get("n")) || 100));
     return ok(boardView(board, me, n));
   }
+  if (req.method === "GET" && p0.startsWith("/api/dash/rec/")) {
+    if (over("drecget", ip, 120, 60000)) return fail(429, "Too many requests. Slow down a little.");
+    const e = DB.review.list[p0.slice(14)];
+    if (!e || !e.pid) return fail(404, "That run has been dealt with already (or is too old).", { gone: true });
+    return ok(reviewView(e));
+  }
   if (req.method !== "POST") return fail(404, "Not found.");
-  const b = await body(req, p0 === "/api/maze/done" ? 1600000 : 4096); // (a level's steps can be long)
+  const b = await body(req, p0 === "/api/maze/done" ? 1600000 : p0 === "/api/dash/rec" ? REC_MAX * 1.4 + 4096 : 4096); // (a level's steps can be long)
 
   // ---- a name: make one, sign in with a passcode, or change yours ----
   if (p0 === "/api/name") {
@@ -643,7 +773,7 @@ async function handle(req, res) {
   // are built from its seed)
   if (p0 === "/api/timed/start") {
     const game = String(b.game || "");
-    if (!T.GAMES[game]) return fail(400, "Unknown game.");
+    if (!T.GAMES[game] && game !== "dash") return fail(400, "Unknown game.");
     if (over("runs", ip, 600, 3600000)) return fail(429, "Too many games from here. Try again later.");
     if (timedRuns.size >= MAX_RUNS) return fail(503, "Too busy right now. This game won't count.");
     const r = { id: crypto.randomBytes(9).toString("base64url"), token: crypto.randomBytes(18).toString("base64url"), ip, pid: me ? me.id : 0, game, seed: seed32(), level: -1, started: false, act: 0, runAt: 0, pausePos: null, pts: [], seq: 0, lvT0: 0, bad: "", results: {}, denials: [], last: now(), endedAt: 0 };
@@ -661,6 +791,7 @@ async function handle(req, res) {
     if (over("tev", r.id, 60, 10000) || over("tevip", ip, 3000, 60000)) return fail(429, "Too fast.");
     const G = T.GAMES[r.game], t = now(), a = activeMs(r, t), e = String(b.e || "");
     r.seq = seq; r.lastOut = null; r.last = t;
+    if (r.game === "dash") return dashEvent(r, b, e, t, a, ok, fail);
     if (e === "go") {
       const lv = Number(b.level);
       if (!G.levels.includes(lv)) return fail(400, "No such level.");
@@ -738,6 +869,7 @@ async function handle(req, res) {
     if (!r) return fail(404, "That game is too old to count now.");
     if (r.pid && r.pid !== me.id) return fail(409, "That game already counted for another name.");
     r.pid = me.id;
+    if (r.game === "dash") return ok(dashClaim(r, me));
     const recorded = [];
     for (const [board, ms] of Object.entries(r.results)) if (record(board, me, ms)) recorded.push(board);
     for (const [board, ms, why] of r.denials) deny(board, me, ms, why);
@@ -745,7 +877,136 @@ async function handle(req, res) {
     if (r.game === "gp") Object.assign(out, gpTotal(me));
     return ok(out);
   }
+  // ---- DASH Parkour: a run's recording, and its review ----
+  // the recording of a top-20 run (the server asked for it at the finish)
+  if (p0 === "/api/dash/rec") {
+    const r = runFor(b, timedRuns);
+    if (!r || r.game !== "dash") return fail(404, "This game isn't counted any more.", { gone: true });
+    const e = DB.review.list[String(b.id || "")];
+    if (!e || e.run !== r.id) return fail(404, "Nothing is waiting for that.");
+    if (e.rec) return ok({ ok: true, again: true });
+    if (over("drec", ip, 60, 3600000)) return fail(429, "Too many recordings from here.");
+    let buf;
+    try { buf = Buffer.from(String(b.data || ""), "base64"); } catch (er) { buf = null; }
+    if (!buf || buf.length < 10 || buf.length > REC_MAX) return fail(400, "That recording can't be kept.");
+    fs.mkdirSync(RECS_DIR, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(recFile(e.id), buf, { mode: 0o600 });
+    e.rec = true; e.z = !!b.z;
+    save("review");
+    reviewNotice(e);
+    return ok({ ok: true });
+  }
+  // approve or deny a run (a DASH admin key)
+  if (p0 === "/api/dash/review") {
+    if (tooMany("reviewbad", ip, 5, 60000)) return fail(429, "Too many wrong keys. Wait a minute.");
+    const a = adminFor(b.admin);
+    if (!a) { over("reviewbad", ip, 5, 60000); return fail(403, "That isn't a DASH admin key."); }
+    const e = DB.review.list[String(b.id || "")];
+    if (!e || !e.pid) return fail(404, "That run has been dealt with already (or is too old).", { gone: true });
+    return ok(reviewDecide(e, !!b.ok, a.name));
+  }
   return fail(404, "Not found.");
+}
+const REC_MAX = 3 * 1024 * 1024;
+// a run to watch (the review link): who, what, and the recording
+function reviewView(e) {
+  const p = DB.players.list[e.pid];
+  const cur = p && DB.boards[e.board] && DB.boards[e.board][p.id];
+  let data = null;
+  if (e.rec) { try { data = fs.readFileSync(recFile(e.id)).toString("base64"); } catch (er) {} }
+  const top = ranked(e.board, null).slice(0, 20).map((x) => ({ name: x.name, s: x.s }));
+  return { id: e.id, board: e.board, what: BOARDS[e.board] && BOARDS[e.board].what, level: Number(e.board.slice(5)) - 1, name: p ? p.name : null, won: !!(p && p.dashWon), ms: e.ms, gt: e.gt, mode: e.mode, at: e.at, best: cur ? cur[0] : null, top, data, z: !!e.z };
+}
+
+// ---------------- DASH Parkour runs ----------------
+// The ticket covers a visit (any number of levels). Events, in order: go (a level starts:
+// level 0-15, paused, w: the save says the game is beaten), pause / resume (the game's run
+// clock stopped / runs again; why: menu, dead, light, hold, scene, hidden), cp (where Dash
+// is, about once a second), touch (a checkpoint, i), launch (on a launcher, i), spawn (back
+// at the start or a checkpoint), stage (X-4: s = 1, 2, "v" the vortex, 3 the chase), goal.
+// Every event but go carries Dash's position: x, y.
+const dashPos = (b) => { const x = Number(b.x), y = Number(b.y); return Number.isFinite(x) && Number.isFinite(y) && Math.abs(x) < 1e6 && Math.abs(y) < 1e6 ? [x, y] : null; };
+function dashWon(r, b) {
+  if (!b.w) return;
+  r.won = true;
+  const p = r.pid && DB.players.list[r.pid];
+  if (p && !p.dashWon) {
+    p.dashWon = now(); save("players"); log("beat DASH Parkour:", p.name);
+    for (const e of Object.values(DB.review.list)) if (e.pid === p.id) reviewNotice(e); // (their runs waiting)
+  }
+}
+function dashEvent(r, b, e, t, a, ok, fail) {
+  if (e === "go") {
+    const lv = Number(b.level);
+    if (!(Number.isInteger(lv) && lv >= 0 && lv < 16)) return fail(400, "No such level.");
+    r.level = lv; r.act = 0; r.lvT0 = 0;
+    r.runAt = b.paused ? 0 : t;
+    r.d = D.start(lv, t);
+    r.mode = String(b.mode || "").slice(0, 10);
+    dashWon(r, b);
+    return ok({ ok: true, level: lv });
+  }
+  if (r.level === -1 || !r.d) return fail(409, "No level is going.", { level: -1 });
+  const pos = dashPos(b);
+  if (!pos) return fail(400, "Where is that?");
+  if (e === "pause") { if (r.runAt) { r.act = a; r.runAt = 0; } D.event(r.d, "pause", b, t, pos[0], pos[1]); return ok({ ok: true }); }
+  if (e === "resume") { if (!r.runAt) r.runAt = t; D.event(r.d, "resume", b, t, pos[0], pos[1]); return ok({ ok: true }); }
+  if (e !== "goal") {
+    if (!["cp", "touch", "launch", "spawn", "stage"].includes(e)) return fail(400, "Unknown event.");
+    D.event(r.d, e, b, t, pos[0], pos[1]);
+    return ok({ ok: true });
+  }
+  const lv = Number(b.level);
+  if (lv !== r.level) return fail(409, "Out of step.", { level: r.level });
+  D.step(r.d, t, pos[0], pos[1]);
+  dashWon(r, b);
+  const ms = Math.round(a), board = "dash-" + (lv + 1);
+  const why = r.d.bad || (D.atGoal(lv, r.d.stage, pos[0], pos[1]) ? "" : "not at the finish") || (ms < D.minMs(lv) ? "faster than the level allows" : "");
+  const p = r.pid && DB.players.list[r.pid];
+  r.level = -1;
+  const gt = Math.round(Number(b.gt) || 0);
+  if (why) {
+    log("DASH denied", r.id, BOARDS[board].what, why, ms + "ms (the game said " + Math.round((gt * 1000) / 60) + ")");
+    r.denials.push([board, ms, why]);
+    deny(board, p, ms, why);
+    r.lastOut = { denied: true, why, level: lv, ms };
+    return ok(r.lastOut);
+  }
+  r.results[board] = Math.min(r.results[board] || Infinity, ms);
+  const out = { ok: true, level: lv, ms, counted: !!p, shown: !!(p && p.dashWon) };
+  const info = { run: r.id, gt, mode: r.mode };
+  if (p) {
+    const res = dashTime(board, p, ms, null, info);
+    out.recorded = res.recorded;
+    if (res.pending) { out.pending = true; out.pendingMs = res.entry.ms; if (res.entry.run === r.id && !res.entry.rec) out.rec = res.entry.id; }
+    if (DB.boards[board] && DB.boards[board][p.id]) out.best = DB.boards[board][p.id][0];
+  } else if (dashTop20(board, ms, null)) {
+    // (a top-20 time before a name is set: its recording is kept until the go is claimed)
+    const held = r.held && r.held[board] && DB.review.list[r.held[board]];
+    if (!held || ms < held.ms) {
+      if (held) dropReview(held);
+      const ent = { id: crypto.randomBytes(12).toString("base64url"), board, ms, at: now(), pid: 0, rec: false, z: false, ...info };
+      DB.review.list[ent.id] = ent;
+      save("review");
+      (r.held = r.held || {})[board] = ent.id;
+      out.rec = ent.id;
+    }
+  }
+  r.lastOut = out;
+  return ok(out);
+}
+// after levels played with no name: "set a username to put this on the leaderboard"
+function dashClaim(r, me) {
+  if (r.won) dashWon(r, { w: 1 });
+  const recorded = [], pending = [];
+  for (const [board, ms] of Object.entries(r.results)) {
+    const held = r.held && r.held[board] && DB.review.list[r.held[board]];
+    const res = dashTime(board, me, held && held.ms === ms ? held.ms : ms, held && held.ms === ms ? held : null, { run: r.id, mode: r.mode });
+    if (res.recorded) recorded.push(board);
+    if (res.pending) pending.push(board);
+  }
+  for (const [board, ms, why] of r.denials) deny(board, me, ms, why);
+  return { recorded, pending, shown: !!me.dashWon };
 }
 
 const server = http.createServer((req, res) => {
@@ -769,12 +1030,20 @@ const admin = http.createServer(async (req, res) => {
   const b = req.method === "POST" ? await body(req) : {};
   const a = url.pathname;
   if (a === "/status") {
-    return reply(200, { players: Object.keys(DB.players.list).length, hidden: Object.values(DB.players.list).filter((p) => p.hide).length, runs: runs.size, mazeRuns: mazeRuns.size, timedRuns: timedRuns.size, playDevices: Object.keys(playOf("dash").dev).length, boards: Object.fromEntries(Object.keys(BOARDS).map((k) => [k, Object.keys(BOARDS[k].rows ? BOARDS[k].rows() : DB.boards[k] || {}).length])) });
+    return reply(200, { pending: Object.values(DB.review.list).filter((e) => e.pid).length, players: Object.keys(DB.players.list).length, hidden: Object.values(DB.players.list).filter((p) => p.hide).length, runs: runs.size, mazeRuns: mazeRuns.size, timedRuns: timedRuns.size, playDevices: Object.keys(playOf("dash").dev).length, boards: Object.fromEntries(Object.keys(BOARDS).map((k) => [k, Object.keys(BOARDS[k].rows ? BOARDS[k].rows() : DB.boards[k] || {}).length])) });
   }
   if (a === "/board") {
     const board = String(url.searchParams.get("b") || "wumpus");
     if (!BOARDS[board]) return reply(404, { error: "No such board: " + Object.keys(BOARDS).join(", ") });
     return reply(200, { time: !!BOARDS[board].time, dur: !!BOARDS[board].dur, rows: ranked(board, null, true).slice(0, 100).map((r) => ({ name: r.name, s: r.s, at: r.at, hide: !!r.hide })) });
+  }
+  if (a === "/pending") {
+    return reply(200, { runs: Object.values(DB.review.list).filter((e) => e.pid).sort((x, y) => x.at - y.at).map((e) => ({ id: e.id, board: e.board, what: BOARDS[e.board] && BOARDS[e.board].what, name: (DB.players.list[e.pid] || {}).name, won: !!(DB.players.list[e.pid] || {}).dashWon, ms: e.ms, at: e.at, rec: !!e.rec, link: reviewLink(e) })) });
+  }
+  if (a === "/review") {
+    const e = DB.review.list[String(b.id || "")];
+    if (!e || !e.pid) return reply(404, { error: "No run waiting with that id." });
+    return reply(200, { ok: true, ...reviewDecide(e, !!b.ok, "dk-scores") });
   }
   if (a === "/players") {
     const q = String(url.searchParams.get("q") || "").toLowerCase();
@@ -831,4 +1100,4 @@ if (require.main === module) {
   server.listen(PORT, HOST, () => log("D&K scores on http://" + HOST + ":" + PORT + PREFIX));
   admin.listen(ADMIN_PORT, "127.0.0.1", () => log("admin on 127.0.0.1:" + ADMIN_PORT));
 }
-module.exports = { server, admin, flush, DB, runs, mazeRuns, timedRuns, saveRuns, loadRuns, sweepRuns, dayKey };
+module.exports = { server, admin, flush, DB, runs, mazeRuns, timedRuns, saveRuns, loadRuns, sweepRuns, dayKey, BOARDS };

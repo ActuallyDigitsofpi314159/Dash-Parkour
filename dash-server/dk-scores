@@ -2,8 +2,13 @@
 # dk-scores: look after the D&K leaderboards (the scores server on this Pi).
 #   dk-scores                    players, boards and games going on now
 #   dk-scores top [BOARD]        a board's top 100 (BOARD: wumpus, maze, gp-total, gp-1 to
-#                                gp-9, pol-total, pol-1 to pol-9, dash-play (DASH playtime,
-#                                all time), dash-play7 (last 7 days); hidden players marked)
+#                                gp-9, pol-total, pol-1 to pol-9, DASH: dash-1 (1-1) to
+#                                dash-16 (X-4), dash-a1 dash-a2 dash-a3 dash-ax (areas),
+#                                dash-total (full game), dash-play (playtime, all time),
+#                                dash-play7 (last 7 days); hidden players marked)
+#   dk-scores pending            DASH runs waiting for review, with their links
+#   dk-scores approve ID         put a waiting DASH run on its board
+#   dk-scores deny ID            turn it down (that player sees "Denied" for a day)
 #   dk-scores players [TEXT]     players (whose names contain TEXT)
 #   dk-scores rename NAME NEW    give a player another name (their scores stay)
 #   dk-scores hide NAME          hide-ban: their scores only show to themselves
@@ -33,9 +38,13 @@ case "${1:-}" in
   "")
     j="$(get /status)" || { echo "${R}The scores server isn't answering.${N} Try: sudo systemctl restart dk-scores"; exit 1; }
     echo "${B}D&K scores${N}"
-    printf '%s' "$j" | jq -r '"  Players: \(.players)  (\(.hidden) hidden)\n  Games going on: Wumpus Hunt \(.runs), Maze Man 2 \(.mazeRuns // 0), Generic Platformer and Path of Light \(.timedRuns // 0)\n  DASH playtime kept for devices with no name yet: \(.playDevices // 0)\n  Boards: " + ([.boards | to_entries[] | "\(.key) (\(.value))"] | join(", "))' ;;
+    printf '%s' "$j" | jq -r '"  Players: \(.players)  (\(.hidden) hidden)\n  Games going on: Wumpus Hunt \(.runs), Maze Man 2 \(.mazeRuns // 0), Generic Platformer and Path of Light \(.timedRuns // 0)\n  DASH runs waiting for review: \(.pending // 0)  (dk-scores pending)\n  DASH playtime kept for devices with no name yet: \(.playDevices // 0)\n  Boards: " + ([.boards | to_entries[] | "\(.key) (\(.value))"] | join(", "))' ;;
   top)
     get "/board?b=${2:-wumpus}" | jq -r "$when"' .time as $t | .dur as $u | .rows | to_entries[] | "  \(.key + 1 | tostring | (" " * (3 - length)) + .).  \(.value.name)\(if .value.hide then " (hidden)" else "" end)  \(if $t then (.value.s | secs) elif $u then (.value.s | hm) else .value.s end)  \(.value.at | when)"' ;;
+  pending)
+    get /pending | jq -r "$when"' if (.runs | length) == 0 then "  No DASH runs waiting for review." else .runs[] | "  \(.what)  \(.name)  \(.ms | secs)  \(.at | when)\(if .rec then "" else "  (no recording yet)" end)\(if .won then "" else "  (hasn'"'"'t beaten the game yet)" end)\n    \(.link)\n    id: \(.id)" end' ;;
+  approve|deny) [ $# -ge 2 ] || { echo "Use: dk-scores $1 ID   (the ids are in: dk-scores pending)"; exit 1; }
+    post /review "$(js "$2" "$1" "" '{id: $a, ok: ($b == "approve")}')" && { [ "$1" = approve ] && echo "${G}Approved:${N} it's on the board." || echo "${G}Denied.${N}"; } ;;
   players)
     get "/players?q=$(printf '%s' "${2:-}" | jq -sRr @uri)" | jq -r "$when"' .players[] | "  \(.name)  since \(.at | when)\(if .pass then ", passcode" else "" end), \(.devices) device(s)\(if .hide then "  HIDDEN" else "" end)"' ;;
   rename) [ $# -ge 3 ] || { echo "Use: dk-scores rename NAME NEW"; exit 1; }; post /rename "$(js "$2" "$3" "" '{name: $a, to: $b}')" && echo "${G}Renamed $2 to $3.${N}" ;;
@@ -44,5 +53,5 @@ case "${1:-}" in
   remove) [ $# -ge 3 ] || { echo "Use: dk-scores remove BOARD NAME"; exit 1; }; post /remove "$(js "$2" "$3" "" '{board: $a, name: $b}')" && echo "${G}Removed $3's score from $2.${N}" ;;
   nopass) [ $# -ge 2 ] || { echo "Use: dk-scores nopass NAME"; exit 1; }; post /nopass "$(js "$2" "" "" '{name: $a}')" && echo "${G}$2's passcode is cleared.${N}" ;;
   log) journalctl -u dk-scores -f -n 40 --no-pager ;;
-  *) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//' ;;
 esac

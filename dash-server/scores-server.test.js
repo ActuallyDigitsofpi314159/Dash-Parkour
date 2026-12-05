@@ -826,3 +826,209 @@ test("DASH playtime: a device with no name is forgotten a year after it last pla
     assert.ok(Object.keys(g.dev).length < before);
   } finally { clockOff(); }
 });
+
+// ---------------- DASH Parkour speedruns ----------------
+const DS = require("./scores-dash");
+test("DASH: the server's levels match the game's", () => {
+  const html = fs.readFileSync(path.join(__dirname, "..", "dash-parkour.html"), "utf8");
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(DS.levelsFrom(html))), DS.LEVELS, "the levels changed in the game: update LEVELS in scores-dash.js (node scores-dash.js --levels)");
+});
+// a DASH player: events in order; run() walks Dash at a speed (px a second), checking in each second
+function dashPlayer(s, key) {
+  let seq = 0, at = [0, 0];
+  const ev = (e, pos, extra) => { if (pos) at = pos; return call("/api/timed/ev", { run: s.j.run, token: s.j.token, seq: ++seq, e, ...(pos ? { x: pos[0], y: pos[1] } : {}), ...extra }, key); };
+  async function run(to, speed) {
+    const from = at, d = Math.hypot(to[0] - from[0], to[1] - from[1]), n = Math.max(1, Math.ceil(d / speed));
+    for (let i = 1; i <= n; i++) {
+      wait(1000);
+      const r = await ev("cp", [from[0] + ((to[0] - from[0]) * i) / n, from[1] + ((to[1] - from[1]) * i) / n]);
+      assert.strictEqual(r.code, 200, JSON.stringify(r.j));
+    }
+    return n * 1000;
+  }
+  return { ev, run, at: () => at };
+}
+async function named(name, extra) {
+  return (await call("/api/name", { name, ...extra })).j.key;
+}
+test("DASH: a level timed by the server, without pauses or deaths; shown once the game is beaten", async () => {
+  clockOn();
+  try {
+    const key = await named("Dash_Runner");
+    const s = await call("/api/timed/start", { game: "dash" }, key);
+    assert.strictEqual(s.code, 200);
+    const P = dashPlayer(s, key);
+    const L = DS.LEVELS[0];
+    assert.strictEqual((await P.ev("go", null, { level: 0, paused: true, w: 0 })).code, 200);
+    wait(1500); // (appearing: the clock waits)
+    await P.ev("resume", L.spawn);
+    let ms = await P.run([2000, 560], 350);
+    // a menu pause (3 s): doesn't count
+    await P.ev("pause", P.at(), { why: "menu" });
+    wait(3000);
+    await P.ev("resume", P.at());
+    ms += await P.run([3000, 560], 350);
+    assert.strictEqual((await P.ev("touch", [3000, 565], { i: 0 })).code, 200);
+    ms += await P.run([3800, 560], 350);
+    // a death: the clock stops, and Dash is back at the checkpoint
+    await P.ev("pause", P.at(), { why: "dead" });
+    wait(2000);
+    await P.ev("spawn", [3000, 565]);
+    wait(500);
+    await P.ev("resume", [3000, 565]);
+    ms += await P.run([6200, -40], 350);
+    const g = await P.ev("goal", P.at(), { level: 0, gt: 1234, w: 0 });
+    assert.ok(g.j.ok, JSON.stringify(g.j));
+    near(g.j.ms, ms);
+    assert.strictEqual(g.j.shown, false, "not beaten the game");
+    // (the first times on an empty board are all top 20: they wait for review)
+    assert.strictEqual(g.j.pending, true);
+    assert.ok(g.j.rec, "the server wants the recording");
+    let b = await call("/api/board/dash-1", undefined, key);
+    assert.strictEqual(b.j.notWon, true);
+    near(b.j.pending.s, ms);
+    assert.ok(!b.j.me, "not on the board while pending");
+    const e = S.DB.review.list[g.j.rec];
+    assert.ok(e && !e.notified);
+    // the recording: kept, but no notice until they beat the game
+    const data = Buffer.from(JSON.stringify({ v: 1, s: [[0, 0, 301]] })).toString("base64");
+    assert.strictEqual((await call("/api/dash/rec", { run: s.j.run, token: s.j.token, id: g.j.rec, data }, key)).code, 200);
+    assert.ok(e.rec && !e.notified);
+    // they beat the game (their save says so): the notice goes
+    await P.ev("go", null, { level: 1, w: 1 });
+    assert.ok(e.notified, "notice once the game is beaten");
+    // the review link: anyone can watch; approving needs a DASH admin key
+    const v = await call("/api/dash/rec/" + e.id);
+    assert.strictEqual(v.j.name, "Dash_Runner");
+    assert.strictEqual(Buffer.from(v.j.data, "base64").toString(), JSON.stringify({ v: 1, s: [[0, 0, 301]] }));
+    assert.strictEqual((await call("/api/dash/review", { id: e.id, ok: true, admin: "wrong-key-1234" })).code, 403);
+    const ap = await call("/api/dash/review", { id: e.id, ok: true, admin: ADMIN_KEY });
+    assert.strictEqual(ap.j.done, "approved");
+    assert.ok(!fs.existsSync(path.join(process.env.DATA_DIR, "recs", e.id + ".bin")), "the recording goes once reviewed");
+    b = await call("/api/board/dash-1", undefined, key);
+    near(b.j.me.s, ms);
+    assert.ok(!b.j.pending && !b.j.notWon);
+    assert.strictEqual((await call("/api/board/dash-1")).j.rows[0].name, "Dash_Runner");
+    assert.strictEqual((await call("/api/dash/review", { id: e.id, ok: true, admin: ADMIN_KEY })).code, 404, "only once");
+  } finally { clockOff(); }
+});
+test("DASH: cheats are denied", async () => {
+  clockOn();
+  try {
+    const key = await named("Dash_Cheat");
+    const s = await call("/api/timed/start", { game: "dash" }, key);
+    let seq = 100;
+    const ev = (e, pos, extra) => call("/api/timed/ev", { run: s.j.run, token: s.j.token, seq: ++seq, e, ...(pos ? { x: pos[0], y: pos[1] } : {}), ...extra }, key);
+    const level = async (lv, steps) => {
+      await ev("go", null, { level: lv });
+      for (const [e, pos, extra, w] of steps) { if (w) wait(w); const r = await ev(e, pos, extra); if (e === "goal") return r.j; }
+    };
+    // a teleport to the portal
+    let j = await level(0, [["cp", [600, 300], {}, 1000], ["cp", [6200, -40], {}, 1000], ["goal", [6200, -40], { level: 0 }, 1000]]);
+    assert.ok(j.denied, JSON.stringify(j));
+    assert.strictEqual(j.why, "moved too fast");
+    // coming back at a checkpoint never touched
+    j = await level(0, [["cp", [300, 301], {}, 1000], ["pause", [300, 301], { why: "dead" }, 500], ["spawn", [3000, 565], {}, 1000], ["goal", [3000, 565], { level: 0 }, 1000]]);
+    assert.strictEqual(j.why, "came back somewhere else");
+    // moving while the menu is open
+    j = await level(0, [["cp", [300, 301], {}, 1000], ["pause", [300, 301], { why: "menu" }, 0], ["resume", [900, 301], {}, 5000], ["goal", [900, 301], { level: 0 }, 1000]]);
+    assert.strictEqual(j.why, "moved while paused");
+    // ...but on a red light (freeze mode) the players move, and that's fine
+    j = await level(0, [["cp", [300, 301], {}, 1000], ["pause", [300, 301], { why: "light" }, 0], ["resume", [600, 301], {}, 2000], ["goal", [600, 301], { level: 0 }, 1000]]);
+    assert.strictEqual(j.why, "not at the finish");
+    // a launcher that isn't there
+    j = await level(3, [["launch", [700, -1600], { i: 5 }, 500], ["goal", [3200, -3100], { level: 3 }, 1000]]);
+    assert.strictEqual(j.why, "not on that launcher");
+    // the vortex before the third part of X-4
+    j = await level(15, [["stage", [280, 280], { s: "v" }, 1000], ["goal", [3000, 300], { level: 15 }, 1000]]);
+    assert.strictEqual(j.why, "into the vortex too soon");
+    // only that player sees it
+    const b = await call("/api/board/dash-16", undefined, key);
+    assert.strictEqual(b.j.denied.why, "into the vortex too soon");
+    assert.ok(!(await call("/api/board/dash-16")).j.denied);
+  } finally { clockOff(); }
+});
+test("DASH: launchers, a boss arena, and X-4 part by part to the chase", async () => {
+  clockOn();
+  try {
+    const key = await named("Dash_Boss");
+    const s = await call("/api/timed/start", { game: "dash" }, key);
+    const P = dashPlayer(s, key);
+    // 1-4: up to the launcher, launched to its target, then on to the boss arena
+    await P.ev("go", null, { level: 3, w: 1 });
+    await P.ev("cp", [1900, 200]);
+    await P.run([700, -1600], 600);
+    assert.strictEqual((await P.ev("launch", [700, -1600], { i: 0 })).code, 200);
+    wait(700);
+    await P.ev("cp", [2800, -3640]);
+    await P.run([3200, -3100], 300);
+    wait(20000); // (the fight)
+    await P.ev("cp", [3200, -3100]);
+    let g = await P.ev("goal", [3200, -4100], { level: 3, w: 1 });
+    assert.ok(g.j.ok, JSON.stringify(g.j));
+    // X-4: the three parts, the vortex, the chase
+    await P.ev("go", null, { level: 15, w: 1 });
+    await P.ev("cp", [1900, 200]);
+    wait(30000);
+    await P.ev("cp", [1950, 200]);
+    assert.strictEqual((await P.ev("stage", [100, 200], { s: 1 })).code, 200);
+    wait(30000);
+    await P.ev("stage", [100, -200], { s: 2 });
+    wait(30000);
+    await P.ev("pause", [100, -200], { why: "scene" }); // (the Master X cutscene)
+    wait(10000);
+    await P.ev("stage", [280, 280], { s: "v" });
+    await P.ev("resume", [280, 280]);
+    wait(30000);
+    await P.ev("cp", [-500, 900]);
+    await P.ev("stage", [0, 301], { s: 3 });
+    await P.run([2500, 301], 420);
+    g = await P.ev("goal", P.at(), { level: 15, w: 1 });
+    assert.ok(g.j.ok, JSON.stringify(g.j));
+    near(g.j.ms, 30000 * 4 + 6000, "the cutscene doesn't count"); // (4 parts of 30 s, then the chase)
+  } finally { clockOff(); }
+});
+test("DASH: a time from before setting a name, its recording, and the totals", async () => {
+  clockOn();
+  try {
+    // with no name: a top-20 time keeps its recording until it's claimed
+    const s = await call("/api/timed/start", { game: "dash" });
+    const P = dashPlayer(s);
+    await P.ev("go", null, { level: 1, w: 1 });
+    const ms = await P.run([10100, 400], 360);
+    const g = await P.ev("goal", P.at(), { level: 1, w: 1 });
+    assert.ok(g.j.ok && !g.j.counted && g.j.rec, JSON.stringify(g.j));
+    await call("/api/dash/rec", { run: s.j.run, token: s.j.token, id: g.j.rec, data: Buffer.from("recording!").toString("base64") });
+    const key = await named("Dash_Later");
+    const c = await call("/api/timed/claim", { run: s.j.run, token: s.j.token }, key);
+    assert.deepStrictEqual(c.j.pending, ["dash-2"]);
+    assert.strictEqual(c.j.shown, true);
+    const e = S.DB.review.list[g.j.rec];
+    assert.ok(e && e.pid && e.rec && e.notified);
+    // the admin port lists it, and can approve it too
+    const pend = await adm("/pending");
+    assert.ok(pend.j.runs.some((x) => x.id === e.id && x.name === "Dash_Later" && x.link.endsWith("/dash-parkour/?review=" + e.id)));
+    assert.strictEqual((await adm("/review", { id: e.id, ok: true })).j.done, "approved");
+    near((await call("/api/board/dash-2", undefined, key)).j.me.s, ms);
+    // a denied review: that player sees it
+    const s2 = await call("/api/timed/start", { game: "dash" }, key);
+    const Q = dashPlayer(s2, key);
+    await Q.ev("go", null, { level: 1, w: 1 });
+    await Q.run([10100, 400], 400);
+    const g2 = await Q.ev("goal", Q.at(), { level: 1, w: 1 });
+    assert.ok(g2.j.pending);
+    assert.strictEqual((await call("/api/dash/review", { id: g2.j.rec, ok: false, admin: ADMIN_KEY })).j.done, "denied");
+    const b = await call("/api/board/dash-2", undefined, key);
+    assert.strictEqual(b.j.denied.why, "didn't pass the review");
+    near(b.j.me.s, ms, "the approved time stays");
+    // the area and full-game totals: the sum of each level's best, once every level has one
+    const p = Object.values(S.DB.players.list).find((x) => x.name === "Dash_Later");
+    for (let i = 1; i <= 16; i++) (S.DB.boards["dash-" + i] = S.DB.boards["dash-" + i] || {})[p.id] = [10000 * i, Date.now()];
+    assert.strictEqual((await call("/api/board/dash-a1", undefined, key)).j.me.s, 10000 + 20000 + 30000 + 40000);
+    assert.strictEqual((await call("/api/board/dash-ax", undefined, key)).j.me.s, 130000 + 140000 + 150000 + 160000);
+    assert.strictEqual((await call("/api/board/dash-total", undefined, key)).j.me.s, 1360000);
+    delete S.DB.boards["dash-16"][p.id];
+    assert.ok(!(await call("/api/board/dash-total", undefined, key)).j.me);
+    assert.ok((await call("/api/board/dash-a3", undefined, key)).j.me);
+  } finally { clockOff(); }
+});
