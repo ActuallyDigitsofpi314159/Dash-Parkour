@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# dk-scores: look after the D&K leaderboards (the scores server on this Pi).
+#   dk-scores                    players, boards and games going on now
+#   dk-scores top [BOARD]        a board's top 100 (BOARD: wumpus; hidden players marked)
+#   dk-scores players [TEXT]     players (whose names contain TEXT)
+#   dk-scores rename NAME NEW    give a player another name (their scores stay)
+#   dk-scores hide NAME          hide-ban: their scores only show to themselves
+#   dk-scores unhide NAME        show them again
+#   dk-scores remove BOARD NAME  take a player's score off a board
+#   dk-scores nopass NAME        clear a forgotten passcode (the name then works only
+#                                on the devices that already use it, until a new one is set)
+#   dk-scores log                what the server is doing (Ctrl+C to leave)
+set -u
+PORT="${DK_SCORES_ADMIN_PORT:-8791}"
+TOKEN_FILE="${DK_SCORES_DIR:-/var/lib/dk-scores}/admin.token"
+B=$'\e[1m'; D=$'\e[2m'; R=$'\e[31m'; G=$'\e[32m'; Y=$'\e[33m'; N=$'\e[0m'
+S() { if [ "$(id -u)" = 0 ]; then "$@"; else sudo -n "$@" 2>/dev/null || sudo "$@"; fi; }
+TOKEN="$(cat "$TOKEN_FILE" 2>/dev/null || S cat "$TOKEN_FILE" 2>/dev/null)"
+[ -n "$TOKEN" ] || { echo "${R}The scores server isn't set up on this Pi${N} (no $TOKEN_FILE)."; exit 1; }
+get() { curl -fsS -m 10 -H "X-Admin-Token: $TOKEN" "http://127.0.0.1:$PORT$1"; }
+post() { # post PATH JSON: prints the error, if any
+  local out; out="$(curl -sS -m 10 -H "X-Admin-Token: $TOKEN" -d "$2" "http://127.0.0.1:$PORT$1")" || { echo "${R}The scores server didn't answer.${N} Try: sudo systemctl restart dk-scores"; exit 1; }
+  if printf '%s' "$out" | jq -e '.ok' >/dev/null 2>&1; then return 0; fi
+  echo "${R}$(printf '%s' "$out" | jq -r '.error // "It didn'"'"'t work."')${N}"; exit 1
+}
+js() { jq -n --arg a "${1:-}" --arg b "${2:-}" --arg c "${3:-}" "$4"; }
+when='def when: (./1000 | strflocaltime("%b %-d %Y"));'
+
+case "${1:-}" in
+  "")
+    j="$(get /status)" || { echo "${R}The scores server isn't answering.${N} Try: sudo systemctl restart dk-scores"; exit 1; }
+    echo "${B}D&K scores${N}"
+    printf '%s' "$j" | jq -r '"  Players: \(.players)  (\(.hidden) hidden)\n  Games going on (Wumpus Hunt): \(.runs)\n  Boards: " + ([.boards | to_entries[] | "\(.key) (\(.value))"] | join(", "))' ;;
+  top)
+    get "/board?b=${2:-wumpus}" | jq -r "$when"' .rows | to_entries[] | "  \(.key + 1 | tostring | (" " * (3 - length)) + .).  \(.value.name)\(if .value.hide then " (hidden)" else "" end)  \(.value.s)  \(.value.at | when)"' ;;
+  players)
+    get "/players?q=$(printf '%s' "${2:-}" | jq -sRr @uri)" | jq -r "$when"' .players[] | "  \(.name)  since \(.at | when)\(if .pass then ", passcode" else "" end), \(.devices) device(s)\(if .hide then "  HIDDEN" else "" end)"' ;;
+  rename) [ $# -ge 3 ] || { echo "Use: dk-scores rename NAME NEW"; exit 1; }; post /rename "$(js "$2" "$3" "" '{name: $a, to: $b}')" && echo "${G}Renamed $2 to $3.${N}" ;;
+  hide) [ $# -ge 2 ] || { echo "Use: dk-scores hide NAME"; exit 1; }; post /hide "$(js "$2" "" "" '{name: $a, on: true}')" && echo "${G}$2 is hidden${N} (their scores only show to themselves)." ;;
+  unhide) [ $# -ge 2 ] || { echo "Use: dk-scores unhide NAME"; exit 1; }; post /hide "$(js "$2" "" "" '{name: $a, on: false}')" && echo "${G}$2 shows again.${N}" ;;
+  remove) [ $# -ge 3 ] || { echo "Use: dk-scores remove BOARD NAME"; exit 1; }; post /remove "$(js "$2" "$3" "" '{board: $a, name: $b}')" && echo "${G}Removed $3's score from $2.${N}" ;;
+  nopass) [ $# -ge 2 ] || { echo "Use: dk-scores nopass NAME"; exit 1; }; post /nopass "$(js "$2" "" "" '{name: $a}')" && echo "${G}$2's passcode is cleared.${N}" ;;
+  log) journalctl -u dk-scores -f -n 40 --no-pager ;;
+  *) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//' ;;
+esac

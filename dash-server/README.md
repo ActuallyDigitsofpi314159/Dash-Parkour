@@ -468,3 +468,22 @@ After a move, the old Pi keeps a copy of the new Pi's scores and party data (`/v
 | `dk-backup off` | no more nightly copies (the ones there stay) |
 
 The DK News state (which posts were already emailed) is not in the backup on purpose: an old copy would email the newer posts again, while losing it is safe.
+
+## Leaderboards (`dk-scores`)
+
+The scores server (`scores-server.js`) keeps one username per player for every D&K game and the leaderboards, at `https://party.YOURSITE/scores`. It is its own service, so a bug in it can't take parties down, and it never trusts a score a browser sends: Wumpus Hunt games are played against the server (`scores-wumpus.js` makes each cave and judges every move, with the game's own rules). It goes live on the Pi 4B after the move.
+
+- Names: 3 to 16 letters, numbers or `_`, unique (capitals don't count). Developers' names need an admin key, as in DASH; some names are never allowed. Setting a name gives the device a secret key (stored hashed). An optional passcode lets the name be used on another device (stored hashed, 5 wrong tries a minute at most).
+- Scores are stored under the player's number, so a new name shows everywhere at once. Only each player's best per board is kept.
+- Wumpus Hunt: the board is the win streak in points (Normal 1, Blindfolded 2, Mega Mode 3, Predator 2), until a death. Leaving a round half-way ends the streak too, so a hard cave can't be skipped. A game played before setting a name can still be put on the board for 15 minutes after.
+- Tests: `node --test scores-server.test.js`
+
+| Command | What it does |
+|---|---|
+| `dk-scores` | players, boards and games going on now |
+| `dk-scores top [BOARD]` | a board's top 100 (hidden players marked) |
+| `dk-scores players [TEXT]` | players, or those whose names contain TEXT |
+| `dk-scores rename NAME NEW` | another name for a player (their scores stay) |
+| `dk-scores hide NAME` / `unhide NAME` | hide-ban: their scores only show to themselves |
+| `dk-scores remove BOARD NAME` | take a score off a board |
+| `dk-scores nopass NAME` | clear a forgotten passcode |

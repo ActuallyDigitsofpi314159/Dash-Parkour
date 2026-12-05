@@ -1,0 +1,310 @@
+"use strict";
+// Tests for the scores server and its Wumpus Hunt judge: node --test scores-server.test.js
+const test = require("node:test");
+const assert = require("node:assert");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const crypto = require("crypto");
+
+const DIR = fs.mkdtempSync(path.join(os.tmpdir(), "dk-scores-test-"));
+const ADMIN_KEY = "kineto-test-key-123";
+fs.writeFileSync(path.join(DIR, "admins.json"), JSON.stringify([{ name: "kineto", hash: crypto.createHash("sha256").update(ADMIN_KEY).digest("hex") }]));
+process.env.DATA_DIR = path.join(DIR, "data");
+process.env.ADMINS_FILE = path.join(DIR, "admins.json");
+process.env.QUIET = "1";
+const W = require("./scores-wumpus");
+const S = require("./scores-server");
+
+let base, adminBase, token;
+test.before(async () => {
+  await new Promise((ok) => S.server.listen(0, "127.0.0.1", ok));
+  await new Promise((ok) => S.admin.listen(0, "127.0.0.1", ok));
+  base = "http://127.0.0.1:" + S.server.address().port + "/scores";
+  adminBase = "http://127.0.0.1:" + S.admin.address().port;
+  token = fs.readFileSync(path.join(process.env.DATA_DIR, "admin.token"), "utf8").trim();
+});
+test.after(() => { S.server.close(); S.admin.close(); fs.watchFile && fs.unwatchFile(process.env.ADMINS_FILE); });
+
+async function call(p, body, key, ip) {
+  const h = { "Content-Type": "application/json", Origin: "https://digitsandkineto.com" };
+  if (key) h["X-DK-Key"] = key;
+  if (ip) h["CF-Connecting-IP"] = ip;
+  const r = await fetch(base + p, body === undefined ? { headers: h } : { method: "POST", headers: h, body: JSON.stringify(body) });
+  return { code: r.status, j: await r.json(), cors: r.headers.get("access-control-allow-origin") };
+}
+async function adm(p, body) {
+  const r = await fetch(adminBase + p, body === undefined ? { headers: { "X-Admin-Token": token } } : { method: "POST", headers: { "X-Admin-Token": token }, body: JSON.stringify(body) });
+  return { code: r.status, j: await r.json() };
+}
+const rnd = () => Math.random();
+
+// ---------------- the judge ----------------
+test("caves follow the game's rules", () => {
+  for (const mode of W.MODES) {
+    for (let i = 0; i < 1500; i++) {
+      const c = W.newCave(mode, rnd);
+      assert.strictEqual(c.N, mode === "mega" ? 9 : 6);
+      assert.strictEqual(c.w.length, mode === "mega" ? 2 : 1);
+      assert.strictEqual(c.p.length, mode === "mega" ? 3 : 1);
+      assert.ok(mode === "mega" ? c.b.length === 4 : c.b.length === 1 || c.b.length === 2);
+      const on = (l) => l.some((q) => q.x === c.px && q.y === c.py);
+      assert.ok(!on(c.w) && !on(c.p) && !on(c.b), "the player starts on a hazard");
+      for (const q of c.p) assert.ok(!c.w.some((w) => w.x === q.x && w.y === q.y));
+      for (const q of c.b) assert.ok(!c.p.some((p) => p.x === q.x && p.y === q.y));
+      for (const q of [...c.w, ...c.p, ...c.b, { x: c.px, y: c.py }]) assert.ok(q.x >= 1 && q.x <= c.N && q.y >= 1 && q.y <= c.N);
+    }
+  }
+});
+test("Predator starts at least 3 steps away", () => {
+  for (let i = 0; i < 2000; i++) {
+    const c = W.newCave("predator", rnd);
+    assert.ok(Math.abs(c.px - c.w[0].x) + Math.abs(c.py - c.w[0].y) >= 3);
+  }
+});
+
+// a hand-made cave (6x6): player at 3,3
+function cave(mode, parts) {
+  const c = W.newCave(mode, rnd);
+  Object.assign(c, { w: [], p: [], b: [], steps: {}, shown: { "3,3": true }, px: 3, py: 3, killed: 0, over: "", won: false }, parts);
+  return c;
+}
+test("shooting: a hit wins, a miss loses", () => {
+  let c = cave("normal", { w: [{ x: 4, y: 3, alive: true }], p: [{ x: 1, y: 1 }] });
+  let r = W.act(c, "s", "r", rnd);
+  assert.ok(r.hit && r.won && !r.over);
+  c = cave("normal", { w: [{ x: 4, y: 3, alive: true }], p: [{ x: 1, y: 1 }] });
+  r = W.act(c, "s", "l", rnd);
+  assert.strictEqual(r.over, "miss");
+  assert.throws(() => W.act(c, "m", "u", rnd)); // (nothing after the end)
+});
+test("Mega Mode needs every Wumpus", () => {
+  const c = cave("mega", { w: [{ x: 4, y: 3, alive: true }, { x: 3, y: 2, alive: true }], p: [{ x: 9, y: 9 }] });
+  let r = W.act(c, "s", "r", rnd);
+  assert.ok(r.hit && !r.won);
+  assert.deepStrictEqual(W.view(c).dead, [[4, 3]]);
+  r = W.act(c, "s", "u", rnd);
+  assert.ok(r.won);
+});
+test("walking into a Wumpus or a pitfall ends it; walls stop you", () => {
+  let c = cave("normal", { w: [{ x: 3, y: 4, alive: true }], p: [{ x: 2, y: 3 }] });
+  assert.strictEqual(W.act(c, "m", "d", rnd).over, "wumpus");
+  c = cave("normal", { w: [{ x: 3, y: 4, alive: true }], p: [{ x: 2, y: 3 }] });
+  assert.strictEqual(W.act(c, "m", "l", rnd).over, "pit");
+  c = cave("normal", { w: [{ x: 6, y: 6, alive: true }], p: [{ x: 5, y: 5 }], px: 1, py: 1 });
+  const r = W.act(c, "m", "u", rnd);
+  assert.ok(!r.moved && !r.over);
+});
+test("a bat carries you only from the second visit", () => {
+  const c = cave("normal", { w: [{ x: 6, y: 6, alive: true }], p: [{ x: 6, y: 1 }], b: [{ x: 3, y: 4 }] });
+  let r = W.act(c, "m", "d", rnd); // first time into the bat's room
+  assert.strictEqual(r.carried.length, 0);
+  W.act(c, "m", "u", rnd);
+  r = W.act(c, "m", "d", rnd); // second time
+  assert.ok(r.carried.length >= 1 || r.over);
+});
+test("the Predator follows you and can catch you", () => {
+  let caught = 0;
+  for (let i = 0; i < 300; i++) {
+    const c = cave("predator", { w: [{ x: 3, y: 6, alive: true }], p: [{ x: 6, y: 1 }], px: 3, py: 3 });
+    const r = W.act(c, "m", "d", rnd); // to 3,4: the Wumpus at 3,6 steps to 3,5 (or wanders)
+    assert.ok(!r.over || r.over === "caught");
+    if (W.act.length && !r.over) {
+      const r2 = W.act(c, "m", "d", rnd); // into it, or it into you
+      if (r2.over === "caught" || r2.over === "wumpus") caught++;
+    }
+  }
+  assert.ok(caught > 150, "the Predator should usually get you: " + caught);
+});
+test("Blindfolded shows only your room; Predator adds its neighbours (no bats)", () => {
+  let c = cave("blind", { w: [{ x: 6, y: 6, alive: true }], p: [{ x: 1, y: 1 }], shown: { "3,3": true, "3,4": true } });
+  assert.deepStrictEqual(W.view(c).rooms.map((r) => r.slice(0, 2)), [[3, 3]]);
+  c = cave("predator", { w: [{ x: 6, y: 6, alive: true }], p: [{ x: 1, y: 1 }], b: [{ x: 3, y: 4 }] });
+  const v = W.view(c);
+  assert.strictEqual(v.rooms.length, 5);
+  assert.ok(v.rooms.slice(1).every((r) => r[3] === 0));
+  c = cave("normal", { w: [{ x: 6, y: 6, alive: true }], p: [{ x: 1, y: 1 }], shown: { "3,3": true, "3,4": true } });
+  assert.strictEqual(W.view(c).rooms.length, 2);
+  // the view never holds where the hazards are
+  assert.deepStrictEqual(Object.keys(W.view(c)).sort(), ["dead", "killed", "n", "pos", "rooms", "total"]);
+});
+test("room colours match the game", () => {
+  const c = cave("normal", { w: [{ x: 3, y: 5, alive: true }], p: [{ x: 4, y: 3 }] });
+  assert.strictEqual(W.roomType(c, 3, 3), "combo"); // wumpus 2 away, pit next door
+  assert.strictEqual(W.roomType(c, 3, 5), "basic"); // (his own room: not red, outside Predator)
+  assert.strictEqual(W.roomType(c, 1, 1), "basic");
+  assert.strictEqual(W.roomType(c, 5, 3), "green");
+  c.mode = "predator";
+  assert.strictEqual(W.roomType(c, 3, 5), "red");
+});
+
+// ---------------- players ----------------
+let kKey, k2Key;
+test("names: make, taken, passcode sign-in, rules", async () => {
+  let r = await call("/api/name", { name: "Ab" });
+  assert.strictEqual(r.code, 400);
+  r = await call("/api/name", { name: "Hitl3r_fan" });
+  assert.strictEqual(r.code, 400);
+  r = await call("/api/name", { name: "K1neto" });
+  assert.strictEqual(r.code, 403);
+  r = await call("/api/name", { name: "Kineto", admin: ADMIN_KEY });
+  assert.strictEqual(r.code, 200);
+  r = await call("/api/name", { name: "Cave_Diver", pass: "hunter22" });
+  assert.strictEqual(r.code, 200);
+  kKey = r.j.key;
+  assert.strictEqual(r.cors, "https://digitsandkineto.com");
+  r = await call("/api/me", undefined, kKey);
+  assert.deepStrictEqual(r.j.player, { name: "Cave_Diver", pass: true });
+  r = await call("/api/name", { name: "cave_diver" });
+  assert.strictEqual(r.code, 409);
+  r = await call("/api/name", { name: "CAVE_DIVER", pass: "wrong" });
+  assert.strictEqual(r.code, 403);
+  r = await call("/api/name", { name: "CAVE_DIVER", pass: "hunter22" });
+  assert.strictEqual(r.code, 200);
+  k2Key = r.j.key; // (a second device)
+  assert.notStrictEqual(k2Key, kKey);
+  r = await call("/api/me", undefined, k2Key);
+  assert.strictEqual(r.j.player.name, "Cave_Diver");
+});
+
+// ---------------- Wumpus runs ----------------
+function wumpusOf(run) { return S.runs.get(run).cave; }
+function aim(c) { // the direction of a living Wumpus next to the player, if any
+  for (const [d, [dx, dy]] of Object.entries({ u: [0, -1], d: [0, 1], l: [-1, 0], r: [1, 0] })) {
+    if (c.w.some((w) => w.alive && w.x === c.px + dx && w.y === c.py + dy)) return d;
+  }
+  return "";
+}
+// walk next to the Wumpus the safe way (the test can see the cave), then shoot it
+async function playToWin(g, key) {
+  let seq = g.seq, last = g;
+  for (let guard = 0; guard < 400; guard++) {
+    const c = wumpusOf(g.run);
+    const d = aim(c);
+    if (d) {
+      last = (await call("/api/wumpus/act", { run: g.run, token: g.token, seq, a: "s", d }, key)).j;
+      seq++;
+      if (last.did.won) return last;
+      continue;
+    }
+    // step to a free room that brings us closer to a living Wumpus
+    const target = c.w.find((w) => w.alive);
+    const opts = Object.entries({ u: [0, -1], d: [0, 1], l: [-1, 0], r: [1, 0] }).map(([k, [dx, dy]]) => [k, c.px + dx, c.py + dy])
+      .filter(([, x, y]) => x >= 1 && y >= 1 && x <= c.N && y <= c.N && !c.p.some((p) => p.x === x && p.y === y) && !c.w.some((w) => w.alive && w.x === x && w.y === y) && !c.b.some((b) => b.x === x && b.y === y));
+    if (!opts.length) return null;
+    opts.sort((a, b) => Math.abs(a[1] - target.x) + Math.abs(a[2] - target.y) - (Math.abs(b[1] - target.x) + Math.abs(b[2] - target.y)) || Math.random() - 0.5);
+    last = (await call("/api/wumpus/act", { run: g.run, token: g.token, seq, a: "m", d: opts[0][0] }, key)).j;
+    seq++;
+    if (last.did && last.did.over) return null;
+  }
+  return null;
+}
+async function startUntilWin(mode, key, run) {
+  for (let i = 0; i < 30; i++) {
+    const s = await call("/api/wumpus/start", { mode, ...(run || {}) }, key);
+    assert.strictEqual(s.code, 200, JSON.stringify(s.j));
+    const g = { ...s.j, token: s.j.token || (run && run.token) };
+    const w = await playToWin(g, key);
+    if (w) return { g, w };
+    run = null; // (lost: start a new run)
+  }
+  throw new Error("couldn't win");
+}
+
+test("a win streak goes on the board, and only from the server", async () => {
+  const { g, w } = await startUntilWin("normal", kKey);
+  assert.strictEqual(w.streak, 1);
+  assert.strictEqual(w.gained, 1);
+  // next round, same run: Mega Mode adds 3
+  const s2 = await call("/api/wumpus/start", { mode: "mega", run: g.run, token: g.token, round: 2 }, kKey);
+  assert.strictEqual(s2.j.run, g.run);
+  assert.strictEqual(s2.j.streak, 1);
+  const w2 = await playToWin({ ...s2.j, token: g.token }, kKey);
+  if (w2) assert.strictEqual(w2.streak, 4);
+  const b = await call("/api/board/wumpus", undefined, kKey);
+  assert.strictEqual(b.j.rows[0].name, "Cave_Diver");
+  assert.strictEqual(b.j.rows[0].s, w2 ? 4 : 1);
+  assert.strictEqual(b.j.me.r, 1);
+});
+test("leaving a round half-way ends the streak", async () => {
+  const { g } = await startUntilWin("normal", k2Key);
+  const s2 = await call("/api/wumpus/start", { mode: "normal", run: g.run, token: g.token, round: 2 }, k2Key);
+  assert.strictEqual(s2.j.run, g.run);
+  const c = wumpusOf(g.run);
+  // one safe step, then a fresh start (as if the cave looked hard)
+  const mv = ["u", "d", "l", "r"].find((d) => {
+    const [dx, dy] = { u: [0, -1], d: [0, 1], l: [-1, 0], r: [1, 0] }[d];
+    const x = c.px + dx, y = c.py + dy;
+    return x >= 1 && y >= 1 && x <= 6 && y <= 6 && !c.p.some((p) => p.x === x && p.y === y) && !c.w.some((w) => w.x === x && w.y === y);
+  });
+  await call("/api/wumpus/act", { run: g.run, token: g.token, seq: 0, a: "m", d: mv }, k2Key);
+  const s3 = await call("/api/wumpus/start", { mode: "normal", run: g.run, token: g.token, round: 3 }, k2Key);
+  assert.notStrictEqual(s3.j.run, g.run);
+  assert.strictEqual(s3.j.streak, 0);
+});
+test("moves are in order, and a repeated one gets the same answer", async () => {
+  const s = await call("/api/wumpus/start", { mode: "normal" });
+  const c = wumpusOf(s.j.run);
+  const safe = ["u", "d", "l", "r"].find((d) => {
+    const [dx, dy] = { u: [0, -1], d: [0, 1], l: [-1, 0], r: [1, 0] }[d];
+    const x = c.px + dx, y = c.py + dy;
+    return x >= 1 && y >= 1 && x <= 6 && y <= 6 && !c.p.some((p) => p.x === x && p.y === y) && !c.w.some((w) => w.x === x && w.y === y) && !c.b.some((b) => b.x === x && b.y === y);
+  });
+  const a = await call("/api/wumpus/act", { run: s.j.run, token: s.j.token, seq: 0, a: "m", d: safe });
+  const again = await call("/api/wumpus/act", { run: s.j.run, token: s.j.token, seq: 0, a: "m", d: safe });
+  assert.deepStrictEqual(again.j, a.j);
+  const skip = await call("/api/wumpus/act", { run: s.j.run, token: s.j.token, seq: 5, a: "m", d: safe });
+  assert.strictEqual(skip.code, 409);
+  const wrongToken = await call("/api/wumpus/act", { run: s.j.run, token: "x", seq: 1, a: "m", d: safe });
+  assert.strictEqual(wrongToken.code, 404);
+  assert.ok(!("w" in a.j) && !("p" in a.j) && !("b" in a.j), "no hazards in the answer");
+});
+test("a game played before setting a name can be claimed after", async () => {
+  const { g, w } = await startUntilWin("blind");
+  assert.strictEqual(w.streak, 2);
+  const n = await call("/api/name", { name: "LateNamer" });
+  const c = await call("/api/wumpus/claim", { run: g.run, token: g.token }, n.j.key);
+  assert.strictEqual(c.j.streak, 2);
+  const b = await call("/api/board/wumpus", undefined, n.j.key);
+  assert.strictEqual(b.j.me.s, 2);
+  const other = await call("/api/name", { name: "Thief_01" });
+  const c2 = await call("/api/wumpus/claim", { run: g.run, token: g.token }, other.j.key);
+  assert.strictEqual(c2.code, 409);
+});
+
+// ---------------- names keep their scores; moderation ----------------
+test("a new name keeps the scores", async () => {
+  const r = await call("/api/name", { name: "Deep_Diver" }, kKey);
+  assert.strictEqual(r.code, 200);
+  const b = await call("/api/board/wumpus");
+  assert.ok(b.j.rows.some((x) => x.name === "Deep_Diver"));
+  assert.ok(!b.j.rows.some((x) => x.name === "Cave_Diver"));
+  const free = await call("/api/name", { name: "Cave_Diver" });
+  assert.strictEqual(free.code, 200); // (the old name is free again)
+});
+test("the admin port: token, hide, rename, remove", async () => {
+  const no = await fetch(adminBase + "/status");
+  assert.strictEqual(no.status, 403);
+  assert.strictEqual((await adm("/status")).j.players >= 3, true);
+  await adm("/hide", { name: "Deep_Diver", on: true });
+  let b = await call("/api/board/wumpus");
+  assert.ok(!b.j.rows.some((x) => x.name === "Deep_Diver"), "hidden from others");
+  b = await call("/api/board/wumpus", undefined, kKey);
+  assert.ok(b.j.rows.some((x) => x.name === "Deep_Diver"), "but seen by themselves");
+  assert.ok((await adm("/board?b=wumpus")).j.rows.some((x) => x.name === "Deep_Diver" && x.hide));
+  await adm("/hide", { name: "Deep_Diver", on: false });
+  assert.strictEqual((await adm("/rename", { name: "LateNamer", to: "Renamed_1" })).code, 200);
+  assert.strictEqual((await adm("/remove", { board: "wumpus", name: "Renamed_1" })).code, 200);
+  b = await call("/api/board/wumpus");
+  assert.ok(!b.j.rows.some((x) => x.name === "Renamed_1"));
+});
+test("it all survives a restart (saved to disk)", () => {
+  S.flush();
+  const players = JSON.parse(fs.readFileSync(path.join(process.env.DATA_DIR, "players.json"), "utf8"));
+  const names = Object.values(players.list).map((p) => p.name);
+  assert.ok(names.includes("Deep_Diver") && names.includes("Kineto"));
+  assert.ok(!JSON.stringify(players).includes(kKey), "device keys are stored hashed");
+  assert.ok(!JSON.stringify(players).includes("hunter22"), "passcodes are stored hashed");
+  const boards = JSON.parse(fs.readFileSync(path.join(process.env.DATA_DIR, "boards.json"), "utf8"));
+  assert.ok(Object.keys(boards.wumpus).length >= 1);
+});
