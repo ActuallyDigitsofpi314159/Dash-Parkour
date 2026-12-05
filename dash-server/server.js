@@ -22,6 +22,7 @@ const https = require("https");
 const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
+const os = require("os");
 
 const PORT = Number(process.env.PORT) || 8787;
 const HOST = process.env.HOST || "0.0.0.0";
@@ -88,7 +89,10 @@ function readJson(file, fallback) {
     return fallback;
   }
 }
+// [v1.11] maintenance (see maintCheck): nothing is saved while the server is moved
+let maintFrozen = false;
 function writeJson(file, data) {
+  if (maintFrozen) return;
   const tmp = file + ".tmp";
   fs.writeFileSync(tmp, JSON.stringify(data, null, 1), { mode: 0o600 });
   fs.renameSync(tmp, file);
@@ -1363,6 +1367,8 @@ async function handle(req, res) {
   const ip = clientIp(req);
   if (req.method === "OPTIONS") return send(res, 204, {});
   if (limited(ip, req.method === "GET" ? 1 : 2)) return fail(res, 429, "Too many requests. Slow down a little.");
+  // [v1.11] being moved to another Pi (or updated): the games show this message
+  if (maint && p0.startsWith("/api/") && p0 !== "/api/health") return send(res, 503, { error: maint, maint });
 
   if (!p0.startsWith("/api/")) {
     if (req.method !== "GET" && req.method !== "HEAD") return fail(res, 405, "Not allowed.");
@@ -1418,7 +1424,7 @@ async function handle(req, res) {
     return send(res, 200, powMake(kind));
   }
   if (req.method === "GET" && p0 === "/api/health") {
-    return send(res, 200, { ok: true, game: "DASH Parkour party server", parties: parties.size, uptime: Math.round(process.uptime()) });
+    return send(res, 200, { ok: true, game: "DASH Parkour party server", parties: parties.size, uptime: Math.round(process.uptime()), host: os.hostname(), maint: !!maint });
   }
   const dev = cleanDev(url.searchParams.get("dev"));
 
@@ -2147,6 +2153,37 @@ function adminAction(res, who, body) {
   log("ADMIN", who.name, action, JSON.stringify(found.name), "in", p.id);
   return send(res, 200, { ok: true, text: (action === "ban" ? "Banned " : "Kicked ") + found.name + (action === "ban" ? " from all multiplayer games." : ".") });
 }
+
+// ---------------- [v1.11] maintenance ----------------
+// While DATA_DIR/maintenance exists (dk-move puts it there while it moves everything
+// to another Pi), every game request is answered with its message (or the one below),
+// and from that moment nothing is saved: the copy the other Pi takes over stays exact.
+// Removing the file (dk-move back) turns it off again.
+const MAINT_FILE = path.join(DATA_DIR, "maintenance");
+const MAINT_TEXT = "Sorry, we are currently updating the Digits & Kineto server. Please stand by for about a minute as it finishes.";
+let maint = "";
+function maintCheck() {
+  let txt = null;
+  try {
+    txt = fs.readFileSync(MAINT_FILE, "utf8").trim();
+  } catch (e) {}
+  if (txt !== null && !maint) {
+    maint = (txt || MAINT_TEXT).slice(0, 200);
+    historyDirty = true;
+    try {
+      writeHistory();
+      writeJson(STATS_FILE, pstats);
+    } catch (e) {}
+    maintFrozen = true;
+    log("MAINTENANCE on: answering with the maintenance message, nothing is saved");
+  } else if (txt === null && maint) {
+    maint = "";
+    maintFrozen = false;
+    log("MAINTENANCE off");
+  }
+}
+maintCheck();
+setInterval(maintCheck, 1000);
 
 const server = http.createServer((req, res) => {
   handle(req, res).catch((e) => {

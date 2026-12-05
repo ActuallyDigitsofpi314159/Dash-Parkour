@@ -76,10 +76,10 @@ SUDO_KEEPER=$!
 trap 'kill $SUDO_KEEPER 2>/dev/null' EXIT
 
 CONF_OLD="$ETC/setup.conf"
-DOMAIN=""; PARTY_SUB=""; HOST_SITE=""; SETUP_USER=""
+DOMAIN=""; PARTY_SUB=""; HOST_SITE=""; SETUP_USER=""; REMOTE_SSH=no
 if sudo test -r "$CONF_OLD"; then
   # shellcheck disable=SC1090
-  eval "$(sudo cat "$CONF_OLD" | grep -E '^(DOMAIN|PARTY_SUB|HOST_SITE|SETUP_USER)=')"
+  eval "$(sudo cat "$CONF_OLD" | grep -E '^(DOMAIN|PARTY_SUB|HOST_SITE|SETUP_USER|REMOTE_SSH)=')"
   ok "Using your answers from last time ($DOMAIN). Delete $CONF_OLD to be asked again."
 else
   ask "Your domain (it must already be added to Cloudflare, see README):" "digitsandkineto.com"; DOMAIN="$REPLY"
@@ -160,6 +160,8 @@ if [ -f "$SRC/server.js" ]; then
   sudo install -m 755 "$SRC/dash-watchdog" "$APP/dash-watchdog"
   [ -f "$SRC/dash-relay" ] && sudo install -m 755 "$SRC/dash-relay" "$APP/dash-relay"
   [ -f "$SRC/dash-cmd" ] && sudo install -m 755 -o root -g root "$SRC/dash-cmd" "$APP/dash-cmd"
+  [ -f "$SRC/dk-move" ] && sudo install -m 755 "$SRC/dk-move" /usr/local/bin/dk-move
+  [ -f "$SRC/dk-backup" ] && sudo install -m 755 "$SRC/dk-backup" /usr/local/bin/dk-backup
   ok "Installed the server, the watchdog and the dash-party command"
 else bad "The repo has no dash-server/server.js (upload the dash-server folder to GitHub first)"; fi
 
@@ -216,16 +218,22 @@ if [ -n "$TUN_ID" ]; then
     echo "no-autoupdate: true"
     echo "ingress:"
     for h in $HOSTS; do echo "  - hostname: $h"; echo "    service: http://127.0.0.1:8787"; done
+    # [v1.11] Kineto's SSH from outside (dash-party remote on), key only
+    [ "$REMOTE_SSH" = yes ] && { echo "  - hostname: dk-ssh.$DOMAIN"; echo "    service: ssh://127.0.0.1:22"; }
     echo "  - service: http_status:404"
   } | sudo tee "$ETC/tunnel.yml" >/dev/null
   sudo chown root:"$SVC_USER" "$ETC/tunnel.yml"; sudo chmod 640 "$ETC/tunnel.yml"
   for h in $HOSTS; do
     if try 3 "Pointing $h at the Pi" cloudflared tunnel route dns --overwrite-dns "$TUN" "$h"; then ok "$h → this Pi"; else bad "Couldn't set up the address $h (is $DOMAIN on your Cloudflare account?)"; fi
   done
+  if [ "$REMOTE_SSH" = yes ]; then
+    if try 3 "Pointing dk-ssh.$DOMAIN at the Pi" cloudflared tunnel route dns --overwrite-dns "$TUN" "dk-ssh.$DOMAIN"; then ok "dk-ssh.$DOMAIN → this Pi's SSH (key only)"; else warn "Couldn't set up dk-ssh.$DOMAIN"; fi
+  fi
 else bad "Couldn't make the tunnel"; fi
 # (who ran setup: the /console page's update runs it again with their Cloudflare login)
 [ "$ME" != root ] && SETUP_USER="$ME"
-printf 'DOMAIN=%s\nPARTY_SUB=%s\nHOST_SITE=%s\nPARTY_HOST=%s\nSETUP_USER=%s\n' "$DOMAIN" "$PARTY_SUB" "$HOST_SITE" "$PARTY_HOST" "$SETUP_USER" | sudo tee "$ETC/setup.conf" >/dev/null
+[ "$REMOTE_SSH" = yes ] || REMOTE_SSH=no
+printf 'DOMAIN=%s\nPARTY_SUB=%s\nHOST_SITE=%s\nPARTY_HOST=%s\nSETUP_USER=%s\nREMOTE_SSH=%s\n' "$DOMAIN" "$PARTY_SUB" "$HOST_SITE" "$PARTY_HOST" "$SETUP_USER" "$REMOTE_SSH" | sudo tee "$ETC/setup.conf" >/dev/null
 
 # ---------------- 7. services that start by themselves ----------------
 step "Making everything start by itself (power cuts, internet drops, moving the Pi)"

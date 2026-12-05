@@ -1,0 +1,193 @@
+#!/usr/bin/env bash
+# dk-backup: after dk-move, the old Pi keeps a copy of the new Pi's scores and party
+# data, taken every night at about 03:30 over the home network. It keeps 14 nights.
+# On the OLD Pi:
+#   dk-backup                    the copies it has, and how the last nights went
+#   dk-backup setup USER@NEWPI   set it up (once; dk-move switch does this by itself)
+#   dk-backup now                take a copy now
+#   dk-backup restore [NIGHT]    put a night's copy back on the new Pi (the newest, or a
+#                                night like 2026-12-10); its data from before is kept aside
+#   dk-backup off                stop taking copies (the ones there stay)
+# On the NEW Pi it only answers the old Pi, through a key that can do nothing else.
+# A night that fails sends a phone notice (the topic from dash-party notify).
+set -u
+SELF="$(readlink -f "$0")"
+DIRS="var/lib/dash-party var/lib/dk-scores"   # the scores and the party server's data
+STORE=/var/backups/dk                         # on the old Pi
+KEEP=14
+CONF=/etc/dk-backup.conf
+KEY=/root/.ssh/dk-backup_ed25519
+KH=/etc/dk-backup.known_hosts
+ALIAS=dk-backup-new-pi                        # the new Pi is known by its key, whatever its address
+LOGF=/var/log/dk-backup.log
+LAN='10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fe80::/10,fd00::/8'
+MAINT_TEXT="Sorry, we are currently updating the Digits & Kineto server. Please stand by for about a minute as it finishes."
+B=$'\e[1m'; D=$'\e[2m'; R=$'\e[31m'; G=$'\e[32m'; Y=$'\e[33m'; N=$'\e[0m'
+die() { printf '%s%s%s\n' "$R" "$*" "$N" >&2; exit 1; }
+log() { echo "$(date '+%F %T') $*" >> "$LOGF"; }
+
+# ---------------- on the new Pi ----------------
+serve() { # the old Pi's key runs only this (command= in authorized_keys)
+  case "${SSH_ORIGINAL_COMMAND:-}" in
+    pull) exec sudo -n "$SELF" _pull ;;
+    restore) exec sudo -n "$SELF" _restore ;;
+    *) echo "dk-backup: this key can only pull or restore" >&2; exit 1 ;;
+  esac
+}
+_pull() { # the data, as a compressed tar, to the old Pi
+  local list=() d
+  for d in $DIRS; do [ -e "/$d" ] && list+=("$d"); done
+  [ ${#list[@]} -gt 0 ] || { echo "nothing to copy on $(hostname)" >&2; exit 1; }
+  tar -C / --exclude='*.tmp' --exclude='var/lib/dash-party/maintenance' --exclude='var/lib/dash-party/cmd/request' -czf - "${list[@]}"
+}
+_restore() { # a copy from the old Pi replaces the data (the data from before goes aside)
+  local tmp d aside
+  tmp="$(mktemp /var/tmp/dk-restore.XXXXXX)"; trap 'rm -f "$tmp"' EXIT
+  cat > "$tmp"
+  tar -tzf "$tmp" >/dev/null 2>&1 || { echo "That isn't a copy." >&2; exit 1; }
+  # only our two folders, and nothing that climbs out of them
+  if tar -tzf "$tmp" | grep -vE '^var/lib/(dash-party|dk-scores)(/|$)' | grep -q . || tar -tzf "$tmp" | grep -q '\.\.'; then
+    echo "The copy holds other files: nothing changed." >&2; exit 1
+  fi
+  aside="/var/lib/dk-backup-before-restore-$(date +%Y%m%d-%H%M%S)"
+  if [ -d /var/lib/dash-party ]; then
+    printf '%s\n' "$MAINT_TEXT" > /var/lib/dash-party/maintenance; chown dashparty:dashparty /var/lib/dash-party/maintenance 2>/dev/null
+    sleep 3   # (the party server saves once more, shows the message, and stops saving)
+  fi
+  systemctl stop dash-party.service dk-scores.service 2>/dev/null
+  mkdir -p "$aside"; chmod 700 "$aside"
+  for d in $DIRS; do
+    [ -e "/$d" ] || continue
+    if tar -tzf "$tmp" | grep -q "^$d/"; then mv "/$d" "$aside/"; fi
+  done
+  tar -C / -xzpf "$tmp"
+  rm -f /var/lib/dash-party/maintenance
+  systemctl start dash-party.service 2>/dev/null; systemctl start dk-scores.service 2>/dev/null
+  echo "Restored on $(hostname). Its data from before is in $aside"
+}
+
+# ---------------- on the old Pi ----------------
+load_conf() { [ -r "$CONF" ] && . "$CONF" && [ -n "${TARGET_USER:-}" ]; }
+ssh_new() { # ssh_new HOST pull|restore
+  ssh -i "$KEY" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 \
+      -o HostKeyAlias="$ALIAS" -o UserKnownHostsFile="$KH" -o StrictHostKeyChecking=accept-new "$TARGET_USER@$1" "$2"
+}
+hosts() { # its name on the home network first (it follows a new address), then the address from setup
+  [ -n "${TARGET_NAME:-}" ] && echo "$TARGET_NAME.local"
+  [ -n "${TARGET_ADDR:-}" ] && echo "$TARGET_ADDR"
+}
+notice() { # a phone notice, on the topic from dash-party notify
+  local f=/var/lib/dash-party/notify.json t s
+  t="$(jq -r '.topic // empty' "$f" 2>/dev/null)"; s="$(jq -r '.server // empty' "$f" 2>/dev/null)"
+  [ -n "$t" ] && curl -fsS -m 10 -H "Title: D&K backup" -H "Tags: warning" -d "$1" "${s:-https://ntfy.sh}/$t" >/dev/null 2>&1
+  true
+}
+size_of() { stat -c %s "$1" 2>/dev/null || echo 0; }
+run() { # (as root) take tonight's copy
+  load_conf || die "Not set up: dk-backup setup USER@NEWPI"
+  mkdir -p "$STORE"; chmod 700 "$STORE"
+  local f; f="$STORE/dk-$(date +%F).tar.gz"
+  local tmp="$f.part" h got=""
+  for h in $(hosts); do
+    if ssh_new "$h" pull > "$tmp" 2>>"$LOGF" && [ -s "$tmp" ] && tar -tzf "$tmp" >/dev/null 2>&1; then got="$h"; break; fi
+  done
+  if [ -z "$got" ]; then
+    rm -f "$tmp"; log "FAILED: no copy from $TARGET_NAME ($(hosts | tr '\n' ' '))"
+    notice "Tonight's backup of the scores and party data failed: the old Pi couldn't get a copy from $TARGET_NAME. The copies from before are kept. On the old Pi: sudo dk-backup"
+    echo "${R}No copy: couldn't reach $TARGET_NAME.${N} (see $LOGF)"; exit 1
+  fi
+  mv "$tmp" "$f"; chmod 600 "$f"
+  # the largest copy kept: when tonight's is much smaller (data lost on the new Pi?), the old
+  # ones all stay until somebody looks, instead of being replaced night by night
+  local biggest=0 c s
+  for c in "$STORE"/dk-*.tar.gz; do s="$(size_of "$c")"; [ "$s" -gt "$biggest" ] && biggest="$s"; done
+  s="$(size_of "$f")"
+  if [ "$biggest" -gt 20000 ] && [ $((s * 2)) -lt "$biggest" ]; then
+    log "SMALL: $f is $s bytes, the largest kept is $biggest: nothing deleted"
+    notice "Tonight's backup is less than half the size of the biggest one kept: was data lost on $TARGET_NAME? Old copies are all kept until this is looked at. On the old Pi: sudo dk-backup"
+  else
+    # shellcheck disable=SC2012
+    ls -1t "$STORE"/dk-*.tar.gz 2>/dev/null | tail -n +$((KEEP + 1)) | while read -r c; do rm -f "$c"; done
+  fi
+  log "ok $f ($s bytes, from $got)"
+  echo "${G}Copied${N} from $got: $f ($(du -h "$f" | cut -f1))"
+}
+setup() { # (as the setup user, who reaches the new Pi with dk-move's key)
+  local t="$1" user="${1%@*}" host="${1#*@}" pub body name
+  case "$t" in *@*) ;; *) die "Use: dk-backup setup USER@NEWPI (for example dk@192.168.1.50)" ;; esac
+  sudo -v || die "This needs sudo."
+  local mk=(-o BatchMode=yes -o ConnectTimeout=12 -o StrictHostKeyChecking=accept-new)
+  [ -f "$HOME/.ssh/dk-move_ed25519" ] && mk+=(-i "$HOME/.ssh/dk-move_ed25519")
+  ssh "${mk[@]}" "$t" "test -x /usr/local/bin/dk-backup" || die "Can't reach $t, or it has no dk-backup yet (dk-move prepare $t puts it there)."
+  # the old Pi's own key, only for this; on the new Pi it can only pull or restore, from home
+  sudo test -f "$KEY" || { sudo install -d -m 700 /root/.ssh; sudo ssh-keygen -q -t ed25519 -N '' -C "dk-backup from $(hostname)" -f "$KEY"; } || die "Couldn't make a key."
+  pub="$(sudo cat "$KEY.pub")"; body="$(echo "$pub" | cut -d' ' -f2)"
+  printf '%s\n' "restrict,from=\"$LAN\",command=\"/usr/local/bin/dk-backup serve\" $pub" |
+    ssh "${mk[@]}" "$t" "mkdir -p ~/.ssh && chmod 700 ~/.ssh && touch ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys && { grep -qF '$body' ~/.ssh/authorized_keys || cat >> ~/.ssh/authorized_keys; }" ||
+    die "Couldn't put the backup key on $t."
+  name="$(ssh "${mk[@]}" "$t" hostname)"
+  printf 'TARGET_USER=%s\nTARGET_NAME=%s\nTARGET_ADDR=%s\n' "$user" "$name" "$host" | sudo tee "$CONF" >/dev/null
+  sudo rm -f "$KH"   # (the first copy remembers the new Pi's key)
+  sudo tee /etc/systemd/system/dk-backup.service >/dev/null <<EOF
+[Unit]
+Description=D&K nightly backup: a copy of $name's scores and party data
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=$SELF run
+EOF
+  sudo tee /etc/systemd/system/dk-backup.timer >/dev/null <<'EOF'
+[Unit]
+Description=D&K nightly backup, in the quiet hours
+
+[Timer]
+OnCalendar=*-*-* 03:30
+RandomizedDelaySec=20min
+
+[Install]
+WantedBy=timers.target
+EOF
+  sudo systemctl daemon-reload && sudo systemctl enable --now dk-backup.timer >/dev/null 2>&1 || die "Couldn't start the nightly timer."
+  echo "${G}Nightly backup on${N}: every night at about 03:30, a copy of $name's scores and party data comes here ($STORE, the last $KEEP nights)."
+  sudo "$SELF" run
+}
+status() {
+  if ! load_conf 2>/dev/null && ! sudo test -r "$CONF"; then echo "No backups set up. After dk-move: dk-backup setup USER@NEWPI"; return; fi
+  sudo test -r "$CONF" && eval "$(sudo cat "$CONF")"
+  echo "${B}Backups of ${TARGET_NAME:-?}${N} (scores and party data), kept here in $STORE, the last $KEEP nights:"
+  sudo sh -c "ls -1t $STORE/dk-*.tar.gz 2>/dev/null" | while read -r c; do echo "  $(basename "$c" .tar.gz | sed 's/^dk-//')  $(sudo du -h "$c" | cut -f1)"; done
+  echo
+  echo "Last nights:"; sudo tail -n 5 "$LOGF" 2>/dev/null | sed 's/^/  /'
+  systemctl is-enabled --quiet dk-backup.timer 2>/dev/null && echo "${D}Next: $(systemctl show dk-backup.timer -p NextElapseUSecRealtime --value 2>/dev/null)${N}" || echo "${Y}The nightly timer is off.${N}"
+}
+restore() { # (as root) a night's copy goes back to the new Pi
+  load_conf || die "Not set up."
+  local f
+  if [ -n "${1:-}" ]; then f="$STORE/dk-$1.tar.gz"; else f="$(ls -1t "$STORE"/dk-*.tar.gz 2>/dev/null | head -1)"; fi
+  [ -s "$f" ] || die "No copy ${1:-at all} (see: dk-backup)."
+  if [ -t 0 ]; then
+    read -r -p "Put the copy from $(basename "$f" .tar.gz | sed 's/^dk-//') back on $TARGET_NAME? Players see the maintenance message for a moment. (y/n) " a
+    case "$a" in y*|Y*) ;; *) echo "Nothing changed."; exit 0 ;; esac
+  fi
+  local h
+  for h in $(hosts); do
+    if ssh_new "$h" restore < "$f"; then log "restored $f on $TARGET_NAME"; return 0; fi
+  done
+  die "Couldn't restore (see the message above). Nothing changed, or the data from before is aside on $TARGET_NAME."
+}
+as_root() { if [ "$(id -u)" = 0 ]; then "$@"; else sudo "$SELF" "$@"; fi; }
+
+case "${1:-}" in
+  serve) serve ;;
+  _pull) _pull ;;
+  _restore) _restore ;;
+  run) [ "$(id -u)" = 0 ] || die "run is for the nightly timer (try: dk-backup now)"; run ;;
+  now) as_root run ;;
+  setup) setup "${2:-}" ;;
+  restore) if [ "$(id -u)" = 0 ]; then restore "${2:-}"; else sudo "$SELF" restore "${2:-}"; fi ;;
+  off) sudo systemctl disable --now dk-backup.timer >/dev/null 2>&1; echo "No more nightly copies (the ones in $STORE stay). Back on: dk-backup setup USER@NEWPI" ;;
+  ""|status) status ;;
+  *) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//' ;;
+esac

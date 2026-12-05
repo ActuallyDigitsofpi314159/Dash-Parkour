@@ -101,6 +101,8 @@ Other commands:
 | `dash-party restart` | restart the server and the tunnel |
 | `dash-party fix` | run the watchdog's checks and fixes now |
 | `dash-party update` | get the newest setup from GitHub and run it again |
+| `dash-party remote on` | lets Kineto's Mac in by SSH from outside the house, with a key only (see Remote SSH below). `remote off` closes it, `remote` says whether it's on |
+| `dash-party move ...` | moves everything to another Pi (the same as `dk-move ...`, see Moving to another Pi below) |
 
 The full setup log is in `~/dash-setup.log`.
 
@@ -397,3 +399,72 @@ website (in multiplayer or not) gets a notice within about 15 seconds:
 and a close button. The invite lasts 2 minutes and lets players into the party
 even if it is private.
 
+## Remote SSH (Kineto, from outside the house)
+
+`dash-party remote on` (once, on the Pi, after `dash-party update`):
+
+- puts the keys in `dash-server/remote-keys.pub` (public keys only, one per line) on the user that ran the setup;
+- adds `dk-ssh.YOURSITE` to the party tunnel, pointing at the Pi's SSH;
+- makes logins that come through the tunnel **key only** (no passwords, no root). On the home network SSH works as before, passwords included, because DK Remote's PC setup uses one.
+
+From the Mac (with `cloudflared` installed and this in `~/.ssh/config`):
+
+```
+Host dk-pi
+  HostName dk-ssh.digitsandkineto.com
+  User THE-PI-USERNAME
+  IdentityFile ~/.ssh/dk_pi_ed25519
+  IdentitiesOnly yes
+  ProxyCommand cloudflared access ssh --hostname %h
+```
+
+then `ssh dk-pi`. Nobody signs in anywhere: only the key gets in. `dash-party remote off` takes the address away again and removes the keys.
+
+## Moving to another Pi (`dk-move`)
+
+Everything this Pi runs for Digits & Kineto moves to another Pi with its data, settings, secrets and Cloudflare tunnels, and the addresses stay the same. That means the DASH Parkour party server (and its relay), the DK News email sender, and DK Remote's tunnel connector, video relay and internet backup. Nobody logs in to Cloudflare again.
+
+Run it on the **old** Pi, as the user that ran the setup:
+
+| Command | What it does |
+|---|---|
+| `dk-move check USER@NEWPI` | looks at both Pis and says what would move. Changes nothing |
+| `dk-move prepare USER@NEWPI` | installs the programs on the new Pi and copies everything there, but starts nothing. Safe any time, as often as you like |
+| `dk-move switch USER@NEWPI` | the move itself, about a minute (see below). Only between 22:00 and 05:00 Pi time; add `now` at the end to do it anyway |
+| `dk-move to USER@NEWPI` | `prepare`, then `switch` |
+| `dk-move back USER@NEWPI` | undoes a switch, with the data the new Pi saved meanwhile. If the new Pi is broken: unplug it, then `dk-move back USER@NEWPI unplugged` |
+
+What the new Pi needs: Raspberry Pi OS, a name different from the old Pi's (for example `dk-pi4`), SSH that lets the old Pi in with a key (or `ssh -A` from a computer that has one), and sudo without a password (Raspberry Pi Imager's user has it).
+
+What `switch` does:
+
+1. Players see "Sorry, we are currently updating the Digits & Kineto server. Please stand by for about a minute as it finishes." The party server saves once more and stops saving.
+2. The watchdog, the console commands and the email sender stop on the old Pi, so nothing writes or sends twice.
+3. The last changes are copied.
+4. The new Pi starts. If it doesn't answer, everything goes back to the old Pi by itself.
+5. The old Pi stops its services and closes its router ports, then the new Pi starts the relays and DK Remote.
+6. It waits until `https://party.YOURSITE` answers from the new Pi.
+7. The old Pi becomes the nightly backup (see Backups below).
+
+Players in a party wait for the minute; hosts' parties come back by themselves. `switch` and `back` go on by themselves even if the SSH connection they were typed on drops (it may run through the tunnel that moves). Their output is in `/var/log/dk-move.out`.
+
+After the move: in the router, give the new Pi the old Pi's home address (DK Remote's PC uses it) and the old Pi a new one, then restart both Pis. The old Pi's files stay where they were, so `dk-move back` keeps working.
+
+## Backups (`dk-backup`)
+
+After a move, the old Pi keeps a copy of the new Pi's scores and party data (`/var/lib/dash-party`, `/var/lib/dk-scores`):
+
+- Every night at about 03:30, the old Pi pulls a compressed copy over the home network, into `/var/backups/dk`.
+- It keeps the last 14 nights. If a night's copy is less than half the size of the biggest one kept (was data lost?), it deletes nothing and sends a phone notice.
+- A night that fails also sends a phone notice (the `dash-party notify` topic).
+- The old Pi's key can only fetch a copy or put one back, and only from the home network.
+
+| Command (on the old Pi) | What it does |
+|---|---|
+| `dk-backup` | the copies there are, and how the last nights went |
+| `dk-backup now` | take a copy now |
+| `dk-backup restore` | put the newest copy back on the new Pi (players see the maintenance message for a moment). `dk-backup restore 2026-12-10` puts that night's copy back. The new Pi's data from before is kept in `/var/lib/dk-backup-before-restore-...` |
+| `dk-backup setup USER@NEWPI` | set it up (the move does this by itself) |
+| `dk-backup off` | no more nightly copies (the ones there stay) |
+
+The DK News state (which posts were already emailed) is not in the backup on purpose: an old copy would email the newer posts again, while losing it is safe.

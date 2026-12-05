@@ -1,0 +1,319 @@
+#!/usr/bin/env bash
+# dk-move: move everything this Pi runs for Digits & Kineto to another Pi.
+# Run on the OLD Pi, as the user that ran the DASH Parkour setup (it uses sudo).
+#
+#   dk-move check   USER@NEWPI   look at both Pis and say what would happen (changes nothing)
+#   dk-move prepare USER@NEWPI   install the programs on the new Pi and copy everything over,
+#                                but start nothing there (safe any time, again and again)
+#   dk-move switch  USER@NEWPI   the move itself (about a minute): players see the maintenance
+#                                message, the last changes are copied, the new Pi starts, this
+#                                one stops. Its files stay here, so "back" can undo it.
+#                                Only between 22:00 and 05:00 (add "now" to do it anyway).
+#   dk-move to      USER@NEWPI   prepare, then switch
+#   dk-move back    USER@NEWPI   undo a switch: everything runs on this Pi again (with the
+#                                data the new Pi saved meanwhile). If the new Pi is broken:
+#                                unplug it, then  dk-move back USER@NEWPI unplugged
+#
+# The new Pi needs Raspberry Pi OS, SSH that lets this Pi in with a key (or a key
+# passed along with ssh -A), and sudo without a password (Raspberry Pi Imager's user has it).
+# "prepare" gives this Pi its own key to the new Pi (it works from the home network only),
+# because "switch" and "back" go on by themselves: the SSH connection you typed them on
+# may go through the tunnel that moves, and drop halfway.
+# What moves: the DASH Parkour party server (and its relay), the DK News email sender,
+# and DK Remote's tunnel connector, video relay and internet backup, whichever of them
+# this Pi runs, with their data, settings, secrets and Cloudflare tunnels. The
+# addresses stay the same: nobody logs in to Cloudflare again.
+set -u
+B=$'\e[1m'; D=$'\e[2m'; R=$'\e[31m'; G=$'\e[32m'; Y=$'\e[33m'; C=$'\e[36m'; N=$'\e[0m'
+ok() { printf '  %s✓%s %s\n' "$G" "$N" "$*"; }
+warn() { printf '  %s!%s %s\n' "$Y" "$N" "$*"; }
+bad() { printf '  %s✗ %s%s\n' "$R" "$*" "$N" >&2; }
+die() { bad "$*"; exit 1; }
+step() { printf '\n%s%s%s\n' "$B" "$*" "$N"; }
+LOG=/var/log/dk-move.log
+note() { echo "$(date '+%F %T') $*" | sudo tee -a "$LOG" >/dev/null; }
+
+MAINT_TEXT="Sorry, we are currently updating the Digits & Kineto server. Please stand by for about a minute as it finishes."
+
+# ---------------- what there is to move ----------------
+# Units: moved only if this Pi has them; started on the new Pi only if enabled here.
+UNITS_PARTY="dash-party.service dash-watchdog.timer dash-cmd.path"
+UNITS_TUNNEL="dash-tunnel.service"
+UNITS_NEWS="dk-news.service dk-news-tunnel.service"
+UNITS_REMOTE="dk-remote-relay.service"
+UNITS_RELAYS="coturn.service dk-remote-turn.service dk-remote-turn-check.timer tinyproxy.service"
+UNIT_FILES="dash-party.service dash-tunnel.service dash-watchdog.service dash-watchdog.timer dash-cmd.path dash-cmd.service
+  dk-news.service dk-news-tunnel.service dk-remote-relay.service
+  dk-remote-turn.service dk-remote-turn-check.service dk-remote-turn-check.timer"
+# Programs and settings (copied at prepare, and again at switch)
+FILES="/opt/dash-party /etc/dash-party /var/lib/dash-party-out /usr/local/bin/dash-party /usr/local/bin/dk-move /usr/local/bin/dk-backup
+  /opt/dk-news /etc/dk-news /usr/local/bin/dk-news
+  /etc/dk-remote-relay /etc/dk-remote-turn /usr/local/sbin/dk-remote-turn-check
+  /etc/turnserver.conf /etc/tinyproxy/tinyproxy.conf /etc/apt/apt.conf.d/20auto-upgrades
+  /etc/ssh/sshd_config.d/10-dk-remote.conf"
+# Data that changes while running (copied at prepare, and the final copy at switch)
+DATA="/var/lib/dash-party /var/lib/private/dk-news /var/lib/dk-scores"
+# From this user's home to the new user's home
+HOME_FILES=".cloudflared dash-admin-keys.txt .dk-remote-turn-secret"
+# Router ports opened with UPnP: 49160-49200 (DASH relay), 49210-49250 (DK Remote relay),
+# closed on the old Pi before the new one opens them (see UPNP_CLOSE)
+
+T="${2:-}"; ARG3="${3:-}"
+SELF="$(readlink -f "$0")"
+KEY="$HOME/.ssh/dk-move_ed25519"     # this Pi's own key to the new Pi (made by prepare)
+OUT=/var/log/dk-move.out             # what switch and back print, as they go on by themselves
+PIDF=/tmp/dk-move.pid
+UNITS_SAVED=/etc/dk-move-units      # what ran here before the switch (so "back" turns on just that)
+SSHO=(-o BatchMode=yes -o ConnectTimeout=12 -o StrictHostKeyChecking=accept-new -o ServerAliveInterval=15)
+[ -f "$KEY" ] && SSHO+=(-i "$KEY")
+on_new() { ssh "${SSHO[@]}" "$T" "$@"; }
+exists_here() { local out=(); for f in $1; do sudo test -e "$f" && out+=("$f"); done; echo "${out[*]:-}"; }
+unit_here() { [ -f "/etc/systemd/system/$1" ] || [ -f "/lib/systemd/system/$1" ] || [ -f "/usr/lib/systemd/system/$1" ]; }
+enabled_here() { systemctl is-enabled --quiet "$1" 2>/dev/null; }
+moved_units() { local u out=(); for u in $UNITS_PARTY $UNITS_TUNNEL $UNITS_NEWS $UNITS_REMOTE $UNITS_RELAYS; do unit_here "$u" && enabled_here "$u" && out+=("$u"); done; echo "${out[*]:-}"; }
+pkgs_needed() {
+  local p="nodejs git curl ca-certificates jq unattended-upgrades"
+  { command -v turnserver >/dev/null || [ -d /etc/dk-remote-turn ]; } && p="$p coturn"
+  command -v upnpc >/dev/null && p="$p miniupnpc"
+  [ -f /etc/tinyproxy/tinyproxy.conf ] && p="$p tinyproxy"
+  echo "$p"
+}
+public_host() { [ -r /etc/dash-party/setup.conf ] && sudo sh -c '. /etc/dash-party/setup.conf; echo "$PARTY_HOST"'; }
+health_pi() { curl -fsS -m 8 "https://$1/api/health" 2>/dev/null | jq -r '.host // empty' 2>/dev/null; }
+
+need_target() {
+  [ -n "$T" ] || die "Which Pi? For example: dk-move ${1:-check} dk@192.168.1.50"
+  case "$T" in *@*) ;; *) die "Give the new Pi as USER@ADDRESS, for example dk@192.168.1.50" ;; esac
+}
+
+# ---------------- check ----------------
+check() {
+  step "This Pi ($(hostname))"
+  sudo -v || die "This needs sudo on this Pi."
+  [ -r /etc/dash-party/setup.conf ] || sudo test -r /etc/dash-party/setup.conf || warn "No DASH Parkour party server here"
+  sudo test -f /etc/dash-party/moved-to && warn "This Pi already handed over: $(sudo cat /etc/dash-party/moved-to)"
+  local u; for u in $(moved_units); do ok "moves and runs there: $u"; done
+  local f; for f in $(exists_here "$FILES $DATA"); do ok "copies: $f ($(sudo du -sh "$f" 2>/dev/null | cut -f1))"; done
+  for f in $HOME_FILES; do [ -e "$HOME/$f" ] && ok "copies: ~/$f"; done
+  step "The new Pi ($T)"
+  on_new true 2>/dev/null || die "Can't log in to $T with a key. Run this through ssh -A, or put this Pi's key on it."
+  ok "SSH works"
+  on_new sudo -n true 2>/dev/null || die "$T needs sudo without a password for its user"
+  ok "sudo works"
+  local info; info="$(on_new 'echo "$(hostname) $(dpkg --print-architecture) $(df -Pk / | awk "NR==2{print \$4}") $(. /etc/os-release; echo $VERSION_CODENAME) $(cat /etc/machine-id)"')"
+  set -- $info
+  ok "it is $1, $2, Raspberry Pi OS $4, $(( $3 / 1048576 )) GB free"
+  [ "${3:-0}" -gt 2097152 ] || die "$T has less than 2 GB free"
+  [ "${5:-}" != "$(cat /etc/machine-id)" ] || die "$T is this Pi"
+  # (the switch tells the two apart by name, through the public address)
+  [ "$1" != "$(hostname)" ] || die "Both Pis are called $1. Give the new one another name first: ssh $T sudo hostnamectl set-hostname dk-pi4 (then restart it)"
+  if on_new systemctl is-active --quiet dash-party.service; then warn "the party server already runs on $T (dk-move switch was run before?)"; fi
+  ok "programs to install there: $(pkgs_needed) cloudflared"
+}
+
+# ---------------- prepare ----------------
+copy_files() { # copy_files "paths" : this Pi -> same place on the new Pi
+  local list; list="$(exists_here "$1")"
+  [ -n "$list" ] || return 0
+  # shellcheck disable=SC2086
+  sudo tar -C / --exclude='*.tmp' --exclude='var/lib/dash-party/maintenance' --exclude='var/lib/dash-party/cmd/request' \
+      -czf - $(printf '%s\n' $list | sed 's#^/##') | on_new 'sudo tar -C / -xzpf -' ||
+    die "Copying failed: $list"
+}
+handed_over() { sudo test -f /etc/dash-party/moved-to && die "This Pi already handed over ($(sudo cat /etc/dash-party/moved-to)). Its data is older than $T's now: run  dk-move back $T  first."; true; }
+prepare() {
+  handed_over
+  check
+  step "Installing the programs on $T"
+  local arch; arch="$(on_new dpkg --print-architecture)"
+  on_new "sudo env DEBIAN_FRONTEND=noninteractive apt-get update -qq >/dev/null && sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends $(pkgs_needed) >/dev/null" ||
+    die "Installing $(pkgs_needed) on $T failed (its internet?)"
+  if ! on_new command -v cloudflared >/dev/null; then
+    on_new "curl -fsSL -o /tmp/cloudflared.deb https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-$arch.deb && sudo dpkg -i /tmp/cloudflared.deb >/dev/null" ||
+      die "Installing cloudflared on $T failed"
+  fi
+  # the package services stay off until the switch (tinyproxy and coturn start by themselves when installed)
+  on_new 'for s in coturn tinyproxy; do sudo systemctl disable --now "$s" >/dev/null 2>&1; done; true'
+  on_new 'id dashparty >/dev/null 2>&1 || sudo useradd --system --home-dir /var/lib/dash-party --no-create-home --shell /usr/sbin/nologin dashparty'
+  ok "nodejs, cloudflared and the rest are on $T"
+
+  step "Letting this Pi into $T by itself (from the home network only)"
+  [ -f "$KEY" ] || ssh-keygen -q -t ed25519 -N '' -C "dk-move from $(hostname)" -f "$KEY" || die "Couldn't make a key"
+  local pub; pub="$(cat "$KEY.pub")"
+  on_new "mkdir -p ~/.ssh && chmod 700 ~/.ssh && touch ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys &&
+    { grep -qF '$(cut -d' ' -f2 "$KEY.pub")' ~/.ssh/authorized_keys || echo 'from=\"10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fe80::/10,fd00::/8\" $pub' >> ~/.ssh/authorized_keys; }" ||
+    die "Couldn't put this Pi's key on $T"
+  SSHO+=(-i "$KEY")
+  ok "this Pi can reach $T by itself now"
+
+  step "Copying the programs, settings and data (nothing starts on $T yet)"
+  copy_files "$FILES"
+  copy_files "$DATA"
+  local units=(); for u in $UNIT_FILES; do [ -f "/etc/systemd/system/$u" ] && units+=("etc/systemd/system/$u"); done
+  if [ ${#units[@]} -gt 0 ]; then sudo tar -C / -czf - "${units[@]}" | on_new 'sudo tar -C / -xzpf - && sudo systemctl daemon-reload' || die "Copying the services failed"; fi
+  local hf=(); for f in $HOME_FILES; do [ -e "$HOME/$f" ] && hf+=("$f"); done
+  if [ ${#hf[@]} -gt 0 ]; then tar -C "$HOME" -czf - "${hf[@]}" | on_new 'umask 077; tar -C "$HOME" -xzf -' || die "Copying ~/.cloudflared and the keys failed"; fi
+  # Kineto's key (dash-party remote) and its key-only rule for logins through the tunnel
+  on_new 'k=/opt/dash-party/repo/dash-server/remote-keys.pub; if sudo test -s "$k"; then
+      mkdir -p ~/.ssh; touch ~/.ssh/authorized_keys; chmod 600 ~/.ssh/authorized_keys
+      sudo grep -E "^(ssh-ed25519|ssh-rsa|ecdsa-sha2-)" "$k" | while IFS= read -r l; do grep -qxF -- "$l" ~/.ssh/authorized_keys || printf "%s\n" "$l" >> ~/.ssh/authorized_keys; done
+    fi
+    f=/etc/ssh/sshd_config.d/10-dk-remote.conf
+    if sudo test -f "$f"; then { sudo sshd -t && sudo systemctl reload ssh; } >/dev/null 2>&1 || sudo rm -f "$f"; fi; true'
+  # who ran the setup is a different user there
+  on_new 'sudo test -f /etc/dash-party/setup.conf && sudo sed -i "s/^SETUP_USER=.*/SETUP_USER=$(id -un)/" /etc/dash-party/setup.conf; true'
+  # DK Remote's internet backup listened on this Pi's address: there, on any address (still only the PC may use it)
+  on_new "sudo test -f /etc/tinyproxy/tinyproxy.conf && sudo sed -i '/^Listen /d' /etc/tinyproxy/tinyproxy.conf && { grep -q \"^Allow \$(hostname -I | awk '{print \$1}')\$\" /etc/tinyproxy/tinyproxy.conf || echo \"Allow \$(hostname -I | awk '{print \$1}')\" | sudo tee -a /etc/tinyproxy/tinyproxy.conf >/dev/null; }; true"
+  ok "everything is copied to $T (and stays off there until: dk-move switch $T)"
+  note "prepare $T done"
+}
+
+# ---------------- switch ----------------
+# the router's port openings that point at a Pi, in our ranges, are removed (one lookup
+# of the router, then one call per port: deleting them one by one with a fresh lookup
+# each time took over a minute)
+UPNP_CLOSE='command -v upnpc >/dev/null || exit 0
+lan="$(ip route get 1.1.1.1 2>/dev/null | awk "{for (i = 1; i <= NF; i++) if (\$i == \"src\") { print \$(i + 1); exit }}")"
+list="$(timeout 20 upnpc -l 2>/dev/null)"
+url="$(printf "%s\n" "$list" | awk "/desc:/ {print \$2; exit}")"
+[ -n "$url" ] || exit 0
+printf "%s\n" "$list" | grep -oE "UDP +[0-9]+->$lan:[0-9]+" | sed -E "s/UDP +([0-9]+)->.*/\1/" | while read -r p; do
+  if { [ "$p" -ge 49160 ] && [ "$p" -le 49200 ]; } || { [ "$p" -ge 49210 ] && [ "$p" -le 49250 ]; }; then
+    timeout 5 upnpc -u "$url" -d "$p" UDP >/dev/null 2>&1
+  fi
+done'
+upnp_close_here() { sudo bash -c "$UPNP_CLOSE"; }
+switch() {
+  handed_over
+  check
+  local units; units="$(moved_units)"
+  local host; host="$(public_host)"
+  local newname; newname="$(on_new hostname)"
+  step "Switching to $T ($newname)"
+  note "switch to $T started; units: $units"
+  echo "$units" | sudo tee "$UNITS_SAVED" >/dev/null
+
+  # 1. players see the message; the party server saves once more and then stops saving
+  if sudo test -d /var/lib/dash-party; then
+    printf '%s\n' "$MAINT_TEXT" | sudo tee /var/lib/dash-party/maintenance >/dev/null
+    sudo chown dashparty:dashparty /var/lib/dash-party/maintenance 2>/dev/null
+    sleep 3
+    ok "maintenance message on"
+  fi
+  # 2. nothing that writes or sends may run on both Pis: the watchdog, the console
+  #    commands and the email sender stop here first
+  for u in dash-watchdog.timer dash-cmd.path dk-news.service dk-news-tunnel.service; do sudo systemctl stop "$u" 2>/dev/null; done
+  # 3. the last changes
+  copy_files "$FILES"
+  copy_files "$DATA"
+  ok "the last changes are copied"
+  # 4. the new Pi starts (the party server's tunnel now runs on both Pis for a moment;
+  #    this one only answers with the maintenance message)
+  local first="" u
+  for u in $units; do case "$u" in coturn.service|dk-remote-turn.service|dk-remote-turn-check.timer|tinyproxy.service|dk-remote-relay.service) ;; *) first="$first $u" ;; esac; done
+  # shellcheck disable=SC2086
+  on_new "sudo rm -f /var/lib/dash-party/maintenance; sudo systemctl daemon-reload; sudo systemctl enable $first >/dev/null 2>&1; sudo systemctl restart $first" ||
+    { bad "Starting on $T failed: moving back"; back_quiet; die "Nothing changed for players (the message showed for a moment)."; }
+  local i ok_local=no
+  for i in $(seq 1 30); do on_new curl -fsS -m 3 http://127.0.0.1:8787/api/health >/dev/null 2>&1 && { ok_local=yes; break; }; sleep 1; done
+  [ "$ok_local" = yes ] || { bad "The party server on $T doesn't answer: moving back"; back_quiet; die "Nothing changed for players."; }
+  ok "running on $T"
+  # 5. this Pi lets go: its tunnel, its party server, DK Remote's connector and relays
+  sudo systemctl disable --now dash-tunnel.service dash-party.service dash-watchdog.timer dash-cmd.path dk-news.service dk-news-tunnel.service >/dev/null 2>&1
+  local relays=""
+  for u in $units; do case "$u" in coturn.service|dk-remote-turn.service|dk-remote-turn-check.timer|tinyproxy.service|dk-remote-relay.service) relays="$relays $u" ;; esac; done
+  if [ -n "$relays" ]; then
+    # shellcheck disable=SC2086
+    sudo systemctl disable --now $relays >/dev/null 2>&1
+    upnp_close_here
+    # shellcheck disable=SC2086
+    on_new "sudo systemctl enable $relays >/dev/null 2>&1; sudo systemctl restart $relays; sudo test -x /usr/local/sbin/dk-remote-turn-check && sudo /usr/local/sbin/dk-remote-turn-check >/dev/null 2>&1; sudo test -x /opt/dash-party/dash-relay && sudo /opt/dash-party/dash-relay check >/dev/null 2>&1; true"
+    ok "DK Remote and the relays run on $T"
+  fi
+  # 6. the public address answers from the new Pi only
+  if [ -n "$host" ]; then
+    local seen=0
+    for i in $(seq 1 40); do
+      if [ "$(health_pi "$host")" = "$newname" ]; then seen=$((seen + 1)); [ "$seen" -ge 5 ] && break; else seen=0; fi
+      sleep 2
+    done
+    if [ "$seen" -ge 5 ]; then ok "https://$host answers from $newname"; else warn "https://$host doesn't answer from $newname yet (Cloudflare can take a minute): check with dk-move check"; fi
+  fi
+  echo "$T on $(date '+%F %T')" | sudo tee /etc/dash-party/moved-to >/dev/null 2>&1
+  note "switch to $T done"
+  # 7. this Pi becomes the nightly backup of the scores and party data
+  if [ -x /usr/local/bin/dk-backup ]; then
+    step "Nightly backup"
+    /usr/local/bin/dk-backup setup "$T" || warn "The nightly backup isn't set up: dk-backup setup $T"
+  fi
+  step "${G}Moved.${N}"
+  echo "  This Pi's services are off; its files stay, so ${C}dk-move back $T${N} undoes it."
+  echo "  DK Remote's PC still uses this Pi's home address: give $newname that address in"
+  echo "  the router (and this Pi another one), then restart both Pis."
+}
+
+# ---------------- going on by itself ----------------
+night_ok() {
+  local h; h=$((10#$(date +%H)))
+  if [ "$h" -ge 22 ] || [ "$h" -lt 5 ] || [ "$ARG3" = now ]; then return 0; fi
+  warn "It's $(date +%H:%M) on this Pi. The switch runs between 22:00 and 05:00, when hardly anyone plays."
+  warn "Run  dk-move switch $T  then (or add \"now\" at the end to do it anyway)."
+  return 1
+}
+detach() { # detach switch|back: runs on by itself, and shows what it does while you're connected
+  sudo -n true 2>/dev/null || die "This Pi's user needs sudo without a password: the $1 goes on by itself."
+  [ -f "$KEY" ] || die "Run  dk-move prepare $T  first (it lets this Pi into $T by itself)."
+  sudo install -m 644 -o "$(id -un)" /dev/null "$OUT"; rm -f "$PIDF"
+  env -u SSH_AUTH_SOCK DK_MOVE_RUN=1 setsid -f "$SELF" "$1" "$T" "$ARG3" </dev/null >>"$OUT" 2>&1
+  local i; for i in $(seq 1 50); do [ -s "$PIDF" ] && break; sleep 0.1; done
+  echo "${D}(It goes on by itself if your connection drops. To see it again: tail -f $OUT)${N}"
+  if [ -s "$PIDF" ]; then tail -n +1 -f --pid="$(cat "$PIDF")" "$OUT"; else sleep 2; cat "$OUT"; fi
+}
+run_here() { echo $$ > "$PIDF"; "$1"; echo "=== dk-move $1 finished $(date '+%F %T')"; }
+
+# ---------------- back ----------------
+stop_new() { on_new 'sudo systemctl disable --now dash-tunnel.service dash-party.service dash-watchdog.timer dash-cmd.path dk-news.service dk-news-tunnel.service dk-remote-relay.service dk-remote-turn.service dk-remote-turn-check.timer tinyproxy.service coturn.service >/dev/null 2>&1; true'; }
+back_quiet() { stop_new; start_here; }
+start_here() {
+  sudo rm -f /var/lib/dash-party/maintenance /etc/dash-party/moved-to
+  sudo systemctl disable --now dk-backup.timer >/dev/null 2>&1   # (this Pi runs everything again)
+  local u units="${1:-$(cat "$UNITS_SAVED" 2>/dev/null)}"
+  [ -n "$units" ] || units="$UNITS_PARTY $UNITS_TUNNEL $UNITS_NEWS $UNITS_REMOTE"
+  for u in $units; do unit_here "$u" && sudo systemctl enable --now "$u" >/dev/null 2>&1; done
+}
+back() {
+  if ! on_new true 2>/dev/null; then
+    [ "$ARG3" = unplugged ] || die "Can't reach $T. If it's broken: unplug it, then  dk-move back $T unplugged  (the data from the move comes back, not newer)."
+    step "Moving everything back to this Pi ($(hostname)), without $T"
+    start_here
+    sudo test -x /usr/local/sbin/dk-remote-turn-check && sudo /usr/local/sbin/dk-remote-turn-check >/dev/null 2>&1
+    note "moved back from $T (unplugged)"
+    ok "Everything runs on this Pi again. Don't plug $T back in before: dk-move prepare $T"
+    return
+  fi
+  step "Moving everything back to this Pi ($(hostname))"
+  # the data the new Pi saved meanwhile comes back first
+  on_new 'printf "%s\n" "'"$MAINT_TEXT"'" | sudo tee /var/lib/dash-party/maintenance >/dev/null; sudo chown dashparty:dashparty /var/lib/dash-party/maintenance; sleep 3; sudo systemctl stop dk-news.service dk-news-tunnel.service dash-watchdog.timer dash-cmd.path 2>/dev/null; true'
+  local list=""; for d in $DATA; do on_new sudo test -e "$d" && list="$list ${d#/}"; done
+  # shellcheck disable=SC2086
+  [ -n "$list" ] && on_new "sudo tar -C / --exclude='*.tmp' --exclude='var/lib/dash-party/maintenance' -czf - $list" | sudo tar -C / -xzpf -
+  stop_new
+  printf '%s\n' "$UPNP_CLOSE" | on_new 'sudo bash -s; true'
+  start_here
+  sudo test -x /usr/local/sbin/dk-remote-turn-check && sudo /usr/local/sbin/dk-remote-turn-check >/dev/null 2>&1
+  note "moved back from $T"
+  ok "Everything runs on this Pi again."
+}
+
+case "${1:-}" in
+  check) need_target check; check ;;
+  prepare) need_target prepare; prepare ;;
+  switch)
+    need_target switch
+    if [ -n "${DK_MOVE_RUN:-}" ]; then run_here switch; else night_ok && check && detach switch; fi ;;
+  to) need_target to; prepare && night_ok && detach switch ;;
+  back)
+    need_target back
+    if [ -n "${DK_MOVE_RUN:-}" ]; then run_here back; else detach back; fi ;;
+  *) sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//' ;;
+esac

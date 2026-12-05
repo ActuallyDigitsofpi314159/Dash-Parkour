@@ -15,6 +15,8 @@
 #   dash-party restart    restart the server and the tunnel
 #   dash-party fix        run the watchdog's checks and fixes now
 #   dash-party update     get the newest version from GitHub and set it up again
+#   dash-party remote     SSH from outside the house, with a key only, for Kineto (on | off)
+#   dash-party move       move everything to another Pi (check | prepare | switch | to | back USER@PI)
 #   (most of these also work from https://party.YOURDOMAIN/console with an admin key)
 set -u
 DATA=/var/lib/dash-party
@@ -104,6 +106,7 @@ dashboard() {
   [ -t 1 ] && clear
   echo "${B}${R}DASH${N}${B} PARKOUR server${N}   $(date '+%a %H:%M:%S')   ${D}Ctrl+C to leave${N}"
   echo
+  S test -f "$ETC/moved-to" && echo "  ${Y}${B}Everything moved to $(S cat "$ETC/moved-to")${N}${Y}: this Pi is off duty (undo: dash-party move back)${N}" && echo
   if systemctl is-active --quiet dash-party; then yes_no ok "Party server running"; else yes_no bad "Party server STOPPED"; fi; echo
   if systemctl is-active --quiet dash-tunnel; then yes_no ok "Cloudflare tunnel running"; else yes_no bad "Cloudflare tunnel STOPPED"; fi; echo
   local net pub
@@ -413,6 +416,79 @@ turn() {
   esac
 }
 
+# [v1.11] Kineto's way in from outside the house: SSH through this Pi's Cloudflare tunnel
+# at dk-ssh.DOMAIN, with a key only (the keys are in the repo: dash-server/remote-keys.pub).
+# At home (the same Wi-Fi) SSH works as before, passwords included (DK Remote's PC setup uses one).
+SSHD_DROP=/etc/ssh/sshd_config.d/10-dk-remote.conf
+set_conf() { if S grep -q "^$1=" "$ETC/setup.conf"; then S sed -i "s/^$1=.*/$1=$2/" "$ETC/setup.conf"; else echo "$1=$2" | S tee -a "$ETC/setup.conf" >/dev/null; fi; }
+remote() {
+  local host="dk-ssh.${DOMAIN:-digitsandkineto.com}" keys=/opt/dash-party/repo/dash-server/remote-keys.pub yml="$ETC/tunnel.yml"
+  local u="${SETUP_USER:-}" home ak tmp line n=0
+  [ -n "$u" ] || u="$(id -un)"
+  home="$(getent passwd "$u" | cut -d: -f6)"; ak="$home/.ssh/authorized_keys"
+  case "${1:-}" in
+    on)
+      S test -s "$keys" || { echo "${R}No keys yet${N} ($keys). Run ${B}dash-party update${N} first, then this again."; exit 1; }
+      S test -r "$yml" || { echo "${R}No tunnel settings${N} ($yml): run the DASH Parkour setup first."; exit 1; }
+      # 1. the keys that may log in (and nothing else from outside)
+      S install -d -m 700 -o "$u" -g "$u" "$home/.ssh"
+      S touch "$ak"; S chown "$u:$u" "$ak"; S chmod 600 "$ak"
+      while IFS= read -r line; do
+        case "$line" in ssh-ed25519\ *|ssh-rsa\ *|ecdsa-sha2-*) ;; *) continue ;; esac
+        S grep -qxF -- "$line" "$ak" || { printf '%s\n' "$line" | S tee -a "$ak" >/dev/null; n=$((n + 1)); }
+      done < <(S cat "$keys")
+      echo "${G}✓${N} Kineto's key can log in as $u ($n added)"
+      # 2. SSH: logins through the tunnel arrive from this Pi itself; they need the key
+      printf '%s\n' "# dash-party remote on: logins through the Cloudflare tunnel (they come from this Pi itself) need a key" \
+        "Match Address 127.0.0.1,::1" \
+        "    PasswordAuthentication no" \
+        "    KbdInteractiveAuthentication no" \
+        "    AuthenticationMethods publickey" \
+        "    PermitRootLogin no" \
+        "Match all" | S tee "$SSHD_DROP" >/dev/null
+      if ! S sshd -t >/dev/null 2>&1; then S rm -f "$SSHD_DROP"; echo "${R}SSH didn't accept the settings.${N} Nothing else changed."; exit 1; fi
+      S systemctl enable --now ssh >/dev/null 2>&1; S systemctl reload ssh 2>/dev/null || S systemctl restart ssh
+      echo "${G}✓${N} SSH on (from outside with the key only; at home as before)"
+      # 3. the address, through the party tunnel
+      if ! S grep -q "hostname: $host\$" "$yml"; then
+        tmp="$(mktemp)"
+        S awk -v h="$host" '/^  - service: http_status:404/ && !d { print "  - hostname: " h; print "    service: ssh://127.0.0.1:22"; d = 1 } { print }' "$yml" > "$tmp" &&
+          S install -m 640 -o root -g dashparty "$tmp" "$yml"
+        rm -f "$tmp"
+      fi
+      if [ "$(id -un)" = "$u" ]; then cloudflared tunnel route dns --overwrite-dns dash-party "$host" >/dev/null 2>&1
+      else S -u "$u" -H cloudflared tunnel route dns --overwrite-dns dash-party "$host" >/dev/null 2>&1; fi ||
+        echo "${Y}!${N} Couldn't point $host at the tunnel (needs $u's Cloudflare login): the address may not work yet"
+      set_conf REMOTE_SSH yes
+      S systemctl restart dash-tunnel
+      echo "${G}${B}Remote SSH on.${N} From Kineto's Mac: ${C}ssh dk-pi${N}  ${D}(the username to tell Kineto: $u)${N}" ;;
+    off)
+      if S test -r "$yml"; then
+        tmp="$(mktemp)"
+        S awk -v h="$host" '$0 == "  - hostname: " h { skip = 1; next } skip && /^    service: ssh:/ { skip = 0; next } { skip = 0; print }' "$yml" > "$tmp" &&
+          S install -m 640 -o root -g dashparty "$tmp" "$yml"
+        rm -f "$tmp"
+      fi
+      set_conf REMOTE_SSH no
+      S systemctl restart dash-tunnel
+      S rm -f "$SSHD_DROP"; S systemctl reload ssh 2>/dev/null
+      if S test -s "$keys" && S test -f "$ak"; then
+        tmp="$(mktemp)"
+        S grep -vxF -f <(S grep -E '^(ssh-ed25519|ssh-rsa|ecdsa-sha2-)' "$keys") "$ak" > "$tmp"
+        S install -m 600 -o "$u" -g "$u" "$tmp" "$ak"; rm -f "$tmp"
+      fi
+      echo "Remote SSH off: $host goes nowhere and Kineto's key is removed. At home SSH works as before." ;;
+    *)
+      if S grep -q "hostname: $host\$" "$yml" 2>/dev/null; then
+        echo "${G}Remote SSH on${N}: $host → this Pi, as $u, key only"
+        systemctl is-active --quiet ssh || echo "${R}But SSH isn't running.${N} Try: dash-party remote on"
+        S test -f "$SSHD_DROP" || echo "${Y}The key-only rule is missing.${N} Run: dash-party remote on"
+      else
+        echo "Remote SSH off. ${B}dash-party remote on${N} lets Kineto's Mac in from outside (key only)."
+      fi ;;
+  esac
+}
+
 case "${1:-}" in
   ""|status)
     S true >/dev/null
@@ -438,5 +514,7 @@ case "${1:-}" in
   restart) S systemctl restart dash-party dash-tunnel && echo "${G}Restarted.${N}" ;;
   fix) S /opt/dash-party/dash-watchdog; echo "Done. $(S tail -n 3 "$DATA/watchdog.log")" ;;
   update) curl -fsSL "https://raw.githubusercontent.com/ActuallyDigitsofpi314159/Dash-Parkour/main/dash-server/setup.sh" | bash ;;
-  *) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//' ;;
+  remote) remote "${2:-}" ;;
+  move) shift; exec /usr/local/bin/dk-move "$@" ;;
+  *) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//' ;;
 esac

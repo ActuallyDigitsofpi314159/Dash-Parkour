@@ -62818,6 +62818,9 @@ function program() {
       return r.json().catch(function () {
         return {};
       }).then(function (j) {
+        // [v1.11] the server is being moved or updated: its own message, shown on the
+        // party list and while joining (any normal answer clears it)
+        SRV.maint = j && typeof j.maint === "string" ? { msg: j.maint.slice(0, 200), at: Date.now() } : null;
         if (!r.ok) {
           throw new Error(j && j.error ? j.error : "The server said " + r.status + ".");
         }
@@ -63949,7 +63952,10 @@ function program() {
     SRV.page = __p.constrain(SRV.page, 0, pages - 1);
     mpArcLine(rows.length ? rows.length + (rows.length === 1 ? " PARTY" : " PARTIES") : "PARTIES", 40, y, 7, 70); // (ArcDash has no brackets)
     y += 22;
-    if (SRV.listErr && rows.length) {
+    if (SRV.maint && Date.now() - SRV.maint.at < 30000) {
+      mpParagraph(SRV.maint.msg, 40, y + 6, 520, 14, __p.color(200, 110, 0)); // [v1.11]
+      rows = []; // (the list is out of date meanwhile)
+    } else if (SRV.listErr && rows.length) {
       // [v1.7] the last list is still shown: the note goes on the line above it, to
       // the right (it was drawn over the first party)
       mpArcLine("Can't reach the server - trying again", 560, y - 22, 6, __p.color(200, 40, 0), __p.RIGHT);
@@ -64144,7 +64150,7 @@ function program() {
     mpLabel("Joining " + mpArcSafe(cleanText(j.party || "the party")), 40, y, 18);
     var hostBusy = SRV.join && SRV.join.hostPlaying;
     var hostAway = SRV.join && SRV.join.hostAway;
-    var msg = j.status === "asking" ? "Asking to join..." : j.status === "waiting" ? hostAway ? "The host's game is in the background (another tab or app). You'll get in as soon as they come back..." : hostBusy ? "The host is in a level right now. You'll join in a moment and watch (spectate) until the next level starts..." : "Waiting for the host to let you in..." : j.status === "making" || j.status === "idle" ? "Connecting..." : j.status === "reply" ? hostAway ? "Almost there: the host's game is in the background. You'll get in when they come back..." : j.retries ? "Almost there: trying again (try " + (j.retries + 1) + " of 3)..." : "Almost there: connecting to the host..." : j.status === "refused" ? j.error || "Couldn't join." : "";
+    var msg = SRV.maint && Date.now() - SRV.maint.at < 30000 && (j.status === "asking" || j.status === "waiting") ? SRV.maint.msg : j.status === "asking" ? "Asking to join..." : j.status === "waiting" ? hostAway ? "The host's game is in the background (another tab or app). You'll get in as soon as they come back..." : hostBusy ? "The host is in a level right now. You'll join in a moment and watch (spectate) until the next level starts..." : "Waiting for the host to let you in..." : j.status === "making" || j.status === "idle" ? "Connecting..." : j.status === "reply" ? hostAway ? "Almost there: the host's game is in the background. You'll get in when they come back..." : j.retries ? "Almost there: trying again (try " + (j.retries + 1) + " of 3)..." : "Almost there: connecting to the host..." : j.status === "refused" ? j.error || "Couldn't join." : "";
     mpParagraph(msg, 40, y + 34, 520, 16, j.status === "refused" ? __p.color(200, 40, 0) : 60);
     if (j.status === "refused" && mpButton(40, y + 90, 220, 46, "BACK TO PARTIES", __p.color(0, 120, 255))) {
       MP.join = null;
