@@ -481,14 +481,15 @@ The scores server (`scores-server.js`) keeps one username per player for every D
 - Maze Man 2: the board is the highest level reached. The server makes every maze (`scores-maze.js`, the game's own rules), and at each exit the game sends every step it took (60 a second, on a 1/1024-tile grid). The server replays them: no step faster than walking, none into a wall, the Larrys chasing exactly as they did in the game (the server hands out their random seed), and the exit reached without being caught. Only then does the next level count. A level that doesn't check out ends that game's counting. A game played before setting a name can be put on the board too.
 - Generic Platformer and Path of Light (`scores-timed.js`): the server times every level itself, from the game's "go" to its "goal", and stops its clock while the game is paused. About once a second the game checks in its position, and each one must be reachable from the ones before it at the game's top speed (walking plus the fastest moving platform, jumps and trampolines; a second of slack for the internet). A pause must end where it began, the last position must be on the goal (worked out from the game's own levels; Path of Light's two random levels are built from a seed the server hands out), and no level can be faster than its minimum time (`MIN_MS`, otherwise the time to walk straight there at top speed). Generic Platformer: a respawn starts the level's time again, as in the game; a board per level, and a total that is the sum of a player's best level times (once all 9 have one). Path of Light: one go from the first level to the end, deaths included; a board per level and one for the whole go. Times are in milliseconds.
 - A score that fails a check is denied at once, and that player alone sees it ("Denied" and why) on that board for 24 hours.
+- DASH Parkour playtime: the time spent playing levels (solo, multiplayer, runs, old levels again), not menus, pauses or watching someone else, and only with a key pressed (or the screen touched) in the last 2 minutes. The game checks in about every 10 seconds with the time it played; the server never adds more than the real time since that player's last check-in, nor more than 15 seconds at once, so a second tab adds nothing. No daily limit. Every browser counts it, under a device id until it has a username (kept a year after it last played); setting a name adds the device's time to it. Boards: `dash-play` (all time) and `dash-play7` (the last 7 days), in `play.json`.
 - Tests: `node --test scores-server.test.js`
 
 | Command | What it does |
 |---|---|
 | `dk-scores` | players, boards and games going on now |
-| `dk-scores top [BOARD]` | a board's top 100 (hidden players marked). Boards: `wumpus`, `maze`, `gp-total`, `gp-1` to `gp-9`, `pol-total`, `pol-1` to `pol-9` |
+| `dk-scores top [BOARD]` | a board's top 100 (hidden players marked). Boards: `wumpus`, `maze`, `gp-total`, `gp-1` to `gp-9`, `pol-total`, `pol-1` to `pol-9`, `dash-play`, `dash-play7` |
 | `dk-scores players [TEXT]` | players, or those whose names contain TEXT |
 | `dk-scores rename NAME NEW` | another name for a player (their scores stay) |
 | `dk-scores hide NAME` / `unhide NAME` | hide-ban: their scores only show to themselves |
-| `dk-scores remove BOARD NAME` | take a score off a board |
+| `dk-scores remove BOARD NAME` | take a score off a board (`dash-play`: all of their DASH playtime) |
 | `dk-scores nopass NAME` | clear a forgotten passcode |

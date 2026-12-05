@@ -751,3 +751,78 @@ test("timed games going on survive a restart of the server", async () => {
   assert.strictEqual(st.j.timedRuns, before);
   assert.ok("gp-total" in st.j.boards && "pol-9" in st.j.boards);
 });
+
+// ---------------- DASH Parkour playtime ----------------
+async function tick(ms, key, dev) {
+  const h = { "Content-Type": "application/json", Origin: "https://digitsandkineto.com" };
+  if (key) h["X-DK-Key"] = key;
+  if (dev) h["X-DK-Dev"] = dev;
+  const r = await fetch(base + "/api/play/tick", { method: "POST", headers: h, body: JSON.stringify({ game: "dash", ms }) });
+  return { code: r.status, j: await r.json() };
+}
+test("DASH playtime: only real time, kept for a device until it has a name", async () => {
+  clockOn();
+  try {
+    const dev = "dev_" + crypto.randomBytes(12).toString("hex");
+    assert.strictEqual((await tick(5000)).code, 400, "nobody");
+    assert.strictEqual((await tick(5000, null, "short")).code, 400, "not a device id");
+    // a new device: the first check-in counts at most 15 s
+    let r = await tick(60000, null, dev);
+    assert.strictEqual(r.code, 200);
+    assert.strictEqual(r.j.added, 15000);
+    assert.strictEqual(r.j.counted, false);
+    // then never more than the real time since the last check-in
+    wait(10000);
+    r = await tick(10000, null, dev);
+    near(r.j.added, 10000);
+    wait(10000);
+    r = await tick(40000, null, dev); // (says more than it could have played)
+    near(r.j.added, 10000);
+    // a second tab checking in at once adds nothing
+    r = await tick(10000, null, dev);
+    assert.ok(r.j.added < 200, "second tab " + r.j.added);
+    near(r.j.all, 35000);
+    // not on the board without a name
+    assert.ok(!(await call("/api/board/dash-play")).j.rows.some((x) => x.s === r.j.all));
+    // a name: the device's time comes along, and shows
+    const h = { "Content-Type": "application/json", Origin: "https://digitsandkineto.com", "X-DK-Dev": dev };
+    const nm = await (await fetch(base + "/api/name", { method: "POST", headers: h, body: JSON.stringify({ name: "Dash_Timer" }) })).json();
+    const key = nm.key;
+    assert.ok(key, JSON.stringify(nm));
+    let b = await call("/api/board/dash-play", undefined, key);
+    assert.ok(b.j.me, JSON.stringify(b.j));
+    near(b.j.me.s, 35000);
+    assert.strictEqual(b.j.dur, true);
+    assert.strictEqual(b.j.rows.find((x) => x.me).name, "Dash_Timer");
+    b = await call("/api/board/dash-play7", undefined, key);
+    near(b.j.me.s, 35000);
+    // with the name, check-ins count for the player (no daily limit)
+    for (let i = 0; i < 12; i++) { wait(10000); r = await tick(10000, key, dev); }
+    assert.strictEqual(r.j.counted, true);
+    near(r.j.all, 155000, "all");
+    // a week later: still in all time, not in the last 7 days
+    wait(8 * 24 * 3600000);
+    b = await call("/api/board/dash-play7", undefined, key);
+    assert.ok(!b.j.me, "gone from the last 7 days");
+    b = await call("/api/board/dash-play", undefined, key);
+    near(b.j.me.s, 155000);
+    // the admin can take it away
+    assert.strictEqual((await adm("/remove", { name: "Dash_Timer", board: "dash-play" })).code, 200);
+    assert.ok(!(await call("/api/board/dash-play", undefined, key)).j.me);
+  } finally { clockOff(); }
+});
+test("DASH playtime: a device with no name is forgotten a year after it last played", async () => {
+  clockOn();
+  try {
+    const dev = "dev_" + crypto.randomBytes(12).toString("hex");
+    await tick(5000, null, dev);
+    const g = S.DB.play.dash;
+    const before = Object.keys(g.dev).length;
+    wait(364 * 24 * 3600000);
+    S.sweepRuns(Date.now());
+    assert.strictEqual(Object.keys(g.dev).length, before);
+    wait(2 * 24 * 3600000);
+    S.sweepRuns(Date.now());
+    assert.ok(Object.keys(g.dev).length < before);
+  } finally { clockOff(); }
+});

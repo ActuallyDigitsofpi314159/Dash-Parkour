@@ -51,6 +51,8 @@ var dashServerMode = window.dashServerMode || { on: "auto", url: "https://party.
 <meta name="theme-color" content="#000000">
 <title>DASH Parkour</title>
 <script src="../assets/no-zoom.js"></script>
+<!-- [v1.11] the D&K leaderboards (on the website only: elsewhere it isn't there, and nothing counts) -->
+<script src="../assets/dk-scores.js"></script>
 <!-- DASH Parkour soundtrack + sound effects (synthesized live, see audio/dash-audio.js) -->
 <script src="audio/dash-audio.js"></script>
 <script src="audio/dash-music.js"></script>
@@ -46227,6 +46229,14 @@ function program() {
   };
   var speedClock = new Clock(530, 160, 60);
   speedClock.startTimer();
+
+  // [v1.11] D&K leaderboards: playtime, the time spent playing levels (solo, multiplayer,
+  // runs, old levels again). Not while a menu is open, the game is paused, or you only
+  // watch someone else; dk-scores.js also needs a key pressed in the last 2 minutes.
+  var dkPlaying = function dkPlaying() {
+    return !loading && scene === "game" && !qMenuActive && !gamePaused && !transitionActive && !(typeof MP !== "undefined" && MP.active && MP.spectating);
+  };
+  var dkPlay = window.DKScores && window.DKScores.playtime ? window.DKScores.playtime("dash", dkPlaying) : null;
 
   //]
 

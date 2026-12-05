@@ -9,6 +9,7 @@
 // (Wumpus Hunt: the server makes each cave and judges every move, see scores-wumpus.js;
 // Maze Man 2: it replays every level, scores-maze.js; Generic Platformer and Path of
 // Light: it times every level itself and checks the positions, scores-timed.js).
+// DASH Parkour's playtime is counted here too, from the game's check-ins (see "playtime").
 //
 // Players: one name for every game, 3-16 letters, numbers or _; unique (capitals don't
 // count). Setting a name gives the device a secret key (the server keeps only its hash).
@@ -18,6 +19,7 @@
 //
 // Storage (DATA_DIR): players.json, boards.json. Only each player's best per board.
 // denied.json: a score that failed a check shows (to that player only) for 24 hours.
+// play.json: DASH Parkour's playtime, for players and for devices with no name yet.
 // The admin port (ADMIN_PORT, this Pi only, never through the tunnel) is for the
 // dk-scores command: it needs the token in DATA_DIR/admin.token.
 const http = require("http");
@@ -46,7 +48,7 @@ const rnd = () => crypto.randomBytes(6).readUIntBE(0, 6) / 2 ** 48; // [0, 1), u
 const now = () => Date.now();
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
-const FILES = { players: path.join(DATA_DIR, "players.json"), boards: path.join(DATA_DIR, "boards.json"), denied: path.join(DATA_DIR, "denied.json") };
+const FILES = { players: path.join(DATA_DIR, "players.json"), boards: path.join(DATA_DIR, "boards.json"), denied: path.join(DATA_DIR, "denied.json"), play: path.join(DATA_DIR, "play.json") };
 function readJson(f, fallback) { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch (e) { return fallback; } }
 function writeJson(f, data) {
   const tmp = f + ".tmp";
@@ -59,7 +61,8 @@ function writeJson(f, data) {
 //   (room for later: email, pw, news, saves)
 // boards: { boardId: { id: [score, at] } }   (each player's best)
 // denied: { boardId: { id: [score, at, why] } }   (shown to that player for 24 hours)
-const DB = { players: readJson(FILES.players, { next: 1, list: {} }), boards: readJson(FILES.boards, {}), denied: readJson(FILES.denied, {}) };
+// play: { dash: { p: { id: rec }, dev: { deviceHash: rec } } }, rec = { all, d: { day: ms }, at }
+const DB = { players: readJson(FILES.players, { next: 1, list: {} }), boards: readJson(FILES.boards, {}), denied: readJson(FILES.denied, {}), play: readJson(FILES.play, {}) };
 const dirty = new Set();
 function save(which) { dirty.add(which); }
 function flush() {
@@ -88,6 +91,9 @@ for (const [g, game, what] of [["gp", "Generic Platformer", "Total time (best of
   BOARDS[g + "-total"] = { game, what, better: "low", time: true };
   for (let i = 1; i <= 9; i++) BOARDS[g + "-" + i] = { game, what: "Level " + i, better: "low", time: true };
 }
+// DASH Parkour's playtime (worked out from play.json: dur = a length of time in ms)
+BOARDS["dash-play"] = { game: "DASH Parkour", what: "Playtime (all time)", better: "high", dur: true, rows: () => playRows("dash", 0) };
+BOARDS["dash-play7"] = { game: "DASH Parkour", what: "Playtime (last 7 days)", better: "high", dur: true, rows: () => playRows("dash", 7) };
 
 // ---------------- names ----------------
 // (the same rules as the DASH Parkour party server: developers' names need an admin key,
@@ -155,6 +161,12 @@ function playerFor(req) {
   return id ? DB.players.list[id] || null : null;
 }
 const pub = (p) => (p ? { name: p.name, pass: !!p.pass } : null);
+// this browser's device id (made by dk-scores.js, kept only as its hash): playtime before
+// a name is set is kept under it
+function devOf(req) {
+  const d = String(req.headers["x-dk-dev"] || "");
+  return /^[A-Za-z0-9_-]{16,64}$/.test(d) ? sha("dev:" + d) : "";
+}
 
 // ---------------- limits ----------------
 // Per address (a whole school can share one, so these are wide): requests per 10 s, new
@@ -189,7 +201,7 @@ function deny(board, p, score, why) {
   save("denied");
 }
 function ranked(board, viewer, all) {
-  const b = DB.boards[board] || {};
+  const b = BOARDS[board].rows ? BOARDS[board].rows() : DB.boards[board] || {};
   const rows = [];
   for (const id of Object.keys(b)) {
     const p = DB.players.list[id];
@@ -212,6 +224,63 @@ function boardView(board, viewer, n) {
     }
     const d = DB.denied[board] && DB.denied[board][viewer.id];
     if (d && now() - d[1] < DENIED_FOR) out.denied = { s: d[0], at: d[1], why: d[2] };
+  }
+  return out;
+}
+
+// ---------------- playtime ----------------
+// DASH Parkour counts the time spent playing levels. The game checks in about every 10
+// seconds with the time it played since the last one (only while a level is played, no
+// menu is open, and a key was pressed in the last 2 minutes). The server never adds more
+// than the real time since that player's (or device's) last check-in, and never more
+// than 15 seconds at once: a second tab, or a check-in that says more, adds nothing more.
+// No daily limit. Without a name it's kept under the device (for a year after it was
+// last played), and added to the player once the device has a name.
+const PLAY_GAMES = ["dash"], PLAY_MAX = 15000, PLAY_DEV_KEEP = 365 * 24 * 3600000, PLAY_DAYS = 8;
+const dayKey = (t) => { const d = new Date(t); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); };
+function playOf(game) { return (DB.play[game] = DB.play[game] || { p: {}, dev: {} }); }
+function playRec(game, kind, id) { const g = playOf(game); return (g[kind][id] = g[kind][id] || { all: 0, d: {}, at: 0 }); }
+// only the last PLAY_DAYS days are kept day by day (for "last 7 days")
+function playPrune(rec, t) {
+  const keep = new Set();
+  for (let i = 0; i < PLAY_DAYS; i++) keep.add(dayKey(t - i * 24 * 3600000));
+  for (const k of Object.keys(rec.d)) if (!keep.has(k)) delete rec.d[k];
+}
+// a device's time joins its player's (when the device gets a name)
+function playMerge(dev, p) {
+  if (!dev || !p) return;
+  for (const game of PLAY_GAMES) {
+    const g = playOf(game), d = g.dev[dev];
+    if (!d) continue;
+    const r = playRec(game, "p", p.id);
+    r.all += d.all;
+    for (const [k, ms] of Object.entries(d.d)) r.d[k] = (r.d[k] || 0) + ms;
+    r.at = Math.max(r.at, d.at);
+    delete g.dev[dev];
+    save("play");
+  }
+}
+// a check-in: { game, ms } (ms: the game's own count since its last check-in)
+function playTick(game, rec, ms, t) {
+  const add = Math.max(0, Math.min(Number(ms) || 0, PLAY_MAX, t - (rec.at || 0)));
+  rec.at = t;
+  if (add > 0) {
+    rec.all += Math.round(add);
+    const k = dayKey(t);
+    rec.d[k] = (rec.d[k] || 0) + Math.round(add);
+  }
+  playPrune(rec, t);
+  save("play");
+  return Math.round(add);
+}
+// a playtime board's rows (players only): all time (days 0) or the last `days` days
+function playRows(game, days) {
+  const out = {}, g = playOf(game), t = now();
+  const want = days ? new Set(Array.from({ length: days }, (_, i) => dayKey(t - i * 24 * 3600000))) : null;
+  for (const [id, r] of Object.entries(g.p)) {
+    let s = r.all;
+    if (want) { s = 0; for (const [k, ms] of Object.entries(r.d)) if (want.has(k)) s += ms; }
+    if (s >= 1000) out[id] = [s, r.at];
   }
   return out;
 }
@@ -260,6 +329,10 @@ function sweepRuns(t = now()) {
   for (const [id, r] of timedRuns) {
     if (!r.endedAt && t - r.last > MAZE_IDLE) { r.endedAt = t; r.why = "idle"; }
     if (r.endedAt && t - r.endedAt > CLAIM_FOR) timedRuns.delete(id);
+  }
+  for (const game of Object.keys(DB.play)) {
+    const g = DB.play[game];
+    for (const [id, r] of Object.entries(g.dev || {})) if (t - r.at > PLAY_DEV_KEEP) { delete g.dev[id]; save("play"); }
   }
   for (const board of Object.keys(DB.denied)) {
     for (const id of Object.keys(DB.denied[board])) if (t - DB.denied[board][id][1] >= DENIED_FOR) { delete DB.denied[board][id]; save("denied"); }
@@ -330,7 +403,7 @@ function caveOut(r, extra) {
 // ---------------- HTTP ----------------
 function send(res, code, obj, origin) {
   const h = { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" };
-  if (origin) { h["Access-Control-Allow-Origin"] = origin; h.Vary = "Origin"; h["Access-Control-Allow-Headers"] = "Content-Type, X-DK-Key"; h["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"; h["Access-Control-Max-Age"] = "600"; }
+  if (origin) { h["Access-Control-Allow-Origin"] = origin; h.Vary = "Origin"; h["Access-Control-Allow-Headers"] = "Content-Type, X-DK-Key, X-DK-Dev"; h["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"; h["Access-Control-Max-Age"] = "600"; }
   res.writeHead(code, h);
   res.end(code === 204 ? undefined : JSON.stringify(obj));
 }
@@ -365,6 +438,7 @@ async function handle(req, res) {
   if (req.method === "GET" && p0 === "/api/health") return ok({ ok: true, what: "D&K scores", players: Object.keys(DB.players.list).length, runs: runs.size + mazeRuns.size + timedRuns.size });
 
   const me = playerFor(req);
+  const device = devOf(req);
   if (req.method === "GET" && p0 === "/api/me") return ok({ player: pub(me) });
 
   if (req.method === "GET" && p0.startsWith("/api/board/")) {
@@ -392,6 +466,7 @@ async function handle(req, res) {
       if (!p.pass || !(await checkPass(b.pass, p.pass))) return fail(403, "Wrong passcode.", { taken: true, pass: !!p.pass });
       const key = newKey(p);
       save("players");
+      playMerge(device, p);
       log("signed in:", p.name);
       return ok({ key, player: pub(p) });
     }
@@ -403,6 +478,7 @@ async function handle(req, res) {
       me.name = name; me.lc = lc; me.dev = dev || "";
       byName.set(lc, me.id);
       save("players");
+      playMerge(device, me);
       return ok({ player: pub(me) });
     }
     if (over("newname", ip, 60, 3600000)) return fail(429, "Too many new names from here. Try again later.");
@@ -415,6 +491,7 @@ async function handle(req, res) {
     byName.set(lc, p.id);
     const key = newKey(p);
     save("players");
+    playMerge(device, p);
     log("new player:", name);
     return ok({ key, player: pub(p) });
   }
@@ -436,6 +513,18 @@ async function handle(req, res) {
       save("players");
     }
     return ok({ player: null });
+  }
+
+  // ---- playtime (DASH Parkour) ----
+  if (p0 === "/api/play/tick") {
+    const game = String(b.game || "");
+    if (!PLAY_GAMES.includes(game)) return fail(400, "Unknown game.");
+    if (!me && !device) return fail(400, "Who is playing?");
+    if (over("ptick", me ? "p" + me.id : device, 30, 60000)) return fail(429, "Too fast.");
+    if (me) playMerge(device, me);
+    const rec = me ? playRec(game, "p", me.id) : playRec(game, "dev", device);
+    const added = playTick(game, rec, b.ms, now());
+    return ok({ ok: true, added, all: rec.all, counted: !!me });
   }
 
   // ---- Wumpus Hunt ----
@@ -680,12 +769,12 @@ const admin = http.createServer(async (req, res) => {
   const b = req.method === "POST" ? await body(req) : {};
   const a = url.pathname;
   if (a === "/status") {
-    return reply(200, { players: Object.keys(DB.players.list).length, hidden: Object.values(DB.players.list).filter((p) => p.hide).length, runs: runs.size, mazeRuns: mazeRuns.size, timedRuns: timedRuns.size, boards: Object.fromEntries(Object.keys(BOARDS).map((k) => [k, Object.keys(DB.boards[k] || {}).length])) });
+    return reply(200, { players: Object.keys(DB.players.list).length, hidden: Object.values(DB.players.list).filter((p) => p.hide).length, runs: runs.size, mazeRuns: mazeRuns.size, timedRuns: timedRuns.size, playDevices: Object.keys(playOf("dash").dev).length, boards: Object.fromEntries(Object.keys(BOARDS).map((k) => [k, Object.keys(BOARDS[k].rows ? BOARDS[k].rows() : DB.boards[k] || {}).length])) });
   }
   if (a === "/board") {
     const board = String(url.searchParams.get("b") || "wumpus");
     if (!BOARDS[board]) return reply(404, { error: "No such board: " + Object.keys(BOARDS).join(", ") });
-    return reply(200, { time: !!BOARDS[board].time, rows: ranked(board, null, true).slice(0, 100).map((r) => ({ name: r.name, s: r.s, at: r.at, hide: !!r.hide })) });
+    return reply(200, { time: !!BOARDS[board].time, dur: !!BOARDS[board].dur, rows: ranked(board, null, true).slice(0, 100).map((r) => ({ name: r.name, s: r.s, at: r.at, hide: !!r.hide })) });
   }
   if (a === "/players") {
     const q = String(url.searchParams.get("q") || "").toLowerCase();
@@ -713,6 +802,15 @@ const admin = http.createServer(async (req, res) => {
   }
   if (a === "/remove") {
     const board = String(b.board || "");
+    // (playtime: all of it, all time and the last 7 days)
+    if (/^dash-play7?$/.test(board)) {
+      const g = playOf("dash");
+      if (!g.p[p.id]) return reply(404, { error: p.name + " has no playtime" });
+      delete g.p[p.id];
+      save("play");
+      log("ADMIN removed", p.name, "from the playtime");
+      return reply(200, { ok: true });
+    }
     if (!DB.boards[board] || !DB.boards[board][p.id]) return reply(404, { error: p.name + " has no score on " + board });
     delete DB.boards[board][p.id];
     // (Generic Platformer's total is the sum of every level: without one it goes too)
@@ -733,4 +831,4 @@ if (require.main === module) {
   server.listen(PORT, HOST, () => log("D&K scores on http://" + HOST + ":" + PORT + PREFIX));
   admin.listen(ADMIN_PORT, "127.0.0.1", () => log("admin on 127.0.0.1:" + ADMIN_PORT));
 }
-module.exports = { server, admin, flush, DB, runs, mazeRuns, timedRuns, saveRuns, loadRuns, sweepRuns };
+module.exports = { server, admin, flush, DB, runs, mazeRuns, timedRuns, saveRuns, loadRuns, sweepRuns, dayKey };
