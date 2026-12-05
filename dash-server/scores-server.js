@@ -220,17 +220,21 @@ function sweepRuns(t = now()) {
   }
 }
 setInterval(sweepRuns, 60000).unref();
+// A streak goes on the board once it ends (a death, leaving a round half-way, the page
+// closing, or left too long), not while it goes on: no live "on a streak".
 function endRun(r, why) {
   if (r.endedAt) return;
   r.endedAt = now();
   r.why = why;
+  const p = r.pid && DB.players.list[r.pid];
+  r.recorded = p ? record("wumpus", p, r.streak) : false;
 }
 function runFor(body) {
   const r = runs.get(String(body.run || ""));
   return r && sameText(r.token, String(body.token || "")) ? r : null;
 }
 function caveOut(r, extra) {
-  return { run: r.id, round: r.round, seq: r.seq, mode: r.cave.mode, streak: r.streak, ...W.view(r.cave), ...extra };
+  return { run: r.id, round: r.round, seq: r.seq, mode: r.cave.mode, streak: r.streak, ended: !!r.endedAt, ...W.view(r.cave), ...extra };
 }
 
 // ---------------- HTTP ----------------
@@ -352,6 +356,7 @@ async function handle(req, res) {
       return ok(caveOut(r)); // (the same start again: its answer was lost)
     }
     if (r && !r.endedAt && r.cave && !r.cave.won) endRun(r, "left"); // (leaving a round ends the streak)
+    if (r && !r.endedAt && r.round + 1 !== round) endRun(r, "left");
     if (!r || r.endedAt || r.round + 1 !== round) {
       if (over("runs", ip, 600, 3600000)) return fail(429, "Too many games from here. Try again later.");
       if (runs.size >= MAX_RUNS) return fail(503, "Too busy right now. This game won't count.");
@@ -382,11 +387,9 @@ async function handle(req, res) {
     if (res1.won) {
       gained = W.MODE_POINTS[r.cave.mode];
       r.streak += gained;
-      const p = r.pid && DB.players.list[r.pid];
-      if (p) record("wumpus", p, r.streak);
     }
     if (res1.over) endRun(r, res1.over);
-    r.lastOut = caveOut(r, { did: res1, gained });
+    r.lastOut = caveOut(r, { did: res1, gained, ...(res1.over ? { recorded: !!r.recorded } : {}) });
     return ok(r.lastOut);
   }
   // after a game: "set a username to put this on the leaderboard"
@@ -396,8 +399,15 @@ async function handle(req, res) {
     if (!r) return fail(404, "That game is too old to count now.");
     if (r.pid && r.pid !== me.id) return fail(409, "That game already counted for another name.");
     r.pid = me.id;
-    const better1 = record("wumpus", me, r.streak);
-    return ok({ streak: r.streak, recorded: better1 });
+    // (a streak still going counts for this name when it ends)
+    const recorded = r.endedAt ? record("wumpus", me, r.streak) : false;
+    return ok({ streak: r.streak, recorded, ended: !!r.endedAt });
+  }
+  // the page closed (sent with navigator.sendBeacon): the streak ends here
+  if (p0 === "/api/wumpus/end") {
+    const r = runFor(b);
+    if (r) endRun(r, "closed");
+    return ok({ ok: true });
   }
   return fail(404, "Not found.");
 }

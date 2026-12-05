@@ -211,16 +211,20 @@ async function startUntilWin(mode, key, run) {
   throw new Error("couldn't win");
 }
 
-test("a win streak goes on the board, and only from the server", async () => {
+test("a win streak goes on the board once it ends, and only from the server", async () => {
   const { g, w } = await startUntilWin("normal", kKey);
   assert.strictEqual(w.streak, 1);
   assert.strictEqual(w.gained, 1);
+  assert.ok(!(await call("/api/board/wumpus", undefined, kKey)).j.me, "not while the streak goes on");
   // next round, same run: Mega Mode adds 3
   const s2 = await call("/api/wumpus/start", { mode: "mega", run: g.run, token: g.token, round: 2 }, kKey);
   assert.strictEqual(s2.j.run, g.run);
   assert.strictEqual(s2.j.streak, 1);
   const w2 = await playToWin({ ...s2.j, token: g.token }, kKey);
   if (w2) assert.strictEqual(w2.streak, 4);
+  assert.ok(!(await call("/api/board/wumpus", undefined, kKey)).j.me || !w2);
+  await call("/api/wumpus/end", { run: g.run, token: g.token }); // (the page closed)
+  if (w2) assert.strictEqual(S.runs.get(g.run).why, "closed");
   const b = await call("/api/board/wumpus", undefined, kKey);
   assert.strictEqual(b.j.rows[0].name, "Cave_Diver");
   assert.strictEqual(b.j.rows[0].s, w2 ? 4 : 1);
@@ -241,6 +245,31 @@ test("leaving a round half-way ends the streak", async () => {
   const s3 = await call("/api/wumpus/start", { mode: "normal", run: g.run, token: g.token, round: 3 }, k2Key);
   assert.notStrictEqual(s3.j.run, g.run);
   assert.strictEqual(s3.j.streak, 0);
+  assert.strictEqual(S.runs.get(g.run).why, "left");
+});
+test("a death puts the streak on the board at once", async () => {
+  const n = await call("/api/name", { name: "Pit_Faller" });
+  const key = n.j.key;
+  const { g } = await startUntilWin("normal", key);
+  const s2 = await call("/api/wumpus/start", { mode: "normal", run: g.run, token: g.token, round: 2 }, key);
+  // walk (the safe way) to a room next to the pitfall, then into it
+  let seq = 0, last;
+  for (let guard = 0; guard < 60; guard++) {
+    const c = wumpusOf(g.run);
+    const D = { u: [0, -1], d: [0, 1], l: [-1, 0], r: [1, 0] };
+    const into = Object.keys(D).find((d) => c.p.some((p) => p.x === c.px + D[d][0] && p.y === c.py + D[d][1]));
+    if (into) { last = (await call("/api/wumpus/act", { run: g.run, token: g.token, seq, a: "m", d: into }, key)).j; break; }
+    const pit = c.p[0];
+    const opts = Object.keys(D).map((d) => [d, c.px + D[d][0], c.py + D[d][1]])
+      .filter(([, x, y]) => x >= 1 && y >= 1 && x <= c.N && y <= c.N && !c.w.some((w) => w.x === x && w.y === y) && !c.b.some((b) => b.x === x && b.y === y))
+      .sort((a, b) => Math.abs(a[1] - pit.x) + Math.abs(a[2] - pit.y) - (Math.abs(b[1] - pit.x) + Math.abs(b[2] - pit.y)) || Math.random() - 0.5);
+    last = (await call("/api/wumpus/act", { run: g.run, token: g.token, seq: seq++, a: "m", d: opts[0][0] }, key)).j;
+    if (last.did.over) break;
+  }
+  assert.ok(s2.j.run === g.run && last.did.over);
+  assert.strictEqual(last.ended, true);
+  assert.strictEqual(last.recorded, true);
+  assert.strictEqual((await call("/api/board/wumpus", undefined, key)).j.me.s, 1);
 });
 test("moves are in order, and a repeated one gets the same answer", async () => {
   const s = await call("/api/wumpus/start", { mode: "normal" });
@@ -262,14 +291,24 @@ test("moves are in order, and a repeated one gets the same answer", async () => 
 test("a game played before setting a name can be claimed after", async () => {
   const { g, w } = await startUntilWin("blind");
   assert.strictEqual(w.streak, 2);
+  await call("/api/wumpus/end", { run: g.run, token: g.token }); // (ended without a name: nothing on the board)
   const n = await call("/api/name", { name: "LateNamer" });
   const c = await call("/api/wumpus/claim", { run: g.run, token: g.token }, n.j.key);
   assert.strictEqual(c.j.streak, 2);
+  assert.strictEqual(c.j.recorded, true);
   const b = await call("/api/board/wumpus", undefined, n.j.key);
   assert.strictEqual(b.j.me.s, 2);
   const other = await call("/api/name", { name: "Thief_01" });
   const c2 = await call("/api/wumpus/claim", { run: g.run, token: g.token }, other.j.key);
   assert.strictEqual(c2.code, 409);
+  // a streak still going: it counts for the name when it ends
+  const { g: g2 } = await startUntilWin("normal");
+  const n2 = await call("/api/name", { name: "MidStreak" });
+  const c3 = await call("/api/wumpus/claim", { run: g2.run, token: g2.token }, n2.j.key);
+  assert.strictEqual(c3.j.recorded, false);
+  assert.ok(!(await call("/api/board/wumpus", undefined, n2.j.key)).j.me);
+  await call("/api/wumpus/end", { run: g2.run, token: g2.token });
+  assert.strictEqual((await call("/api/board/wumpus", undefined, n2.j.key)).j.me.s, 1);
 });
 
 // ---------------- names keep their scores; moderation ----------------

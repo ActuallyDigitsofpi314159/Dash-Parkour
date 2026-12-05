@@ -477,7 +477,7 @@ The scores server (`scores-server.js`) keeps one username per player for every D
 
 - Names: 3 to 16 letters, numbers or `_`, unique (capitals don't count). Developers' names need an admin key, as in DASH; some names are never allowed. Setting a name gives the device a secret key (stored hashed). An optional passcode lets the name be used on another device (stored hashed, 5 wrong tries a minute at most).
 - Scores are stored under the player's number, so a new name shows everywhere at once. Only each player's best per board is kept.
-- Wumpus Hunt: the board is the win streak in points (Normal 1, Blindfolded 2, Mega Mode 3, Predator 2), until a death. Leaving a round half-way ends the streak too, so a hard cave can't be skipped. A game played before setting a name can still be put on the board for 15 minutes after. A round left alone for 30 minutes ends the streak; between rounds (after a win) it waits 12 hours. Games going on survive a restart of the server.
+- Wumpus Hunt: the board is the longest win streak in points (Normal 1, Blindfolded 2, Mega Mode 3, Predator 2), put on the board once the streak ends (no live "on a streak"): a death, leaving a round half-way (so a hard cave can't be skipped), or closing the page. A game played before setting a name can still be put on the board for 15 minutes after. A round left alone for 30 minutes ends the streak; between rounds (after a win) it waits 12 hours. Games going on survive a restart of the server.
 - Tests: `node --test scores-server.test.js`
 
 | Command | What it does |
