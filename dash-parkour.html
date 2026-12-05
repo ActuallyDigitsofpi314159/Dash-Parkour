@@ -21309,6 +21309,7 @@ function program() {
     "'": 0.8,
     ",": 0.8,
     "-": 1.1,
+    "_": 1.3, // [v1.11] (D&K usernames can have it)
     ".": 0.8,
     ":": 1,
     "?": 1.6,
@@ -21785,6 +21786,10 @@ function program() {
       case '-':
         glyphLine(x, y, x + s / 2, y);
         return 1.1 * s;
+      case '_':
+        // [v1.11]
+        glyphLine(x, y + s / 2, x + s * 0.9, y + s / 2);
+        return 1.3 * s;
       // width
       case '\'':
         glyphArc(x, y - s / 1.4, s / 3, s / 1.5, 0, 90);
@@ -26857,6 +26862,7 @@ function program() {
       return;
     }
     levelTimeSaved = true;
+    dkGoal(index); // [v1.11] D&K leaderboards: the server's time
     // 0 = no time (older saves stored 0 because the clock only ran once Runs were unlocked)
     if (levelTimes[index] > 0) {
       if (currentRun < levelTimes[index]) {
@@ -46238,6 +46244,377 @@ function program() {
   };
   var dkPlay = window.DKScores && window.DKScores.playtime ? window.DKScores.playtime("dash", dkPlaying) : null;
 
+  // [v1.11] D&K leaderboards: speedrun times. The scores server times every level itself
+  // (dash-server/scores-dash.js): the game tells it when a level starts, whenever the run
+  // clock stops and starts again (so the two clocks agree), where Dash is about once a
+  // second, the checkpoints and launchers, X-4's parts, and the finish. Relay mode, a
+  // level you watched part of and admin tools don't count (recordLevelTime keeps those
+  // out). A time that would make its board's top 20 sends its recording, to be watched
+  // by Digits or Kineto before it shows. Only on the website (dk-scores.js).
+  var DKR = {
+    tm: null, lv: -1, running: false, lastT: 0, cpAt: 0, stage: 0, vortex: false, chase: false,
+    launching: false, touched: [], spawnAt: null, rec: null, recAt: 0, t0: 0, result: null
+  };
+  var dkTm = function dkTm() {
+    if (!window.DKScores || !window.DKScores.timed) {
+      return null;
+    }
+    if (!DKR.tm || DKR.tm.off) {
+      DKR.tm = window.DKScores.timed("dash"); // (a new ticket if the last one stopped counting)
+    }
+    return DKR.tm;
+  };
+  var dkPos = function dkPos() {
+    return [Math.round(p.x * 10) / 10, Math.round(p.y * 10) / 10, 0];
+  };
+  var dkEv = function dkEv(e, extra) {
+    if (!DKR.tm || DKR.tm.off) {
+      return null;
+    }
+    if (DKR.rec && e !== "cp") {
+      DKR.rec.ev.push([Date.now() - DKR.t0, e, Math.round(p.x), Math.round(p.y), extra && (extra.why || extra.s !== undefined && String(extra.s) || extra.i) || 0]);
+    }
+    return DKR.tm.ev(e, e === "go" ? null : dkPos(), extra);
+  };
+  // a level starts (resetStats, on the way into it)
+  var dkGo = function dkGo() {
+    DKR.lv = -1;
+    DKR.result = null;
+    if (scene !== "game" || currentLevel > 15 || !dkTm()) {
+      return;
+    }
+    if (typeof MP !== "undefined" && MP.active && (MP.mode === "relay" || MP.spectating)) {
+      return; // (relay runs don't count)
+    }
+    DKR.lv = currentLevel;
+    DKR.running = false;
+    DKR.lastT = speedClock.getSeconds();
+    DKR.cpAt = 0;
+    DKR.stage = 0;
+    DKR.vortex = false;
+    DKR.chase = false;
+    DKR.launching = false;
+    DKR.touched = [];
+    DKR.spawnAt = null;
+    DKR.t0 = Date.now();
+    DKR.recAt = -1e9;
+    var mode = typeof MP !== "undefined" && MP.active ? MP.mode : "solo";
+    DKR.rec = { v: 1, lv: currentLevel, sk: currentSkin, mode: mode, s: [], ev: [], cut: 0 };
+    dkEv("go", { level: currentLevel, paused: true, w: lvlUnlock > 16 ? 1 : 0, mode: mode });
+  };
+  // back at the start or a checkpoint (a death): where to, for the server
+  var dkReset0 = Player.prototype.reset;
+  Player.prototype.reset = function (x, y) {
+    dkReset0.apply(this, arguments);
+    // (not in X-4's vortex or chase: those are told as parts of X-4)
+    if (this === p && DKR.lv >= 0 && !(currentLevel === 16 || currentLevel === 15 && finalBossPhase >= 3)) {
+      DKR.spawnAt = [this.x, this.y];
+    }
+  };
+  // which of this level's launchers / checkpoints (in the order the level has them)
+  var dkNth = function dkNth(type, near) {
+    var objs = lvl && lvl.objects || [],
+      n = -1,
+      best = -1,
+      bestD = 1e9;
+    for (var i = 0; i < objs.length; i++) {
+      if (objs[i].type !== type) {
+        continue;
+      }
+      n++;
+      var d = Math.abs(objs[i].x - near[0]) + Math.abs(objs[i].y - near[1]);
+      if (d < bestD) {
+        bestD = d;
+        best = n;
+      }
+    }
+    return best;
+  };
+  // every frame (the end of draw)
+  var dkTick = function dkTick() {
+    if (DKR.lv < 0) {
+      return;
+    }
+    if (scene !== "game" || !p || typeof MP !== "undefined" && MP.active && MP.spectating) {
+      DKR.lv = -1; // (left the level, or only watching now)
+      return;
+    }
+    var t = speedClock.getSeconds();
+    var adv = t > DKR.lastT; // the run clock moved on this frame
+    DKR.lastT = t;
+    if (levelEnd) {
+      return; // (the finish is told by recordLevelTime)
+    }
+    var now = Date.now();
+    // X-4: the next part, the vortex, the chase
+    if (currentLevel === 16 && finalBossPhase === 4 && !DKR.chase) {
+      DKR.chase = true;
+      DKR.vortex = false;
+      DKR.spawnAt = null;
+      dkEv("stage", { s: 3 });
+    } else if (currentLevel >= 15 && finalBossPhase === 3 && !DKR.vortex) {
+      DKR.vortex = true;
+      DKR.chase = false;
+      DKR.spawnAt = null;
+      dkEv("stage", { s: "v" });
+    } else if (currentLevel === 15 && finalBossPhase < 3 && bossRemixStage !== DKR.stage && !DKR.vortex) {
+      DKR.stage = bossRemixStage;
+      DKR.spawnAt = null;
+      dkEv("stage", { s: bossRemixStage });
+    }
+    if (DKR.spawnAt) {
+      var sa = DKR.spawnAt;
+      DKR.spawnAt = null;
+      var kx = p.x,
+        ky = p.y;
+      p.x = sa[0];
+      p.y = sa[1];
+      dkEv("spawn");
+      p.x = kx;
+      p.y = ky;
+    }
+    // a launcher: off to its target
+    if (p.launching && !DKR.launching) {
+      dkEv("launch", { i: dkNth("launcher", [p.x, p.y + 30]) });
+    }
+    DKR.launching = !!p.launching;
+    // a checkpoint touched (each once)
+    var objs = lvl && lvl.objects || [];
+    for (var ci = 0, cn = -1; ci < objs.length; ci++) {
+      var o = objs[ci];
+      if (o.type !== "checkpoint") {
+        continue;
+      }
+      cn++;
+      if (DKR.touched.indexOf(DKR.stage + ":" + cn) < 0 && Math.abs(p.x - o.x) < o.w / 2 + p.w / 2 && Math.abs(p.y - o.y) < o.h / 2 + p.h / 2) {
+        DKR.touched.push(DKR.stage + ":" + cn);
+        dkEv("touch", { i: cn });
+      }
+    }
+    // the run clock stopped, or runs again
+    if (adv !== DKR.running) {
+      DKR.running = adv;
+      if (adv) {
+        dkEv("resume");
+      } else {
+        var why = gamePaused && qMenuActive ? "menu" : p.dead || p.spawning || p.gameOver ? "dead" : redLightFreeze ? "light" : mpHoldActive() ? "hold" : cutsceneIs || screenWipeActive ? "scene" : "other";
+        dkEv("pause", { why: why });
+      }
+    }
+    // where Dash is, once a second
+    if (DKR.running && !p.launching && now - DKR.cpAt >= 1000) {
+      DKR.cpAt = now;
+      dkEv("cp");
+    }
+    dkRecord(now);
+  };
+  // the recording: Dash (and the boss) 20 times a second, to watch the run back
+  var DK_REC_MAX = 20 * 60 * 30; // (30 minutes)
+  var dkRecord = function dkRecord(now) {
+    var R = DKR.rec;
+    if (!R || now - DKR.recAt < 50) {
+      return;
+    }
+    DKR.recAt = now;
+    if (R.s.length >= DK_REC_MAX) {
+      R.cut = 1;
+      return;
+    }
+    var f = (p.dead ? 1 : 0) | (p.spawning ? 2 : 0) | (p.grounded ? 4 : 0) | (marioDir === "left" ? 8 : 0) | (p.hurtFrames > 0 ? 16 : 0) | (p.launching ? 32 : 0) | (DKR.running ? 64 : 0);
+    var row = [now - DKR.t0, Math.round(p.x * 10) / 10, Math.round(p.y * 10) / 10, Math.round(p.visualW || p.w), Math.round(p.visualH || p.h), Math.round((p.r || 0) * 10) / 10, f, Math.round(speedClock.getSeconds()), currentLevel, bossRemixStage || 0, finalBossPhase, lvl && lvl.arenaY !== undefined ? Math.round(lvl.arenaY) : 0];
+    var b = bosses[world - 1];
+    if (b && (bossFight || bossIntro)) {
+      row.push(Math.round(b.x), Math.round(b.visualY), b.wave, b.dead ? 1 : 0);
+    }
+    R.s.push(row);
+  };
+  // the finish (recordLevelTime): the server's answer shows on the level-clear screen
+  var dkGoal = function dkGoal(index) {
+    if (DKR.lv < 0 || DKR.lv !== index) {
+      return;
+    }
+    var R = DKR.rec;
+    if (R) {
+      R.gt = Math.round(speedClock.getSeconds());
+      R.name = DKScores.player ? DKScores.player.name : "";
+    }
+    DKR.lv = -1;
+    DKR.result = { state: "wait", lv: index };
+    var res = DKR.result;
+    var pr = dkEv("goal", { level: index, gt: Math.round(speedClock.getSeconds()), w: lvlUnlock > 16 ? 1 : 0 });
+    if (!pr) {
+      DKR.result = null;
+      return;
+    }
+    pr.then(function (j) {
+      res.state = j.denied ? "denied" : "ok";
+      res.j = j;
+      if (j.rec && R) {
+        dkSendRec(j.rec, R);
+      }
+    }, function () {
+      res.state = "off";
+    });
+  };
+  // gzip (when the browser can) and base64
+  var dkSendRec = function dkSendRec(id, R) {
+    var tm = DKR.tm;
+    var json = JSON.stringify(R);
+    var b64 = function (bytes) {
+      var s = "";
+      for (var i = 0; i < bytes.length; i += 32768) {
+        s += String.fromCharCode.apply(null, bytes.subarray(i, i + 32768));
+      }
+      return btoa(s);
+    };
+    var send = function (data, z, tries) {
+      DKScores.call("/dash/rec", { run: tm.run, token: tm.token, id: id, data: data, z: z ? 1 : 0 }, 30000).catch(function (e) {
+        if (e && e.code === 0 && tries < 4) {
+          setTimeout(function () {
+            send(data, z, tries + 1);
+          }, 3000 * (tries + 1));
+        }
+      });
+    };
+    var plain = function () {
+      send(b64(new TextEncoder().encode(json)), false, 0);
+    };
+    try {
+      if (typeof CompressionStream === "undefined") {
+        return plain();
+      }
+      new Response(new Blob([json]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer().then(function (buf) {
+        send(b64(new Uint8Array(buf)), true, 0);
+      }, plain);
+    } catch (e) {
+      plain();
+    }
+  };
+  // (the page out of view stops the game, and so the run clock)
+  document.addEventListener("visibilitychange", function () {
+    if (document.hidden && DKR.lv >= 0 && DKR.running && p) {
+      DKR.running = false;
+      dkEv("pause", { why: "hidden" });
+    }
+  });
+  // a name set after playing: what this visit did goes on the boards
+  if (window.DKScores) {
+    window.DKScores.on(function (pl) {
+      if (pl && DKR.tm && DKR.tm.run) {
+        DKR.tm.claim().then(function (j) {
+          if (DKR.result && DKR.result.j && DKR.result.state === "ok" && !DKR.result.j.counted) {
+            DKR.result.claimed = j;
+          }
+        }, function () {});
+      }
+    });
+  }
+  // the level-clear screen's line (in the banner, under NEW BEST)
+  var dkResultText = function dkResultText() {
+    var R = DKR.result;
+    if (!R || R.lv !== currentLevel && !(R.lv === 15 && currentLevel === 16)) {
+      return "";
+    }
+    if (R.state === "wait") {
+      return "Leaderboard: checking your time...";
+    }
+    if (R.state === "off") {
+      return "";
+    }
+    var j = R.j || {};
+    var tx = window.DKScores.time;
+    if (R.state === "denied") {
+      return "Leaderboard: this time didn't check out\n(" + j.why + ")";
+    }
+    if (!j.counted && !R.claimed) {
+      return tx(j.ms) + ". Set a D&K username in the level\nmenu to put your times on the leaderboard";
+    }
+    var c = R.claimed;
+    var pending = j.pending || c && c.pending && c.pending.indexOf("dash-" + (R.lv + 1)) >= 0;
+    var shown = c ? c.shown : j.shown;
+    var line = "Leaderboard: " + tx(j.ms);
+    if (pending) {
+      line += ", a top-20 time:\nit shows once Digits or Kineto watch it";
+    } else if (j.recorded || c && c.recorded && c.recorded.indexOf("dash-" + (R.lv + 1)) >= 0) {
+      line += ", your best!";
+    } else if (j.best) {
+      line += " (your best " + tx(j.best) + ")";
+    }
+    if (!shown) {
+      line += "\nYour times show once you beat the game";
+    }
+    return line;
+  };
+  // [v1.11] On the website the multiplayer name is the D&K username (one name in every D&K
+  // game, and on the leaderboards): the name field and "What's your name?" open the D&K
+  // name box instead (with the name you had in it).
+  var dkNameOn = function dkNameOn() {
+    return !!(window.DKScores && window.DKScores.openNameBox);
+  };
+  var dkOpenName = function dkOpenName(onDone) {
+    if (!dkNameOn() || window.DKScores.boxOpen()) {
+      return;
+    }
+    window.DKScores.openNameBox({ color: "#ff9a00", name: String(MP.fields.name || ""), note: "Your D&K username is your name in DASH Parkour's multiplayer too.", onDone: onDone });
+  };
+  // (not in the middle of a party: once it's over)
+  var dkSyncName = function dkSyncName() {
+    var pl = dkNameOn() && window.DKScores.player;
+    if (!pl || MP.active || MP.join || MP.fields.name === pl.name) {
+      return;
+    }
+    MP.fields.name = pl.name;
+    try {
+      window.localStorage.setItem("dashparkour-mp-name", pl.name);
+    } catch (e) {}
+    SRV.helloAt = 0; // (the invite list shows the new name)
+  };
+  var dkNameFrame = function dkNameFrame() {
+    if (!dkNameOn()) {
+      return;
+    }
+    dkSyncName();
+    if (MP.focus === "name") {
+      MP.focus = null; // (typed in the D&K name box instead)
+      dkOpenName();
+    }
+  };
+  // "Playing as NAME" / "Set a D&K username": a link on the title screen and the level
+  // menu, opening the name box (the same name in every D&K game, and in multiplayer)
+  var dkNameLink = function dkNameLink(x, y, size, align) {
+    if (!window.DKScores) {
+      return;
+    }
+    var pl = window.DKScores.player;
+    // (the plain font: names can have _ in them, which the arcade letters don't draw)
+    var txt = pl ? "Playing as " + pl.name : "Leaderboard: set a username";
+    __p.pushStyle();
+    __p.textFont(mpSans, size);
+    __p.textAlign(align === __p.RIGHT ? __p.RIGHT : __p.LEFT, __p.BASELINE);
+    var w = __p.textWidth(txt),
+      x0 = align === __p.RIGHT ? x - w : x;
+    var hov = !window.DKScores.boxOpen() && worldMouseX > x0 - 6 && worldMouseX < x0 + w + 6 && worldMouseY > y - size * 1.1 && worldMouseY < y + size * 0.5;
+    __p.noStroke();
+    __p.fill(0, 0, 0, 150);
+    __p.text(txt, x + 1.5, y + 1.5);
+    __p.fill(hov ? __p.color(255, 220, 120) : 255);
+    __p.text(txt, x, y);
+    __p.strokeWeight(1.5);
+    __p.stroke(hov ? __p.color(255, 220, 120) : __p.color(255, 255, 255, 190));
+    __p.line(x0, y + 3, x0 + w, y + 3);
+    __p.popStyle();
+    if (hov) {
+      __p.cursor(__p.HAND);
+      if (__p.mouseIsPressed && !DKR.nameDown) {
+        DKR.nameDown = true;
+        dkOpenName();
+      }
+    }
+    if (!__p.mouseIsPressed) {
+      DKR.nameDown = false;
+    }
+  };
+
   //]
 
   // transitions [
@@ -46634,6 +47011,7 @@ function program() {
     }
     shopScroll = 0;
     targetScroll = 0;
+    dkGo(); // [v1.11] D&K leaderboards: a level starts
   };
   //]
 
@@ -47415,6 +47793,7 @@ function program() {
             __p.scale(3.4);
             titlePlayer.draw();
             __p.popMatrix();
+            dkNameLink(588 + widePad, 26, 14, __p.RIGHT); // [v1.11] D&K leaderboards
             __p.fill(170, 0, 0);
             pxlText('DIGITSOFPI', 130, 570, 2);
             __p.fill(0);
@@ -50334,6 +50713,23 @@ function program() {
                 arcText("Admin tools were on\nso this time does not count", 0, 0);
                 __p.popMatrix();
               }
+              // [v1.11] D&K leaderboards: what the scores server made of this time
+              var dkLine = dkResultText();
+              if (dkLine) {
+                var dkNoted = typeof MP !== "undefined" && MP.active && mpCount() > 1 && (MP.specRun || lvlUnlock < currentLevel + 1) || levelTainted === "admin";
+                __p.pushMatrix();
+                __p.translate(6, 112 + (levelNewBest ? 34 : 0) + (dkNoted ? 40 : 0));
+                __p.rotate(-3);
+                arcSize(10);
+                var dkKeepAlign = arcDashAlign;
+                arcAlign(__p.LEFT);
+                __p.stroke(0, 0, 0, 190);
+                arcText(dkLine, 2, 2);
+                __p.stroke(DKR.result && DKR.result.state === "denied" ? __p.color(255, 90, 90) : __p.color(255, 165, 0));
+                arcText(dkLine, 0, 0);
+                arcAlign(dkKeepAlign);
+                __p.popMatrix();
+              }
               __p.popMatrix();
               __p.pushMatrix();
               __p.translate(140, 380);
@@ -52680,6 +53076,10 @@ function program() {
       __p.pushStyle();
       mpDrawOverlay(); // [MP] chat, notices, race results
       __p.popStyle();
+      try {
+        dkTick(); // [v1.11] D&K leaderboards (never in the way of the game)
+        dkNameFrame();
+      } catch (e) {}
     }
     __p.popMatrix();
   };
@@ -58522,7 +58922,9 @@ function program() {
     }; // [v1.1] mobile: a tap here opens the phone keyboard
     var hov = worldMouseX > x && worldMouseX < x + w && worldMouseY > y && worldMouseY < y + h;
     if (MP.click) {
-      if (hov) {
+      if (hov && key === "name" && dkNameOn()) {
+        dkOpenName(); // [v1.11] the D&K username
+      } else if (hov) {
         MP.focus = key;
       } else if (MP.focus === key) {
         MP.focus = null;
@@ -58997,8 +59399,25 @@ function program() {
     mpPopEnd();
   };
   // [v1.5] Before the Multiplayer screen: what's your name? (It can still be changed
-  // on the screen itself.)
+  // on the screen itself.) [v1.11] On the website: the D&K username (no name set: back
+  // to the map).
   var mpAskName = function mpAskName() {
+    if (dkNameOn()) {
+      if (window.DKScores.player) {
+        dkSyncName();
+        return;
+      }
+      dkOpenName(function (pl) {
+        if (pl) {
+          dkSyncName();
+        } else if (scene === "Multiplayer" && !transitionActive) {
+          transitionActive = true;
+          sceneToTransition = "Play";
+          worldSubScreenTo = 0;
+        }
+      });
+      return;
+    }
     MP.fields.name = String(MP.fields.name || "");
     MP.focus = null;
     MP.modal = {
@@ -59492,7 +59911,7 @@ function program() {
       if (MP.screen === "codes" && mpButton(400, 532, 160, 34, "PARTY LIST", __p.color(130))) {
         MP.screen = "home";
       }
-      mpLabel("Your name", 40, y);
+      mpLabel(dkNameOn() ? "Your name (your D&K username)" : "Your name", 40, y); // [v1.11]
       mpField("name", 40, y + 24, 300, 42, "Type a name...");
       y += 86;
       y += mpParagraph("Play together, no server needed. One player hosts and gets an invite code. The other types or pastes it in and sends back a reply code. Typos in codes are fixed automatically.", 40, y, 520, 16) + 16;
@@ -63938,7 +64357,7 @@ function program() {
       MP.click = false; // the create panel takes the clicks
     }
     // your name, and the big CREATE PARTY button beside it
-    mpLabel("Your name", 40, y - 4, 14);
+    mpLabel(dkNameOn() ? "Your name (your D&K username)" : "Your name", 40, y - 4, 14); // [v1.11]
     mpField("name", 40, y + 16, 230, 40, "Type a name...");
     if (mpButton(300, y + 12, 260, 48, "CREATE PARTY", __p.color(255, 0, 0))) {
       srvOpenCreate();
@@ -64507,6 +64926,7 @@ function program() {
                 arcSize(10);
                 arcText("PAUSED", qx + 50, 100);
               }
+              dkNameLink(qx + 30, 138, 14, __p.LEFT); // [v1.11] D&K leaderboards
 
               // back button. [v1.9] In RELAY only the host has it (leaving takes
               // everyone back to the map); a guest leaving stranded their team.

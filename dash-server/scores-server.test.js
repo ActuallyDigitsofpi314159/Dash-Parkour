@@ -833,6 +833,18 @@ test("DASH: the server's levels match the game's", () => {
   const html = fs.readFileSync(path.join(__dirname, "..", "dash-parkour.html"), "utf8");
   assert.deepStrictEqual(JSON.parse(JSON.stringify(DS.levelsFrom(html))), DS.LEVELS, "the levels changed in the game: update LEVELS in scores-dash.js (node scores-dash.js --levels)");
 });
+test("DASH: the chase starts wherever the vortex leaves Dash, but inside the chase", () => {
+  const to = (x, y) => {
+    const d = DS.start(15, 0);
+    for (const n of [1, 2]) DS.event(d, "stage", { s: n }, n * 60000, ...DS.partOf(15, n).spawn);
+    DS.event(d, "stage", { s: "v" }, 190000, 280, 280);
+    DS.event(d, "stage", { s: 3 }, 200000, x, y);
+    return d.bad;
+  };
+  assert.strictEqual(to(0, 301), "");
+  assert.strictEqual(to(900, 250), "");
+  assert.strictEqual(to(20000, 301), "not at the start of that part");
+});
 // a DASH player: events in order; run() walks Dash at a speed (px a second), checking in each second
 function dashPlayer(s, key) {
   let seq = 0, at = [0, 0];

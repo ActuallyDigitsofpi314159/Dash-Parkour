@@ -196,7 +196,8 @@ function event(d, e, b, t, x, y) {
     d.stage = n;
     d.vortex = false;
     const Q = partOf(d.lv, n);
-    if (!near(Q.spawn, x, y, 60)) { d.bad = "not at the start of that part"; return; }
+    // (a part starts at its start; the chase where the vortex leaves you, inside it)
+    if (n < 3 ? !near(Q.spawn, x, y, 60) : !inside(Q, x, y)) { d.bad = "not at the start of that part"; return; }
     d.pts = [[t, x, y]];
     return;
   }
