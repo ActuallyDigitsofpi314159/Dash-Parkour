@@ -162,8 +162,25 @@ if [ -f "$SRC/server.js" ]; then
   [ -f "$SRC/dash-cmd" ] && sudo install -m 755 -o root -g root "$SRC/dash-cmd" "$APP/dash-cmd"
   [ -f "$SRC/dk-move" ] && sudo install -m 755 "$SRC/dk-move" /usr/local/bin/dk-move
   [ -f "$SRC/dk-backup" ] && sudo install -m 755 "$SRC/dk-backup" /usr/local/bin/dk-backup
+  # the D&K leaderboards (usernames and scores for every game): its own service
+  if [ -f "$SRC/scores-server.js" ]; then
+    sudo install -m 644 "$SRC/scores-server.js" "$APP/scores-server.js"
+    sudo install -m 644 "$SRC/scores-wumpus.js" "$APP/scores-wumpus.js"
+    sudo install -m 755 "$SRC/dk-scores" /usr/local/bin/dk-scores
+    sudo mkdir -p /var/lib/dk-scores
+    sudo chown "$SVC_USER:$SVC_USER" /var/lib/dk-scores; sudo chmod 700 /var/lib/dk-scores
+  fi
   ok "Installed the server, the watchdog and the dash-party command"
 else bad "The repo has no dash-server/server.js (upload the dash-server folder to GitHub first)"; fi
+# [v1.12] a Pi everything moved away from (dk-move) stays off duty: only its commands
+# (dash-party, dk-move, dk-backup) are updated, and nothing starts here. Otherwise the
+# party server and its tunnel would run on both Pis.
+if sudo test -f "$ETC/moved-to"; then
+  MOVED_TO="$(sudo cat "$ETC/moved-to" | cut -d' ' -f1)"
+  warn "Everything moved to $MOVED_TO: this Pi is off duty, so only its commands were updated."
+  echo "  The servers are updated on that Pi (dash-party update there). To run everything here again: dash-party move back $MOVED_TO"
+  exit 0
+fi
 
 # ---------------- 5. admin keys (for /kick and /ban) ----------------
 step "Admin keys for /kick and /ban"
@@ -217,7 +234,11 @@ if [ -n "$TUN_ID" ]; then
     echo "credentials-file: $ETC/tunnel.json"
     echo "no-autoupdate: true"
     echo "ingress:"
-    for h in $HOSTS; do echo "  - hostname: $h"; echo "    service: http://127.0.0.1:8787"; done
+    for h in $HOSTS; do
+      # [v1.12] the leaderboards: https://PARTY_HOST/scores goes to the scores server
+      [ "$h" = "$PARTY_HOST" ] && [ -f "$APP/scores-server.js" ] && { echo "  - hostname: $h"; echo '    path: ^/scores(/|$)'; echo "    service: http://127.0.0.1:8790"; }
+      echo "  - hostname: $h"; echo "    service: http://127.0.0.1:8787"
+    done
     # [v1.11] Kineto's SSH from outside (dash-party remote on), key only
     [ "$REMOTE_SSH" = yes ] && { echo "  - hostname: dk-ssh.$DOMAIN"; echo "    service: ssh://127.0.0.1:22"; }
     echo "  - service: http_status:404"
@@ -279,6 +300,49 @@ MemoryMax=200M
 [Install]
 WantedBy=multi-user.target
 EOF
+if [ -f "$APP/scores-server.js" ]; then
+sudo tee /etc/systemd/system/dk-scores.service >/dev/null <<EOF
+[Unit]
+Description=D&K scores (usernames and leaderboards)
+After=network.target
+
+[Service]
+User=$SVC_USER
+Group=$SVC_USER
+ExecStart=$NODE_BIN $APP/scores-server.js
+Environment=HOST=127.0.0.1
+Environment=PORT=8790
+Environment=ADMIN_PORT=8791
+Environment=DATA_DIR=/var/lib/dk-scores
+Environment=ADMINS_FILE=$DATA/admins.json
+Restart=always
+RestartSec=3
+# locked down like the party server: it can only write its own data folder
+# (it reads the DASH admin keys, so Digitsofpi and Kineto can take their names)
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/dk-scores
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+MemoryMax=200M
+
+[Install]
+WantedBy=multi-user.target
+EOF
+fi
 sudo tee /etc/systemd/system/dash-tunnel.service >/dev/null <<EOF
 [Unit]
 Description=DASH Parkour Cloudflare tunnel
@@ -357,6 +421,11 @@ sudo systemctl daemon-reload
 # old server.js in memory, so updates wouldn't take effect)
 sudo systemctl enable dash-party.service >>"$LOG" 2>&1
 sudo systemctl restart dash-party.service >>"$LOG" 2>&1 && ok "Party server running (newest version)" || bad "The party server didn't start (see: dash-party log)"
+# (not on a Pi everything moved away from: dk-move turned it off there)
+if [ -f /etc/systemd/system/dk-scores.service ] && ! sudo test -f "$ETC/moved-to"; then
+  sudo systemctl enable dk-scores.service >>"$LOG" 2>&1
+  sudo systemctl restart dk-scores.service >>"$LOG" 2>&1 && ok "Leaderboards running (https://$PARTY_HOST/scores)" || bad "The leaderboards server didn't start (see: dk-scores log)"
+fi
 if sudo test -s "$ETC/tunnel.json"; then
   sudo systemctl enable dash-tunnel.service >>"$LOG" 2>&1
   sudo systemctl restart dash-tunnel.service >>"$LOG" 2>&1 && ok "Tunnel running" || bad "The tunnel didn't start (see: dash-party log)"

@@ -47,6 +47,12 @@ else
   put localfail 0
 fi
 
+# ---- 2b. [v1.12] the leaderboards (if they run on this Pi) ----
+if systemctl is-enabled --quiet dk-scores 2>/dev/null && ! curl -fsS -m 5 -o /dev/null http://127.0.0.1:8790/scores/api/health; then
+  note "PROBLEM the leaderboards server doesn't answer"
+  systemctl restart dk-scores && note "FIX restarted the leaderboards server"
+fi
+
 # ---- 3. from the internet (through the tunnel) ----
 PUBLIC=unknown
 if [ "$NET" = up ] && [ -n "$PARTY_HOST" ] && [ -s "$ETC/tunnel.json" ]; then
@@ -104,6 +110,22 @@ if [ "$NET" = up ] && [ -d "$APP/repo/.git" ] && [ $((now - last)) -ge 900 ]; th
       install -m 644 "$APP/repo/dash-server/server.js" "$APP/server.js" && systemctl restart dash-party && note "UPDATE new server.js installed"
     else
       note "PROBLEM the new server.js on GitHub has a mistake in it, kept the old one"
+    fi
+  fi
+  # the leaderboards the same way (a restart keeps the games going on)
+  if systemctl is-enabled --quiet dk-scores 2>/dev/null; then
+    changed=no
+    for f in scores-server.js scores-wumpus.js; do
+      [ -f "$APP/repo/dash-server/$f" ] && ! cmp -s "$APP/repo/dash-server/$f" "$APP/$f" && changed=yes
+    done
+    if [ "$changed" = yes ]; then
+      if node --check "$APP/repo/dash-server/scores-server.js" 2>/dev/null && node --check "$APP/repo/dash-server/scores-wumpus.js" 2>/dev/null; then
+        install -m 644 "$APP/repo/dash-server/scores-server.js" "$APP/scores-server.js" &&
+          install -m 644 "$APP/repo/dash-server/scores-wumpus.js" "$APP/scores-wumpus.js" &&
+          systemctl restart dk-scores && note "UPDATE new leaderboards server installed"
+      else
+        note "PROBLEM the new leaderboards server on GitHub has a mistake in it, kept the old one"
+      fi
     fi
   fi
 fi

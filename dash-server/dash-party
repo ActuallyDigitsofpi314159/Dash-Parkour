@@ -109,6 +109,9 @@ dashboard() {
   S test -f "$ETC/moved-to" && echo "  ${Y}${B}Everything moved to $(S cat "$ETC/moved-to")${N}${Y}: this Pi is off duty (undo: dash-party move back)${N}" && echo
   if systemctl is-active --quiet dash-party; then yes_no ok "Party server running"; else yes_no bad "Party server STOPPED"; fi; echo
   if systemctl is-active --quiet dash-tunnel; then yes_no ok "Cloudflare tunnel running"; else yes_no bad "Cloudflare tunnel STOPPED"; fi; echo
+  if systemctl is-enabled --quiet dk-scores 2>/dev/null; then
+    if systemctl is-active --quiet dk-scores; then yes_no ok "Leaderboards running ${D}(dk-scores for players and boards)${N}"; else yes_no bad "Leaderboards STOPPED"; fi; echo
+  fi
   local net pub
   net="$(printf '%s' "$wd" | jq -r '.net // "?"' 2>/dev/null)"; pub="$(printf '%s' "$wd" | jq -r '.public // "?"' 2>/dev/null)"
   if [ "$net" = up ]; then yes_no ok "Internet"; elif [ "$net" = down ]; then yes_no bad "Internet is DOWN (waiting for it)"; else yes_no warn "Internet: not checked yet"; fi; echo

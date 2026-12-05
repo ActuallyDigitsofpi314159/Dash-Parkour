@@ -439,7 +439,7 @@ What the new Pi needs: Raspberry Pi OS, a name different from the old Pi's (for 
 What `switch` does:
 
 1. Players see "Sorry, we are currently updating the Digits & Kineto server. Please stand by for about a minute as it finishes." The party server saves once more and stops saving.
-2. The watchdog, the console commands and the email sender stop on the old Pi, so nothing writes or sends twice.
+2. The watchdog, the console commands, the email sender and the leaderboards stop on the old Pi, so nothing writes or sends twice.
 3. The last changes are copied.
 4. The new Pi starts. If it doesn't answer, everything goes back to the old Pi by itself.
 5. The old Pi stops its services and closes its router ports, then the new Pi starts the relays and DK Remote.
@@ -448,7 +448,7 @@ What `switch` does:
 
 Players in a party wait for the minute; hosts' parties come back by themselves. `switch` and `back` go on by themselves even if the SSH connection they were typed on drops (it may run through the tunnel that moves). Their output is in `/var/log/dk-move.out`.
 
-After the move: in the router, give the new Pi the old Pi's home address (DK Remote's PC uses it) and the old Pi a new one, then restart both Pis. The old Pi's files stay where they were, so `dk-move back` keeps working.
+After the move: in the router, give the new Pi the old Pi's home address (DK Remote's PC uses it) and the old Pi a new one, then restart both Pis. The old Pi's files stay where they were, so `dk-move back` keeps working. `dash-party update` on the old Pi then only updates its commands (`dk-backup` and the others) and starts nothing, so the party server never runs on both Pis.
 
 ## Backups (`dk-backup`)
 
@@ -471,7 +471,9 @@ The DK News state (which posts were already emailed) is not in the backup on pur
 
 ## Leaderboards (`dk-scores`)
 
-The scores server (`scores-server.js`) keeps one username per player for every D&K game and the leaderboards, at `https://party.YOURSITE/scores`. It is its own service, so a bug in it can't take parties down, and it never trusts a score a browser sends: Wumpus Hunt games are played against the server (`scores-wumpus.js` makes each cave and judges every move, with the game's own rules). It goes live on the Pi 4B after the move.
+The scores server (`scores-server.js`) keeps one username per player for every D&K game and the leaderboards, at `https://party.YOURSITE/scores`. It is its own service, so a bug in it can't take parties down, and it never trusts a score a browser sends: Wumpus Hunt games are played against the server (`scores-wumpus.js` makes each cave and judges every move, with the game's own rules).
+
+`dash-party update` installs it (the `dk-scores` service, data in `/var/lib/dk-scores`) and has the tunnel send `https://party.YOURSITE/scores` to it. It moves with everything else (`dk-move`: the games going on wait with "Reconnecting..." for that minute and then go on), the nightly backup copies its data, and the watchdog restarts it if it stops answering and installs its updates from GitHub, like the party server's. It's on the `dash-party` screen as "Leaderboards". The games only use it once their pages (with `assets/dk-scores.js`) are on the website.
 
 - Names: 3 to 16 letters, numbers or `_`, unique (capitals don't count). Developers' names need an admin key, as in DASH; some names are never allowed. Setting a name gives the device a secret key (stored hashed). An optional passcode lets the name be used on another device (stored hashed, 5 wrong tries a minute at most).
 - Scores are stored under the player's number, so a new name shows everywhere at once. Only each player's best per board is kept.

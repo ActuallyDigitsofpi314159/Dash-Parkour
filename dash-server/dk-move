@@ -37,16 +37,16 @@ MAINT_TEXT="Sorry, we are currently updating the Digits & Kineto server. Please 
 
 # ---------------- what there is to move ----------------
 # Units: moved only if this Pi has them; started on the new Pi only if enabled here.
-UNITS_PARTY="dash-party.service dash-watchdog.timer dash-cmd.path"
+UNITS_PARTY="dash-party.service dk-scores.service dash-watchdog.timer dash-cmd.path"
 UNITS_TUNNEL="dash-tunnel.service"
 UNITS_NEWS="dk-news.service dk-news-tunnel.service"
 UNITS_REMOTE="dk-remote-relay.service"
 UNITS_RELAYS="coturn.service dk-remote-turn.service dk-remote-turn-check.timer tinyproxy.service"
-UNIT_FILES="dash-party.service dash-tunnel.service dash-watchdog.service dash-watchdog.timer dash-cmd.path dash-cmd.service
+UNIT_FILES="dash-party.service dk-scores.service dash-tunnel.service dash-watchdog.service dash-watchdog.timer dash-cmd.path dash-cmd.service
   dk-news.service dk-news-tunnel.service dk-remote-relay.service
   dk-remote-turn.service dk-remote-turn-check.service dk-remote-turn-check.timer"
 # Programs and settings (copied at prepare, and again at switch)
-FILES="/opt/dash-party /etc/dash-party /var/lib/dash-party-out /usr/local/bin/dash-party /usr/local/bin/dk-move /usr/local/bin/dk-backup
+FILES="/opt/dash-party /etc/dash-party /var/lib/dash-party-out /usr/local/bin/dash-party /usr/local/bin/dk-move /usr/local/bin/dk-backup /usr/local/bin/dk-scores
   /opt/dk-news /etc/dk-news /usr/local/bin/dk-news
   /etc/dk-remote-relay /etc/dk-remote-turn /usr/local/sbin/dk-remote-turn-check
   /etc/turnserver.conf /etc/tinyproxy/tinyproxy.conf /etc/apt/apt.conf.d/20auto-upgrades
@@ -201,8 +201,10 @@ switch() {
     ok "maintenance message on"
   fi
   # 2. nothing that writes or sends may run on both Pis: the watchdog, the console
-  #    commands and the email sender stop here first
-  for u in dash-watchdog.timer dash-cmd.path dk-news.service dk-news-tunnel.service; do sudo systemctl stop "$u" 2>/dev/null; done
+  #    commands, the email sender and the leaderboards stop here first (the
+  #    leaderboards save the games going on, which go on on the new Pi; the games wait
+  #    with "Reconnecting..." for that minute)
+  for u in dash-watchdog.timer dash-cmd.path dk-news.service dk-news-tunnel.service dk-scores.service; do sudo systemctl stop "$u" 2>/dev/null; done
   # 3. the last changes
   copy_files "$FILES"
   copy_files "$DATA"
@@ -219,7 +221,7 @@ switch() {
   [ "$ok_local" = yes ] || { bad "The party server on $T doesn't answer: moving back"; back_quiet; die "Nothing changed for players."; }
   ok "running on $T"
   # 5. this Pi lets go: its tunnel, its party server, DK Remote's connector and relays
-  sudo systemctl disable --now dash-tunnel.service dash-party.service dash-watchdog.timer dash-cmd.path dk-news.service dk-news-tunnel.service >/dev/null 2>&1
+  sudo systemctl disable --now dash-tunnel.service dash-party.service dk-scores.service dash-watchdog.timer dash-cmd.path dk-news.service dk-news-tunnel.service >/dev/null 2>&1
   local relays=""
   for u in $units; do case "$u" in coturn.service|dk-remote-turn.service|dk-remote-turn-check.timer|tinyproxy.service|dk-remote-relay.service) relays="$relays $u" ;; esac; done
   if [ -n "$relays" ]; then
@@ -272,7 +274,7 @@ detach() { # detach switch|back: runs on by itself, and shows what it does while
 run_here() { echo $$ > "$PIDF"; "$1"; echo "=== dk-move $1 finished $(date '+%F %T')"; }
 
 # ---------------- back ----------------
-stop_new() { on_new 'sudo systemctl disable --now dash-tunnel.service dash-party.service dash-watchdog.timer dash-cmd.path dk-news.service dk-news-tunnel.service dk-remote-relay.service dk-remote-turn.service dk-remote-turn-check.timer tinyproxy.service coturn.service >/dev/null 2>&1; true'; }
+stop_new() { on_new 'sudo systemctl disable --now dash-tunnel.service dash-party.service dk-scores.service dash-watchdog.timer dash-cmd.path dk-news.service dk-news-tunnel.service dk-remote-relay.service dk-remote-turn.service dk-remote-turn-check.timer tinyproxy.service coturn.service >/dev/null 2>&1; true'; }
 back_quiet() { stop_new; start_here; }
 start_here() {
   sudo rm -f /var/lib/dash-party/maintenance /etc/dash-party/moved-to
@@ -293,7 +295,7 @@ back() {
   fi
   step "Moving everything back to this Pi ($(hostname))"
   # the data the new Pi saved meanwhile comes back first
-  on_new 'printf "%s\n" "'"$MAINT_TEXT"'" | sudo tee /var/lib/dash-party/maintenance >/dev/null; sudo chown dashparty:dashparty /var/lib/dash-party/maintenance; sleep 3; sudo systemctl stop dk-news.service dk-news-tunnel.service dash-watchdog.timer dash-cmd.path 2>/dev/null; true'
+  on_new 'printf "%s\n" "'"$MAINT_TEXT"'" | sudo tee /var/lib/dash-party/maintenance >/dev/null; sudo chown dashparty:dashparty /var/lib/dash-party/maintenance; sleep 3; sudo systemctl stop dk-news.service dk-news-tunnel.service dk-scores.service dash-watchdog.timer dash-cmd.path 2>/dev/null; true'
   local list=""; for d in $DATA; do on_new sudo test -e "$d" && list="$list ${d#/}"; done
   # shellcheck disable=SC2086
   [ -n "$list" ] && on_new "sudo tar -C / --exclude='*.tmp' --exclude='var/lib/dash-party/maintenance' -czf - $list" | sudo tar -C / -xzpf -
