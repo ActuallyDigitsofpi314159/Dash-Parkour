@@ -48,7 +48,7 @@ else
 fi
 
 # ---- 2b. [v1.12] the leaderboards (if they run on this Pi) ----
-if systemctl is-enabled --quiet dk-scores 2>/dev/null && ! curl -fsS -m 5 -o /dev/null http://127.0.0.1:8790/scores/api/health; then
+if systemctl is-enabled --quiet dk-scores 2>/dev/null && ! curl -fsS -m 5 http://127.0.0.1:8792/scores/api/health 2>/dev/null | grep -q '"D&K scores"'; then
   note "PROBLEM the leaderboards server doesn't answer"
   systemctl restart dk-scores && note "FIX restarted the leaderboards server"
 fi

@@ -22,7 +22,7 @@
 #                                it): a faster time waits for review, flagged
 #   dk-scores log                what the server is doing (Ctrl+C to leave)
 set -u
-PORT="${DK_SCORES_ADMIN_PORT:-8791}"
+PORT="${DK_SCORES_ADMIN_PORT:-8793}"
 TOKEN_FILE="${DK_SCORES_DIR:-/var/lib/dk-scores}/admin.token"
 B=$'\e[1m'; D=$'\e[2m'; R=$'\e[31m'; G=$'\e[32m'; Y=$'\e[33m'; N=$'\e[0m'
 S() { if [ "$(id -u)" = 0 ]; then "$@"; else sudo -n "$@" 2>/dev/null || sudo "$@"; fi; }

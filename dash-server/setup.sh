@@ -239,7 +239,7 @@ if [ -n "$TUN_ID" ]; then
     echo "ingress:"
     for h in $HOSTS; do
       # [v1.12] the leaderboards: https://PARTY_HOST/scores goes to the scores server
-      [ "$h" = "$PARTY_HOST" ] && [ -f "$APP/scores-server.js" ] && { echo "  - hostname: $h"; echo '    path: ^/scores(/|$)'; echo "    service: http://127.0.0.1:8790"; }
+      [ "$h" = "$PARTY_HOST" ] && [ -f "$APP/scores-server.js" ] && { echo "  - hostname: $h"; echo '    path: ^/scores(/|$)'; echo "    service: http://127.0.0.1:8792"; }
       echo "  - hostname: $h"; echo "    service: http://127.0.0.1:8787"
     done
     # [v1.11] Kineto's SSH from outside (dash-party remote on), key only
@@ -314,8 +314,9 @@ User=$SVC_USER
 Group=$SVC_USER
 ExecStart=$NODE_BIN $APP/scores-server.js
 Environment=HOST=127.0.0.1
-Environment=PORT=8790
-Environment=ADMIN_PORT=8791
+# (8790/8791 are the news server's)
+Environment=PORT=8792
+Environment=ADMIN_PORT=8793
 Environment=DATA_DIR=/var/lib/dk-scores
 Environment=ADMINS_FILE=$DATA/admins.json
 Restart=always
@@ -427,7 +428,11 @@ sudo systemctl restart dash-party.service >>"$LOG" 2>&1 && ok "Party server runn
 # (not on a Pi everything moved away from: dk-move turned it off there)
 if [ -f /etc/systemd/system/dk-scores.service ] && ! sudo test -f "$ETC/moved-to"; then
   sudo systemctl enable dk-scores.service >>"$LOG" 2>&1
-  sudo systemctl restart dk-scores.service >>"$LOG" 2>&1 && ok "Leaderboards running (https://$PARTY_HOST/scores)" || bad "The leaderboards server didn't start (see: dk-scores log)"
+  sudo systemctl restart dk-scores.service >>"$LOG" 2>&1
+  # (it has to answer itself: something else on its port would look just like it)
+  for _ in $(seq 1 15); do curl -fsS -m 3 http://127.0.0.1:8792/scores/api/health 2>/dev/null | grep -q '"D&K scores"' && break; sleep 1; done
+  if curl -fsS -m 3 http://127.0.0.1:8792/scores/api/health 2>/dev/null | grep -q '"D&K scores"'; then ok "Leaderboards running (https://$PARTY_HOST/scores)"
+  else bad "The leaderboards server didn't start (see: dk-scores log)"; fi
 fi
 if sudo test -s "$ETC/tunnel.json"; then
   sudo systemctl enable dash-tunnel.service >>"$LOG" 2>&1

@@ -36,8 +36,9 @@ const M = require("./scores-maze");
 const T = require("./scores-timed");
 const D = require("./scores-dash");
 
-const PORT = Number(process.env.PORT) || 8790;
-const ADMIN_PORT = Number(process.env.ADMIN_PORT) || 8791;
+// (not 8790/8791: the news server has those on the same Pi)
+const PORT = Number(process.env.PORT) || 8792;
+const ADMIN_PORT = Number(process.env.ADMIN_PORT) || 8793;
 const HOST = process.env.HOST || "127.0.0.1";
 const DATA_DIR = process.env.DATA_DIR || "/var/lib/dk-scores";
 const ADMINS_FILE = process.env.ADMINS_FILE || "/var/lib/dash-party/admins.json"; // (read only: the DASH admin keys)
