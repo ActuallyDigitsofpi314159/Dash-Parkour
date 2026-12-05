@@ -26850,7 +26850,8 @@ function program() {
   // Parkour Master (this counts from the start, before the badge is even shown).
   var recordLevelTime = function recordLevelTime(index) {
     // [v1.6] (not a level you only watched: it isn't your time)
-    if (typeof MP !== "undefined" && MP.active && MP.specRun) {
+    // ([v1.11] nor a run being reviewed)
+    if (typeof MP !== "undefined" && MP.active && MP.specRun || DKV.on) {
       return;
     }
     noteRunTaint(); // [v1.9] (watched part of it, or admin tools: not your time)
@@ -27846,7 +27847,8 @@ function program() {
       "Full House": "fullHouse"
     };
     var key = keyMap[achievementName];
-    if (key && !achievementStates[key]) {
+    if (key && !achievementStates[key] && !DKV.on) {
+      // ([v1.11] not while reviewing a run: nothing done then is yours)
       achievementStates[key] = true;
 
       // Rebuild and update UI
@@ -46239,8 +46241,15 @@ function program() {
   // [v1.11] D&K leaderboards: playtime, the time spent playing levels (solo, multiplayer,
   // runs, old levels again). Not while a menu is open, the game is paused, or you only
   // watch someone else; dk-scores.js also needs a key pressed in the last 2 minutes.
+  // [v1.11] watching a run to review it (?review=ID): see dkvTick. Nothing counts or is
+  // saved on that visit.
+  var DKV = {
+    id: "", on: false, view: null, R: null, t: 0, total: 0, playing: false, speed: 1, last: 0,
+    ghost: null, shown: false, st: null, flipAt: 0, wasDead: false, wasSpn: false, seeked: true,
+    el: null, drag: false, done: false, busy: false, arm: null, shownText: {}
+  };
   var dkPlaying = function dkPlaying() {
-    return !loading && scene === "game" && !qMenuActive && !gamePaused && !transitionActive && !(typeof MP !== "undefined" && MP.active && MP.spectating);
+    return !loading && scene === "game" && !qMenuActive && !gamePaused && !transitionActive && !(typeof MP !== "undefined" && MP.active && MP.spectating) && !DKV.on;
   };
   var dkPlay = window.DKScores && window.DKScores.playtime ? window.DKScores.playtime("dash", dkPlaying) : null;
 
@@ -46280,7 +46289,7 @@ function program() {
   var dkGo = function dkGo() {
     DKR.lv = -1;
     DKR.result = null;
-    if (scene !== "game" || currentLevel > 15 || !dkTm()) {
+    if (DKV.on || scene !== "game" || currentLevel > 15 || !dkTm()) {
       return;
     }
     if (typeof MP !== "undefined" && MP.active && (MP.mode === "relay" || MP.spectating)) {
@@ -46544,6 +46553,659 @@ function program() {
       line += "\nYour times show once you beat the game";
     }
     return line;
+  };
+  // [v1.11] D&K leaderboards: watching a run to review it (?review=ID, the link in the
+  // phone notice Digits and Kineto get for a top-20 time). The recording plays in its
+  // level: the Dash you see is the recorded one (yours waits hidden at the start, like a
+  // multiplayer spectator's), the camera follows it, and the enemies and the boss go
+  // after it. Only Dash (where, how big, which way, dead or not) is recorded, 20 times a
+  // second: the enemies and the boss's attacks here are this game's own. The bar at the
+  // bottom scrubs through the run, with marks for deaths, menus, checkpoints, launchers
+  // and X-4's parts. Approve / Deny take a DASH admin key. Nothing done on this visit
+  // counts or is saved.
+  try {
+    var dkvM = /[?&]review=([\w-]{8,40})/.exec(window.location.search || "");
+    if (dkvM && window.DKScores && window.DKScores.call) {
+      DKV.id = dkvM[1];
+    }
+  } catch (e) {}
+  // the recording: base64, gzipped unless the browser couldn't
+  var dkvDecode = function dkvDecode(b64, z) {
+    try {
+      var bin = atob(b64),
+        bytes = new Uint8Array(bin.length);
+      for (var i = 0; i < bin.length; i++) {
+        bytes[i] = bin.charCodeAt(i);
+      }
+      if (!z) {
+        return Promise.resolve(JSON.parse(new TextDecoder().decode(bytes)));
+      }
+      return new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"))).text().then(JSON.parse);
+    } catch (e) {
+      return Promise.reject(e);
+    }
+  };
+  var dkvLoad = function dkvLoad() {
+    dkvUi();
+    dkvMsg("Getting the run...");
+    window.DKScores.call("/dash/rec/" + encodeURIComponent(DKV.id), undefined, 30000).then(function (v) {
+      DKV.view = v;
+      dkvInfo();
+      if (!v.data) {
+        dkvMsg("Its recording hasn't arrived (yet). You can still approve or deny it.");
+        return;
+      }
+      dkvDecode(v.data, v.z).then(function (R) {
+        if (!R || !R.s || !R.s.length) {
+          throw new Error("empty");
+        }
+        DKV.R = R;
+        DKV.total = R.s[R.s.length - 1][0];
+        dkvMarks();
+        dkvMsg(R.cut ? "(The recording stops after 30 minutes.)" : "");
+      }).catch(function () {
+        dkvMsg("This browser can't open the recording. Try another (a recent Chrome, Safari or Firefox).");
+      });
+    }, function (e) {
+      DKV.done = true;
+      dkvButtons();
+      dkvMsg(e && e.code === 404 ? "This run was approved or denied already (or is too old)." : e && e.error || "Can't reach the scores server.");
+      dkvLeave(true);
+    });
+  };
+  // the recording at a moment (ms from the level's start): Dash between two samples
+  var dkvAt = function dkvAt(t) {
+    var s = DKV.R && DKV.R.s;
+    if (!s || !s.length) {
+      return null;
+    }
+    var lo = 0,
+      hi = s.length - 1;
+    while (lo < hi) {
+      var mid = lo + hi + 1 >> 1;
+      if (s[mid][0] <= t) {
+        lo = mid;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    var a = s[lo],
+      b = s[lo + 1];
+    var f = b && b[0] > a[0] ? __p.constrain((t - a[0]) / (b[0] - a[0]), 0, 1) : 0;
+    // (a jump: a death, a new part of X-4, a launcher's flight start... isn't eased)
+    var jump = !b || b[8] !== a[8] || b[9] !== a[9] || b[10] !== a[10] || (b[6] & 3) !== (a[6] & 3) || __p.abs(b[1] - a[1]) + __p.abs(b[2] - a[2]) > 250;
+    if (jump) {
+      f = 0;
+    }
+    var L = function L(k) {
+      return a[k] + (f ? (b[k] - a[k]) * f : 0);
+    };
+    var per = !jump && b[0] > a[0] ? 1000 / 60 / (b[0] - a[0]) : 0; // (px a 60 Hz frame)
+    return {
+      x: L(1),
+      y: L(2),
+      vw: L(3),
+      vh: L(4),
+      r: a[5],
+      f: a[6],
+      clock: L(7),
+      lv: a[8],
+      rs: a[9],
+      fb: a[10],
+      ay: L(11),
+      bf: a.length > 12,
+      vx: per ? (b[1] - a[1]) * per : 0,
+      vy: per ? (b[2] - a[2]) * per : 0
+    };
+  };
+  // why the run clock was stopped at that moment ("" while it ran)
+  var DKV_WHY = {
+    start: "Starting",
+    menu: "Menu open",
+    dead: "Died",
+    light: "Red light",
+    hold: "Waiting at the start line",
+    scene: "Cutscene",
+    hidden: "Switched away from the game",
+    other: "Stopped"
+  };
+  var dkvWhyAt = function dkvWhyAt(t) {
+    var ev = DKV.R ? DKV.R.ev : [],
+      why = "";
+    for (var k = 0; k < ev.length && ev[k][0] <= t; k++) {
+      if (ev[k][1] === "go") {
+        why = "start";
+      } else if (ev[k][1] === "pause") {
+        why = DKV_WHY[ev[k][4]] ? ev[k][4] : "other";
+      } else if (ev[k][1] === "resume") {
+        why = "";
+      }
+    }
+    return why;
+  };
+  // (on a boss arena that rose by a different amount here: the same spot on it)
+  var dkvArena = function dkvArena(S) {
+    return lvl && lvl.arenaY !== undefined ? lvl.arenaY - S.ay : 0;
+  };
+  // the review link opened: once the game has started, into the run's level
+  var dkvStart = function dkvStart() {
+    DKV.on = true;
+    DKV.playing = true;
+    DKV.seeked = true;
+    if (DKV.t >= DKV.total) {
+      DKV.t = 0;
+    }
+    if (cutsceneIs && cutsceneName === "intro") {
+      cutsceneIs = false; // (no intro first)
+      cFrames = 0;
+    }
+    var lv = DKV.R.lv;
+    currentLevel = lv;
+    world = __p.floor(lv / 4) + 1;
+    worldSubScreen = world;
+    worldSubScreenTo = world;
+    bossRemixStage = 0;
+    sceneToTransition = "game";
+    transitionActive = true;
+    transitionY = tranStartY;
+  };
+  // every frame (mpTick)
+  var dkvTick = function dkvTick() {
+    if (!DKV.id) {
+      return;
+    }
+    if (!DKV.el) {
+      dkvLoad();
+    }
+    var now = performance.now(),
+      dt = __p.min(100, now - (DKV.last || now));
+    DKV.last = now;
+    if (!DKV.R) {
+      return;
+    }
+    if (!DKV.on) {
+      if (!loading && !window.__dashBootHold && !window.__dashTapStart) {
+        dkvStart();
+      }
+      return;
+    }
+    if (DKV.playing && !DKV.drag && scene === "game" && !transitionActive && !gamePaused) {
+      DKV.t += dt * DKV.speed;
+      if (DKV.t >= DKV.total) {
+        DKV.t = DKV.total;
+        DKV.playing = false;
+      }
+    }
+    dkvUiTick();
+  };
+  // the fight starts (or stops) here when it did in the run
+  var dkvBoss = function dkvBoss(S) {
+    var b = bosses[world - 1];
+    if (!b || b.dead || Date.now() - DKV.flipAt < 900) {
+      return;
+    }
+    if (S.bf && !bossFight && !bossIntro && b.startFight) {
+      DKV.flipAt = Date.now();
+      b.startFight();
+    } else if (!S.bf && !(S.f & 1) && (bossFight || bossIntro)) {
+      DKV.flipAt = Date.now();
+      bossFight = false;
+      bossIntro = false;
+      lvl.arenaY = 0;
+      bossIntroFrames = 0;
+      bossFloatY = 0;
+      zoomScale = 1;
+      b.reset();
+      clearBossAttackState();
+    }
+  };
+  // the camera (mpSpectateCam): on the recorded Dash, in the part of the level it's in
+  var dkvCam = function dkvCam() {
+    var S = DKV.st = dkvAt(DKV.t);
+    if (!S || cutsceneIs) {
+      return;
+    }
+    speedClock.setTime(S.clock); // (the run's own clock)
+    if (currentLevel === 16 && S.lv === 15) {
+      // (scrubbed back from the chase to X-4's parts)
+      currentLevel = 15;
+      world = 4;
+      finalBossPhase = 1;
+      finalChallengeInit = false;
+      masterXScroll = 0;
+      mpSpecApplyStage({
+        rs: S.fb === 3 ? 2 : S.rs,
+        fb3: S.fb === 3
+      });
+      return;
+    }
+    if (currentLevel === 15 && S.lv === 15 && !screenWipeActive) {
+      var wantFb3 = S.fb === 3,
+        wantRs = wantFb3 ? 2 : S.rs;
+      if (wantRs !== bossRemixStage || wantFb3 !== (finalBossPhase === 3)) {
+        specWipeTo = {
+          rs: wantRs,
+          fb3: wantFb3
+        };
+        triggerScreenWipe();
+      } else if (!wantFb3 && wantRs === 2) {
+        dkvBoss(S);
+      }
+    }
+    if (currentLevel === 15 && S.lv === 16 && !screenWipeActive && finalBossPhase !== 4) {
+      bossFight = false;
+      bossIntro = false;
+      clearBossAttackState();
+      finalBossPhase = 4;
+      finalChallengeInit = false; // (the level loop moves on to the chase)
+      masterXScroll = 0;
+    }
+    if (currentLevel % 4 === 3 && currentLevel !== 15 && S.lv === currentLevel && !levelEnd) {
+      dkvBoss(S);
+    }
+    if (finalBossPhase !== 3) {
+      cam.targetX = S.x - 300;
+      cam.targetY = S.y + dkvArena(S) - 300;
+    }
+  };
+  // the recorded Dash (mpDrawGhosts)
+  var dkvDraw = function dkvDraw() {
+    DKV.shown = false;
+    var S = DKV.st;
+    if (!S || scene !== "game" || cutsceneIs || S.lv !== currentLevel) {
+      return;
+    }
+    if (currentLevel === 15 && (S.rs !== bossRemixStage && S.fb !== 3 || S.fb === 3 !== (finalBossPhase === 3))) {
+      return; // (on its way to that part)
+    }
+    var sk = DKV.R.sk | 0,
+      ay = dkvArena(S);
+    var dead = S.f & 1,
+      spn = S.f & 2;
+    if (!DKV.seeked && !gamePaused) {
+      // a death and coming back, as the skin does them (not when scrubbed there)
+      if (dead && !DKV.wasDead) {
+        skinFxDeath(sk, S.x, S.y + ay, null, 0, S.vx, S.vy, false);
+      } else if (spn && !DKV.wasSpn && !dead) {
+        skinFxSpawn(sk, S.x, S.y + ay, null, 0, false);
+      }
+    }
+    DKV.wasDead = dead;
+    DKV.wasSpn = spn;
+    DKV.seeked = false;
+    if (dead || spn || !(S.f & 64) && dkvWhyAt(DKV.t) === "scene") {
+      return;
+    }
+    var g = DKV.ghost || (DKV.ghost = new Player(0, 0));
+    g.x = S.x;
+    g.y = S.y + ay;
+    g.vx = S.vx;
+    g.vy = S.vy;
+    g.targetW = S.vw;
+    g.targetH = S.vh;
+    g.hurtFrames = S.f & 16 ? 1 : 0;
+    g.r = S.r;
+    g.spawning = false;
+    g.dead = false;
+    DKV.shown = true;
+    var keepSkin = currentSkin,
+      keepSprite = activeSprite,
+      keepDir = marioDir;
+    currentSkin = sk;
+    marioDir = S.f & 8 ? "left" : "right";
+    activeSprite = __p.abs(S.vx) < 0.5 ? imgs.pixelSkinStraight : S.vx < 0 ? imgs.pixelSkinLeft : imgs.pixelSkinRight;
+    dashTint = null;
+    if (DKV.playing && !gamePaused) {
+      skinTrail(sk, {
+        x: g.x,
+        y: g.y,
+        vx: S.vx,
+        vy: S.vy
+      }, !!(S.f & 4));
+    }
+    if (finalBossPhase === 3) {
+      // (in the vortex Dash is a square)
+      __p.noStroke();
+      __p.fill(255, 154, 0, 230);
+      __p.rectMode(__p.CORNER);
+      __p.rect(g.x - S.vw / 2, g.y - S.vh / 2, S.vw, S.vh, 8);
+    } else {
+      mpGhostDraw(g, {}, 1);
+    }
+    // their name above
+    __p.pushStyle();
+    __p.fill(255, 154, 0);
+    __p.stroke(0, 0, 0, 160);
+    __p.strokeWeight(3);
+    __p.textFont(mpSans, 14);
+    __p.textAlign(__p.CENTER, __p.BOTTOM);
+    __p.text(DKV.view && DKV.view.name || DKV.R.name || "", g.x, g.y - S.vh / 2 - 16 - (sk === 19 ? 30 : sk === 20 ? 16 : 0));
+    __p.popStyle();
+    currentSkin = keepSkin;
+    activeSprite = keepSprite;
+    marioDir = keepDir;
+  };
+
+  // ---- the review panel (the page's own, over the game) ----
+  var dkvMk = function dkvMk(tag, cls, txt, parent) {
+    var e = document.createElement(tag);
+    if (cls) {
+      e.className = cls;
+    }
+    if (txt !== undefined) {
+      e.textContent = txt;
+    }
+    if (parent) {
+      parent.appendChild(e);
+    }
+    return e;
+  };
+  var dkvSet = function dkvSet(e, txt) {
+    if (e.textContent !== txt) {
+      e.textContent = txt;
+    }
+  };
+  var dkvMsg = function dkvMsg(txt) {
+    if (DKV.el) {
+      dkvSet(DKV.el.msg, txt || "");
+      DKV.el.msg.style.display = txt ? "" : "none";
+    }
+  };
+  var dkvClock = function dkvClock(ms) {
+    var s = __p.max(0, ms) / 1000,
+      m = __p.floor(s / 60);
+    s -= m * 60;
+    return m + ":" + (s < 10 ? "0" : "") + s.toFixed(1);
+  };
+  var dkvUi = function dkvUi() {
+    if (DKV.el) {
+      return;
+    }
+    var css = document.createElement("style");
+    css.textContent = "#dkv-top,#dkv-bar{position:fixed;z-index:9000;background:rgba(12,12,24,.86);color:#fff;font:14px/1.35 system-ui,-apple-system,sans-serif;border:2px solid #ff9a00;border-radius:12px;box-sizing:border-box}" + "#dkv-top{left:50%;top:6px;transform:translateX(-50%);padding:6px 12px 8px;width:max-content;max-width:96vw;text-align:center}" + "#dkv-top .t1{font-weight:700;font-size:15px}#dkv-top .t1 b{color:#ff9a00;letter-spacing:.06em}#dkv-top .t2{color:#ddd;font-size:13px}" + "#dkv-top .msg{color:#ffd27a;font-size:13px;margin-top:3px}#dkv-top .act{margin-top:6px;display:flex;gap:8px;justify-content:center;flex-wrap:wrap;align-items:center}" + "#dkv-top button,#dkv-bar button{font:700 14px system-ui,-apple-system,sans-serif;border:0;border-radius:9px;padding:7px 14px;cursor:pointer;color:#fff}" + "#dkv-top .ok{background:#2a9d3a}#dkv-top .no{background:#c62828}#dkv-top button:disabled{opacity:.4;cursor:default}" + "#dkv-top input{font:14px system-ui,sans-serif;padding:6px 8px;border-radius:8px;border:1px solid #888;width:12em}" + "#dkv-top a{color:#ffb24a;font-size:13px}" + "#dkv-bar{left:50%;transform:translateX(-50%);bottom:6px;width:min(900px,96vw);padding:6px 10px;display:flex;gap:8px;align-items:center}" + "#dkv-bar button{background:#ff9a00;color:#111;min-width:44px;padding:7px 8px}#dkv-bar .spd{background:#444;color:#fff}" + "#dkv-bar .trk{flex:1;position:relative;padding-top:12px}#dkv-bar .mks{position:absolute;left:8px;right:8px;top:0;height:12px}" + "#dkv-bar .mk{position:absolute;top:-4px;width:4px;height:14px;margin-left:-6px;border:solid transparent;border-width:2px 4px;background-clip:padding-box;border-radius:2px;cursor:pointer;padding:0;min-width:0}" + "#dkv-bar input{width:100%;margin:0;accent-color:#ff9a00}#dkv-bar .tm{font:12px/1.25 ui-monospace,Menlo,monospace;text-align:right;white-space:nowrap}" + "#dkv-bar .tm i{font-style:normal;color:#ffd27a}" + "#dkv-leg{position:fixed;z-index:9000;left:50%;transform:translateX(-50%);bottom:60px;font:11px system-ui,sans-serif;color:#fff;background:rgba(12,12,24,.7);border-radius:8px;padding:2px 6px;white-space:nowrap}" + "#dkv-leg span{margin:0 5px}#dkv-leg span:before{content:'';display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:4px;background:var(--c)}" +
+    // (a phone on its side: smaller, so more of the level shows)
+    "@media (max-height:520px){#dkv-top{top:3px;padding:3px 10px 5px;font-size:12px}#dkv-top .t1{font-size:13px}#dkv-top .t2,#dkv-top .msg{font-size:11px}#dkv-top .act{margin-top:3px}" +
+    "#dkv-top button{padding:4px 12px;font-size:13px}#dkv-bar{bottom:3px;padding:3px 8px}#dkv-bar button{padding:4px 6px;min-width:38px}#dkv-leg{bottom:50px}}";
+    document.head.appendChild(css);
+    var top = dkvMk("div", "", undefined, document.body);
+    top.id = "dkv-top";
+    var E = DKV.el = {
+      top: top
+    };
+    E.t1 = dkvMk("div", "t1", "", top);
+    E.t2 = dkvMk("div", "t2", "", top);
+    E.msg = dkvMk("div", "msg", "", top);
+    var act = dkvMk("div", "act", undefined, top);
+    E.key = dkvMk("input", "", undefined, act);
+    E.key.type = "password";
+    E.key.placeholder = "DASH admin key";
+    E.key.autocomplete = "off";
+    E.key.style.display = "none";
+    E.ok = dkvMk("button", "ok", "Approve", act);
+    E.no = dkvMk("button", "no", "Deny", act);
+    E.leave = dkvMk("a", "", "Play DASH Parkour", act);
+    E.leave.href = String(window.location.href).replace(/([?&])review=[\w-]+&?/, "$1").replace(/[?&]$/, "");
+    E.leave.style.display = "none";
+    E.ok.onclick = function () {
+      dkvDecide(true);
+    };
+    E.no.onclick = function () {
+      dkvDecide(false);
+    };
+    E.key.onkeydown = function (e) {
+      e.stopPropagation();
+      if (e.key === "Enter" && DKV.arm !== null) {
+        dkvDecide(DKV.arm);
+      }
+    };
+    var bar = dkvMk("div", "", undefined, document.body);
+    bar.id = "dkv-bar";
+    bar.style.display = "none";
+    E.bar = bar;
+    E.play = dkvMk("button", "", "", bar);
+    E.play.onclick = function () {
+      dkvPlay(!DKV.playing);
+    };
+    E.spd = dkvMk("button", "spd", "1x", bar);
+    E.spd.title = "Speed";
+    E.spd.onclick = function () {
+      var o = [1, 2, 0.5, 0.25];
+      DKV.speed = o[(o.indexOf(DKV.speed) + 1) % o.length];
+    };
+    var trk = dkvMk("div", "trk", undefined, bar);
+    E.marks = dkvMk("div", "mks", undefined, trk);
+    E.seek = dkvMk("input", "", undefined, trk);
+    E.seek.type = "range";
+    E.seek.min = 0;
+    E.seek.max = 1;
+    E.seek.step = 10;
+    E.seek.value = 0;
+    E.seek.oninput = function () {
+      dkvSeek(Number(E.seek.value));
+    };
+    var down = function () {
+      DKV.drag = true;
+    },
+      up = function () {
+        DKV.drag = false;
+      };
+    E.seek.addEventListener("pointerdown", down);
+    E.seek.addEventListener("pointerup", up);
+    E.seek.addEventListener("pointercancel", up);
+    E.seek.addEventListener("change", up);
+    E.tm = dkvMk("div", "tm", "", bar);
+    E.leg = dkvMk("div", "", undefined, document.body);
+    E.leg.id = "dkv-leg";
+    E.leg.style.display = "none";
+    dkvButtons();
+    // Space: play / pause; LEFT / RIGHT: 2 seconds back / on (while watching)
+    window.addEventListener("keydown", function (e) {
+      if (!DKV.on || !DKV.R || scene !== "game" || qMenuActive || e.target && /^(INPUT|TEXTAREA)$/.test(e.target.tagName) && e.target !== E.seek) {
+        return;
+      }
+      var k = e.key;
+      if (k === " " || k === "ArrowLeft" || k === "ArrowRight") {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        if (e.repeat && k === " ") {
+          return;
+        }
+        if (k === " ") {
+          dkvPlay(!DKV.playing);
+        } else {
+          dkvSeek(DKV.t + (k === "ArrowLeft" ? -2000 : 2000));
+        }
+      }
+    }, true);
+  };
+  var dkvPlay = function dkvPlay(on) {
+    if (on && DKV.t >= DKV.total) {
+      dkvSeek(0);
+    }
+    DKV.playing = !!on;
+  };
+  var dkvSeek = function dkvSeek(t) {
+    DKV.t = __p.constrain(t, 0, DKV.total);
+    DKV.seeked = true;
+  };
+  var dkvButtons = function dkvButtons() {
+    var E = DKV.el;
+    if (!E) {
+      return;
+    }
+    var off = DKV.done || DKV.busy || !DKV.view;
+    E.ok.disabled = off;
+    E.no.disabled = off;
+    E.ok.textContent = DKV.arm === true ? "Approve: sure?" : "Approve";
+    E.no.textContent = DKV.arm === false ? "Deny: sure?" : "Deny";
+    E.ok.style.display = E.no.style.display = DKV.done ? "none" : "";
+  };
+  var dkvLeave = function dkvLeave(show) {
+    if (DKV.el) {
+      DKV.el.leave.style.display = show ? "" : "none";
+    }
+  };
+  // who, which level, the time, where it would place
+  var dkvInfo = function dkvInfo() {
+    var V = DKV.view,
+      E = DKV.el,
+      tx = window.DKScores.time;
+    dkvSet(E.t1, "");
+    dkvMk("b", "", "REVIEW", E.t1);
+    E.t1.appendChild(document.createTextNode("  " + (V.what || V.board) + " by " + (V.name || "?")));
+    var place = 1;
+    for (var i = 0; i < (V.top || []).length; i++) {
+      if (V.top[i].name !== V.name && V.top[i].s < V.ms) {
+        place++;
+      }
+    }
+    var bits = [tx(V.ms) + " (their game said " + (V.gt ? framesToTime(V.gt) : "?") + ")", "would be #" + place];
+    if (V.best) {
+      bits.push("their best on the board: " + tx(V.best));
+    }
+    if (V.mode && V.mode !== "solo") {
+      bits.push("multiplayer " + V.mode);
+    }
+    var t2 = bits.join(" · ");
+    if (!V.won) {
+      t2 += "\nThey haven't beaten the game yet: their times show once they do.";
+    }
+    E.t2.style.whiteSpace = "pre-line";
+    dkvSet(E.t2, t2);
+    dkvButtons();
+  };
+  // the marks on the bar: what happened when (a tap goes to just before it)
+  var DKV_MARKS = {
+    dead: ["#ff4b4b", "Died"],
+    menu: ["#ffd23c", "Menu"],
+    touch: ["#3ddc5a", "Checkpoint"],
+    launch: ["#3aa0ff", "Launcher"],
+    stage: ["#c77dff", "X-4 part"],
+    pause: ["#9a9a9a", "Clock stopped"],
+    goal: ["#ffffff", "Finish"]
+  };
+  var dkvMarks = function dkvMarks() {
+    var E = DKV.el,
+      ev = DKV.R.ev || [],
+      seen = {};
+    E.seek.max = DKV.total;
+    E.marks.textContent = "";
+    for (var i = 0; i < ev.length; i++) {
+      var e = ev[i],
+        kind = e[1] === "pause" ? e[4] === "dead" ? "dead" : e[4] === "menu" ? "menu" : e[4] === "scene" ? "" : "pause" : DKV_MARKS[e[1]] ? e[1] : "";
+      if (!kind || e[1] === "pause" && e[0] < 1500) {
+        continue; // (the clock stops at the start while Dash appears)
+      }
+      var M = DKV_MARKS[kind];
+      var lab = M[1];
+      if (kind === "stage") {
+        lab = e[4] === "v" ? "Into the vortex" : e[4] === "3" ? "The chase" : "X-4 part " + (Number(e[4]) + 1);
+      } else if (kind === "pause") {
+        lab = "Clock stopped: " + (DKV_WHY[e[4]] || "Stopped");
+      }
+      seen[kind] = true;
+      var b = dkvMk("button", "mk", undefined, E.marks);
+      b.style.left = e[0] / __p.max(1, DKV.total) * 100 + "%";
+      b.style.background = M[0];
+      b.title = lab + " at " + dkvClock(e[0]);
+      b.onclick = function (t) {
+        return function () {
+          dkvSeek(t - 1500);
+        };
+      }(e[0]);
+    }
+    E.leg.textContent = "";
+    for (var k in DKV_MARKS) {
+      if (seen[k]) {
+        var s = dkvMk("span", "", DKV_MARKS[k][1], E.leg);
+        s.style.setProperty("--c", DKV_MARKS[k][0]);
+      }
+    }
+  };
+  var dkvUiTick = function dkvUiTick() {
+    var E = DKV.el;
+    if (!E) {
+      return;
+    }
+    var watching = scene === "game";
+    E.bar.style.display = watching ? "flex" : "none";
+    E.leg.style.display = watching && E.leg.childNodes.length ? "" : "none";
+    if (!watching) {
+      // (left the level from its menu: back to it)
+      if (!transitionActive && !DKV.el.again) {
+        DKV.el.again = dkvMk("button", "ok", "Watch the run again", E.top.querySelector(".act"));
+        DKV.el.again.onclick = function () {
+          DKV.el.again.remove();
+          DKV.el.again = null;
+          dkvStart();
+        };
+      }
+      return;
+    }
+    if (!DKV.drag) {
+      E.seek.value = __p.round(DKV.t);
+    }
+    dkvSet(E.play, DKV.playing ? "❚❚" : "▶︎");
+    E.play.title = DKV.playing ? "Pause (Space)" : "Play (Space)";
+    dkvSet(E.spd, DKV.speed + "x");
+    var S = DKV.st,
+      why = S && S.f & 64 ? "" : dkvWhyAt(DKV.t) || "other"; // (64: the run clock ran)
+    dkvSet(E.tm, "");
+    E.tm.appendChild(document.createTextNode(dkvClock(DKV.t) + " / " + dkvClock(DKV.total)));
+    E.tm.appendChild(document.createElement("br"));
+    dkvMk("i", "", why ? "clock stopped: " + DKV_WHY[why] : "run clock " + (S ? framesToTime(S.clock) : ""), E.tm);
+  };
+  // Approve / Deny (a second tap makes sure), with the DASH admin key this device has
+  // (or one typed in)
+  var dkvDecide = function dkvDecide(ok) {
+    var E = DKV.el;
+    if (DKV.busy || DKV.done || !DKV.view) {
+      return;
+    }
+    if (DKV.arm !== ok) {
+      DKV.arm = ok;
+      dkvButtons();
+      return;
+    }
+    var key = E.key.value.trim();
+    if (!key) {
+      try {
+        key = window.localStorage.getItem("dashparkour-mod-key") || "";
+      } catch (e) {}
+    }
+    if (!key) {
+      E.key.style.display = "";
+      E.key.focus();
+      dkvMsg("Type your DASH admin key, then " + (ok ? "Approve" : "Deny") + " again.");
+      return;
+    }
+    DKV.busy = true;
+    dkvButtons();
+    dkvMsg("Sending...");
+    window.DKScores.call("/dash/review", {
+      id: DKV.id,
+      ok: !!ok,
+      admin: key
+    }).then(function (j) {
+      DKV.busy = false;
+      DKV.done = true;
+      E.key.style.display = "none";
+      dkvButtons();
+      dkvLeave(true);
+      dkvMsg(j.done === "approved" ? j.recorded ? "Approved: it's on the board now." : "Approved (they already have a better time on the board)." : j.done === "denied" ? "Denied: they'll see this time was denied (for a day)." : "That player isn't there any more.");
+    }, function (e) {
+      DKV.busy = false;
+      if (e && e.data && e.data.gone) {
+        DKV.done = true;
+        dkvLeave(true);
+      } else if (e && e.code === 403) {
+        E.key.value = "";
+        E.key.style.display = "";
+        E.key.focus();
+      }
+      dkvButtons();
+      dkvMsg(e && e.error || "Couldn't send that.");
+    });
   };
   // [v1.11] On the website the multiplayer name is the D&K username (one name in every D&K
   // game, and on the leaderboards): the name field and "What's your name?" open the D&K
@@ -50035,7 +50697,7 @@ function program() {
               if (chaseWatch) {
                 // (the Master stays just ahead of the player being watched)
                 var cwPl = MP.players[MP.specId],
-                  cwSt = cwPl && (mpSample(cwPl) || cwPl.st);
+                  cwSt = DKV.on ? DKV.st : cwPl && (mpSample(cwPl) || cwPl.st);
                 if (cwSt && cwSt.lv === 16) {
                   masterXScroll = __p.lerp(masterXScroll, __p.max(0, cwSt.x - 140), dtLerp(0.12));
                 }
@@ -54589,6 +55251,9 @@ function program() {
   // [v1.6] spectating someone else's world: their Dash is the one the boss and the
   // enemies go after on this screen (not this game's hidden Dash)
   var mpSpecWatched = function mpSpecWatched() {
+    if (DKV.on) {
+      return scene === "game" && DKV.shown ? DKV.ghost : null; // [v1.11] the run being reviewed
+    }
     if (!MP.spectating || MP.bsync || scene !== "game") {
       return null;
     }
@@ -55663,7 +56328,7 @@ function program() {
       return;
     }
     // (a teammate's death in Linked mode still takes you down while you wait)
-    if (MP.active && MP.spectating && scene === "game") {
+    if ((MP.active && MP.spectating || DKV.on) && scene === "game") {
       // [v1.3] a spectator can't be hurt
       p.health = 100;
       p.dead = false;
@@ -55689,7 +56354,8 @@ function program() {
   // Dash waits at the start (nothing can hurt it, nobody sees it) while the
   // camera follows another player. Click or LEFT / RIGHT switches player.
   var mpSpecOn = function mpSpecOn() {
-    return MP.active && MP.spectating && scene === "game";
+    // ([v1.11] reviewing a run is watching too: the recorded Dash is the one watched)
+    return (MP.active && MP.spectating || DKV.on) && scene === "game";
   };
   var mpSpecTargets = function mpSpecTargets() {
     var list = [];
@@ -56756,6 +57422,12 @@ function program() {
   };
 
   var mpSpectateCam = function mpSpectateCam() {
+    if (DKV.on) {
+      if (scene === "game") {
+        dkvCam(); // [v1.11] the run being reviewed
+      }
+      return;
+    }
     if (!mpSpecOn()) {
       return;
     }
@@ -58369,6 +59041,7 @@ function program() {
     }
     srvTick(); // [v1.1 beta] server mode
     mpLinkTick(); // [v1.7] opened with a party link
+    dkvTick(); // [v1.11] opened with a review link
     mpLinkedUnlock(); // [v1.1]
     // a press is latched by the mousedown event too, so very slow frames can't miss it
     MP.click = MP.clickLatch || __p.mouseIsPressed && !MP.mousePrev;
@@ -58688,6 +59361,9 @@ function program() {
     return (st.fb === 3) === (finalBossPhase === 3);
   };
   var mpDrawGhosts = function mpDrawGhosts() {
+    if (DKV.on) {
+      dkvDraw(); // [v1.11] the run being reviewed
+    }
     if (!MP.active) {
       return;
     }
@@ -63043,7 +63719,7 @@ function program() {
   MOBILE.saveAt = 0;
   MOBILE.lastSave = "";
   var dashAutosave = function dashAutosave() {
-    if (loading || window.__dashBootHold || window.__dashFresh || __p.millis() - MOBILE.saveAt < 2000) {
+    if (loading || window.__dashBootHold || window.__dashFresh || DKV.on || __p.millis() - MOBILE.saveAt < 2000) {
       return;
     }
     MOBILE.saveAt = __p.millis();
@@ -65383,7 +66059,8 @@ window.__dashParkourBootPromise = runPJS(program);
   var tapUps = ["pointerup", "mouseup", "touchend", "click", "keyup"];
   function tapDown(e) {
     if (!window.__dashTapStart) return;
-    if (e.target && e.target.closest && e.target.closest("#boot-screen, #dash-load-box, #dash-start-load")) return;
+    // ([v1.11] nor the review panel's buttons: approving needn't start the game)
+    if (e.target && e.target.closest && e.target.closest("#boot-screen, #dash-load-box, #dash-start-load, #dkv-top, #dkv-bar")) return;
     e.stopImmediatePropagation();
     if (!tapArmed || e.isTrusted === false) return; // (still loading: nothing to press yet)
     if (e.type === "keydown" && /^(Shift|Control|Alt|Meta|Tab|Escape|F\d+)$/.test(e.key)) return;
@@ -65403,7 +66080,7 @@ window.__dashParkourBootPromise = runPJS(program);
     } catch (err) {}
   }
   function tapUp(e) {
-    if (e.target && e.target.closest && e.target.closest("#dash-load-box, #dash-start-load")) return;
+    if (e.target && e.target.closest && e.target.closest("#dash-load-box, #dash-start-load, #dkv-top, #dkv-bar")) return;
     if (window.__dashTapStart || Date.now() < upUntil) e.stopImmediatePropagation();
   }
   tapDowns.forEach(function (n) { window.addEventListener(n, tapDown, true); });
