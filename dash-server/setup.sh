@@ -67,7 +67,9 @@ step "A few questions (the only part where you need to be here)"
 if [ "$(id -u)" = 0 ]; then
   warn "You're running this as root. That works, but running it as your normal user (with sudo) is better."
 fi
-if ! sudo -v </dev/tty 2>/dev/null; then
+# (sudo -n first: with no-password sudo, sudo -v still asks when the user also has a
+# password rule, and over SSH with no terminal it can't)
+if ! sudo -n true 2>/dev/null && ! sudo -v </dev/tty 2>/dev/null; then
   if ! sudo -v; then bad "This needs sudo (administrator) rights on the Pi."; exit 1; fi
 fi
 # keep sudo alive while we work (so it never asks again)
