@@ -1308,3 +1308,37 @@ test("forgot password: a phone notice saying if the device signed in before; app
   const saved = fs.readFileSync(path.join(process.env.DATA_DIR, "resets.json"), "utf8");
   assert.ok(!saved.includes(B.token) && !saved.includes("hacker-pass"));
 });
+
+test("/ban deletes the account and blocks its username (not the Wi-Fi); /unban; wiping every board", async () => {
+  const k = (await call("/api/name", { name: "Bad_Player", pass: PW, mode: "create" })).j.key;
+  const p = Object.values(S.DB.players.list).find((x) => x.name === "Bad_Player");
+  S.DB.boards.wumpus = S.DB.boards.wumpus || {}; S.DB.boards.wumpus[p.id] = [9, Date.now()];
+  S.DB.boards["gp-1"] = S.DB.boards["gp-1"] || {}; S.DB.boards["gp-1"][p.id] = [9000, Date.now()];
+  await call("/api/save", { game: "maze", data: "x", v: 0 }, k);
+  assert.strictEqual((await call("/api/ban", { admin: "wrong-key-1234", name: "Bad_Player" })).code, 403);
+  assert.strictEqual((await call("/api/ban", { admin: ADMIN_KEY, name: "Kineto" })).code, 403, "a developer can't be banned");
+  let r = await call("/api/ban", { admin: ADMIN_KEY, name: "bad_player" });
+  assert.strictEqual(r.code, 200);
+  assert.ok(/Banned Bad_Player/.test(r.j.text));
+  assert.ok(!S.DB.players.list[p.id] && !S.DB.boards.wumpus[p.id] && !S.DB.boards["gp-1"][p.id] && !S.DB.saves[p.id]);
+  assert.strictEqual((await call("/api/me", undefined, k)).j.player || null, null, "its key is gone");
+  // the username can't be made again; the same device (and Wi-Fi) can make another account
+  assert.strictEqual((await call("/api/name", { name: "Bad_Player", pass: PW, mode: "create" })).code, 400);
+  assert.strictEqual((await call("/api/name", { name: "Good_Player", pass: PW, mode: "create" })).code, 200);
+  assert.strictEqual((await call("/api/ban", { admin: ADMIN_KEY, name: "Bad_Player" })).code, 404);
+  r = await call("/api/unban", { admin: ADMIN_KEY, name: "Bad_Player" });
+  assert.ok(/again/.test(r.j.text));
+  assert.strictEqual((await call("/api/name", { name: "Bad_Player", pass: PW, mode: "create" })).code, 200);
+  // dk-scores ban / wipe
+  assert.strictEqual((await adm("/ban", { name: "Bad_Player" })).code, 200);
+  assert.ok((await adm("/banned", {})).j.banned.some((x) => x.name === "Bad_Player"));
+  const g = Object.values(S.DB.players.list).find((x) => x.name === "Good_Player");
+  S.DB.boards.maze = S.DB.boards.maze || {}; S.DB.boards.maze[g.id] = [4, Date.now()];
+  assert.strictEqual((await adm("/wipe", {})).code, 400, "needs sure: WIPE");
+  r = await adm("/wipe", { sure: "WIPE" });
+  assert.ok(r.j.ok && r.j.n >= 1);
+  assert.deepStrictEqual(S.DB.boards, {});
+  assert.deepStrictEqual(S.DB.play, {});
+  assert.ok(S.DB.players.list[g.id], "accounts stay");
+  assert.strictEqual((await call("/api/board/maze")).j.rows.length, 0);
+});

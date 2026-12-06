@@ -58258,8 +58258,11 @@ function program() {
     mpChatLine("", name + (byMod ? " was removed by a moderator" : " was removed by the host"), -1);
   };
   // [v1.1] secret commands for Digitsofpi and Kineto:
-  //   /kick NAME   out of this game         /ban NAME   out of all multiplayer
-  //   /unban NAME  lets them back in        (bans and others' parties: server mode)
+  //   /kick NAME   out of this game
+  //   /ban NAME    [v1.11] out of this game, and on the website their D&K account goes:
+  //                its username (never usable again) and all its times. Their Wi-Fi and
+  //                device aren't blocked.
+  //   /unban NAME  the username can be used again (and an old multiplayer ban ends)
   var mpCommand = function mpCommand(msg) {
     if (/^\/rules\s*$/i.test(msg)) {
       mpShowRules(null, true); // [v1.9]
@@ -58294,6 +58297,24 @@ function program() {
       return true;
     }
     var onServer = mpServerOn() && (SRV.party || SRV.joinedParty);
+    if (cmd === "ban" && dkModOn()) {
+      // out of this game (if they're in it), then their account
+      if (target && MP.isHost) {
+        target.modKick = true;
+        mpKick(target.id);
+      } else if (target && onServer) {
+        srvAdmin("kick", target.name);
+      }
+      dkModAccount("ban", target ? target.name : name);
+      return true;
+    }
+    if (cmd === "unban" && dkModOn()) {
+      dkModAccount("unban", name);
+      if (mpServerOn()) {
+        srvAdmin("unban", name); // (bans from before [v1.11] blocked the Wi-Fi)
+      }
+      return true;
+    }
     if (cmd === "unban" || cmd === "ban" || onServer && !MP.isHost) {
       if (!mpServerOn()) {
         mpChatLine("", "Bans need server mode (the party list).", -1);
@@ -64856,6 +64877,31 @@ function program() {
         }
       }
     };
+  };
+  // [v1.11] the website's D&K accounts: /ban deletes one (and blocks its username), /unban
+  // lets the username be used again
+  var dkModOn = function dkModOn() {
+    return !!(window.DKScores && window.DKScores.call);
+  };
+  var dkModAccount = function dkModAccount(action, name) {
+    var key = srvModKey();
+    if (!key) {
+      srvAskModKey("to /" + action, function () {
+        dkModAccount(action, name);
+      });
+      return;
+    }
+    window.DKScores.call("/" + action, { admin: key, name: srvTxt(name) }).then(function (j) {
+      mpChatLine("", j.text || "Done.", -1);
+    }, function (e) {
+      if (e && e.code === 403 && /admin key/i.test(e.error || "")) {
+        SRV.modKey = "";
+        try {
+          window.localStorage.removeItem("dashparkour-mod-key");
+        } catch (err) {}
+      }
+      mpChatLine("", e && e.error || "That didn't work.", -1);
+    });
   };
   var srvAdmin = function srvAdmin(action, name) {
     var key = srvModKey();

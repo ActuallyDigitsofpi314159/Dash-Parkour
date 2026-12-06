@@ -21,6 +21,13 @@
 #   dk-scores erase NAME         erase all of a player's DASH runs: every DASH time on the
 #                                boards, runs waiting for review, "Denied" notes (asks
 #                                for the name again; playtime, progress and the account stay)
+#   dk-scores ban NAME           delete their account and everything kept for it (asks
+#                                for the name again); nobody can use the username again.
+#                                Their Wi-Fi and device aren't blocked. (/ban in DASH too)
+#   dk-scores unban NAME         the username can be used again
+#   dk-scores banned             the usernames nobody can use
+#   dk-scores wipe               every board starts from nothing (asks you to type WIPE;
+#                                accounts and saved progress stay)
 #   dk-scores min                DASH's real minimum per level (kept on this Pi only)
 #   dk-scores min LEVEL TIME     set one (LEVEL 1-1 to X-4, TIME 12.34 or 1:02.34, 0 clears
 #                                it): a faster time waits for review, flagged
@@ -72,6 +79,22 @@ case "${1:-}" in
     read -r again
     [ "$(printf '%s' "$again" | tr 'A-Z' 'a-z')" = "$(printf '%s' "$2" | tr 'A-Z' 'a-z')" ] || { echo "Not erased (the names don't match)."; exit 1; }
     post /erase "$(js "$2" "" "" '{name: $a}')" && echo "${G}Erased $2's DASH runs.${N}" ;;
+  ban) [ $# -ge 2 ] || { echo "Use: dk-scores ban NAME"; exit 1; }
+    printf '%s' "Delete $2's account and everything kept for it, and block the username? Type the name again: "
+    read -r again
+    [ "$(printf '%s' "$again" | tr 'A-Z' 'a-z')" = "$(printf '%s' "$2" | tr 'A-Z' 'a-z')" ] || { echo "Not banned (the names don't match)."; exit 1; }
+    post /ban "$(js "$2" "" "" '{name: $a}')" && echo "${G}Banned $2:${N} the account is gone, and nobody can use that username again." ;;
+  unban) [ $# -ge 2 ] || { echo "Use: dk-scores unban NAME"; exit 1; }
+    out="$(curl -sS -m 10 -H "X-Admin-Token: $TOKEN" -d "$(js "$2" "" "" '{name: $a}')" "http://127.0.0.1:$PORT/unban")" || exit 1
+    printf '%s' "$out" | jq -e '.was' >/dev/null && echo "${G}$2 can be used as a username again.${N}" || echo "$2 isn't a banned username." ;;
+  banned)
+    get /banned | jq -r "$when"' if (.banned | length) == 0 then "  No banned usernames." else .banned[] | "  \(.name)  banned \(.at | when) by \(.by)" end' ;;
+  wipe)
+    printf '%s' "Every board starts from nothing: all scores, runs waiting for review, Denied notes and playtime go (accounts and saved progress stay). Type WIPE: "
+    read -r again
+    [ "$again" = WIPE ] || { echo "Not wiped."; exit 1; }
+    out="$(curl -sS -m 10 -H "X-Admin-Token: $TOKEN" -d '{"sure":"WIPE"}' "http://127.0.0.1:$PORT/wipe")" || exit 1
+    printf '%s' "$out" | jq -e '.ok' >/dev/null && echo "${G}Wiped:${N} $(printf '%s' "$out" | jq -r .n) scores gone. Everything from now on goes on the boards." || echo "${R}$(printf '%s' "$out" | jq -r '.error')${N}" ;;
   remove) [ $# -ge 3 ] || { echo "Use: dk-scores remove BOARD NAME"; exit 1; }; post /remove "$(js "$2" "$3" "" '{board: $a, name: $b}')" && echo "${G}Removed $3's score from $2.${N}" ;;
   min)
     if [ $# -lt 2 ]; then
@@ -88,5 +111,5 @@ case "${1:-}" in
     case "$3" in *:*) shown="$3" ;; *) shown="${3}s" ;; esac
     post /min "$(js "dash-$n" "$ms" "" '{board: $a, ms: ($b | tonumber)}')" && { [ "$ms" = 0 ] && echo "${G}$lv has no minimum now.${N}" || echo "${G}$lv's minimum is $shown.${N} (It's kept on this Pi only.)"; } ;;
   log) journalctl -u dk-scores -f -n 40 --no-pager ;;
-  *) sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *) sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//' ;;
 esac

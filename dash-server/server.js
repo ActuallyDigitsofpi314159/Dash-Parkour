@@ -2115,7 +2115,7 @@ function adminAction(res, who, body) {
   if (!target) return fail(res, 400, "Who? Type /" + action + " and their name.");
   const p = parties.get(String(body.party || ""));
   if (!p) return fail(res, 404, "That party isn't on the server (or has closed).");
-  let ipList = [], devList = [], found = null;
+  let found = null;
   // [v1.7] the developers can't be kicked or banned (from their own party, or one
   // they joined with their admin key)
   if (norm(p.host) === target && p.hostAdmin) return fail(res, 403, p.host + " is a developer and can't be removed.");
@@ -2124,25 +2124,19 @@ function adminAction(res, who, body) {
   if (admReq && admReq.admin) return fail(res, 403, admEntry.name + " is a developer and can't be removed.");
   if (norm(p.host) === target) {
     found = { host: true, name: p.host };
-    ipList = [p.hostIp];
-    devList = [p.hostDev];
   } else {
     const entry = p.roster.find((x) => norm(x.name) === target);
     if (entry) {
       found = { slot: entry.slot, name: entry.name };
-      const r = requests.get(entry.rid);
-      if (r) {
-        ipList = [r.ip];
-        devList = [r.dev];
-      }
       p.kicks.push(entry.slot); // the host's game removes them on its next check-in
     }
   }
   if (!found) return fail(res, 404, "No player called " + target + " in this party.");
   if (found.host) p.modClosed = true; // the host's game closes it on its next check-in
+  // [v1.11] a ban no longer blocks their Wi-Fi or device (others on the same Wi-Fi were
+  // shut out too): here it's a kick, and the game deletes their D&K account on the scores
+  // server. Bans from before still hold until /unban.
   if (action === "ban") {
-    bans.push({ id: id(5), name: found.name, ips: ipList.filter(Boolean).map(ipKey), devs: devList.filter(Boolean), at: new Date().toISOString(), by: who.name });
-    writeJson(BANS_FILE, bans);
     stats.bans++;
     p.hist.bans++;
   } else {
@@ -2151,7 +2145,7 @@ function adminAction(res, who, body) {
   }
   hEvent(p, action, found.name + " (by " + clean(who.name, 24) + ")");
   log("ADMIN", who.name, action, JSON.stringify(found.name), "in", p.id);
-  return send(res, 200, { ok: true, text: (action === "ban" ? "Banned " : "Kicked ") + found.name + (action === "ban" ? " from all multiplayer games." : ".") });
+  return send(res, 200, { ok: true, text: "Kicked " + found.name + "." });
 }
 
 // ---------------- [v1.11] maintenance ----------------

@@ -145,10 +145,13 @@ with `dash-party keys` and give Kineto his in a private message.
 In a server-mode game, signed in with your admin name, type in chat:
 
 * `/kick NAME`: takes them out of that party (they can come back).
-* `/ban NAME`: takes them out and stops them from hosting or joining **any**
-  party. The ban covers that device and its internet address.
-* `/unban NAME`: lets them back in (`dash-party unban NAME` does the same on
-  the Pi).
+* `/ban NAME`: takes them out of that party, and on the website deletes their
+  D&K account: the account, all its scores and saved progress go, and nobody can
+  use that username again (`dk-scores ban NAME` does the same on the Pi). Their
+  Wi-Fi and device aren't blocked: they can make a new account and play.
+* `/unban NAME`: that username can be used again (`dk-scores unban NAME`). It also
+  ends a multiplayer ban from before (those blocked a device and its internet
+  address; `dash-party unban NAME` does the same on the Pi).
 
 The first time, the game asks for your admin key and remembers it on that
 device. Other players who type these commands just see "Unknown command."

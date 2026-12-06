@@ -60,7 +60,7 @@ const rnd = () => crypto.randomBytes(6).readUIntBE(0, 6) / 2 ** 48; // [0, 1), u
 const now = () => Date.now();
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
-const FILES = { players: path.join(DATA_DIR, "players.json"), boards: path.join(DATA_DIR, "boards.json"), denied: path.join(DATA_DIR, "denied.json"), play: path.join(DATA_DIR, "play.json"), review: path.join(DATA_DIR, "review.json"), saves: path.join(DATA_DIR, "saves.json"), min: path.join(DATA_DIR, "dash-min.json"), resets: path.join(DATA_DIR, "resets.json") };
+const FILES = { players: path.join(DATA_DIR, "players.json"), boards: path.join(DATA_DIR, "boards.json"), denied: path.join(DATA_DIR, "denied.json"), play: path.join(DATA_DIR, "play.json"), review: path.join(DATA_DIR, "review.json"), saves: path.join(DATA_DIR, "saves.json"), min: path.join(DATA_DIR, "dash-min.json"), resets: path.join(DATA_DIR, "resets.json"), banned: path.join(DATA_DIR, "banned.json") };
 const RECS_DIR = path.join(DATA_DIR, "recs");
 function readJson(f, fallback) { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch (e) { return fallback; } }
 function writeJson(f, data) {
@@ -82,7 +82,7 @@ function writeJson(f, data) {
 //   device signed in to the name; v counts up with each change)
 // min: { boardId: ms }   (DASH Parkour's real minimum per level: on this Pi only, never in the
 //   code, which is public; set with `dk-scores min`)
-const DB = { players: readJson(FILES.players, { next: 1, list: {} }), boards: readJson(FILES.boards, {}), denied: readJson(FILES.denied, {}), play: readJson(FILES.play, {}), review: readJson(FILES.review, { list: {} }), saves: readJson(FILES.saves, {}), min: readJson(FILES.min, {}), resets: readJson(FILES.resets, { list: {} }) };
+const DB = { players: readJson(FILES.players, { next: 1, list: {} }), boards: readJson(FILES.boards, {}), denied: readJson(FILES.denied, {}), play: readJson(FILES.play, {}), review: readJson(FILES.review, { list: {} }), saves: readJson(FILES.saves, {}), min: readJson(FILES.min, {}), resets: readJson(FILES.resets, { list: {} }), banned: readJson(FILES.banned, { names: {} }) };
 const dirty = new Set();
 function save(which) { dirty.add(which); }
 function flush() {
@@ -149,7 +149,7 @@ function blockedName(n) {
 }
 function nameProblem(name) {
   if (!/^[A-Za-z0-9_]{3,16}$/.test(name)) return "A name is 3 to 16 letters, numbers or _ (no spaces).";
-  if (blockedName(name)) return "That name isn't allowed. Pick another one.";
+  if (blockedName(name) || DB.banned.names[name.toLowerCase()]) return "That name isn't allowed. Pick another one.";
   return "";
 }
 let admins = readJson(ADMINS_FILE, []);
@@ -561,6 +561,55 @@ function sweepRuns(t = now()) {
   }
 }
 setInterval(sweepRuns, 60000).unref();
+
+// ---------------- a ban, and wiping the boards ----------------
+// /ban (in DASH, or dk-scores ban): the account goes with everything kept for it (scores,
+// runs waiting for review, "Denied" notes, playtime, saved progress, reset requests, its
+// games going on now), and its username can't be used again. Their Wi-Fi and device
+// aren't blocked. Digits's and Kineto's accounts can't be banned.
+function banPlayer(p, by) {
+  if (DEV_SHOWN[p.lc]) return "That's a developer: their account can't be banned.";
+  for (const board of Object.keys(DB.boards)) delete DB.boards[board][p.id];
+  for (const board of Object.keys(DB.denied)) delete DB.denied[board][p.id];
+  for (const e of Object.values(DB.review.list)) if (e.pid === p.id) dropReview(e);
+  for (const g of Object.values(DB.play)) if (g && g.p) delete g.p[p.id];
+  delete DB.saves[p.id];
+  for (const e of Object.values(DB.resets.list)) if (e.pid === p.id) delete DB.resets.list[e.id];
+  for (const m of [runs, mazeRuns, timedRuns]) for (const [id, r] of m) if (r.pid === p.id) m.delete(id);
+  delete DB.players.list[p.id];
+  byName.delete(p.lc);
+  for (const k of p.keys || []) byKey.delete(k);
+  DB.banned.names[p.lc] = { name: p.name, at: now(), by: by || "" };
+  for (const w of ["boards", "denied", "review", "play", "saves", "resets", "players", "banned"]) save(w);
+  saveRuns();
+  log("BANNED", p.name, "by", by || "?", "(account and everything kept for it deleted)");
+  return "";
+}
+function unbanName(name, by) {
+  const lc = String(name || "").toLowerCase();
+  if (!DB.banned.names[lc]) return false;
+  delete DB.banned.names[lc];
+  save("banned");
+  log("UNBANNED the username", lc, "by", by || "?");
+  return true;
+}
+// every board starts again from nothing: the scores, runs waiting for review, "Denied"
+// notes and playtime. Accounts and saved progress stay. Games going on now: a Wumpus
+// streak starts again from 0; Maze Man 2 and timed games stop counting (the games ask
+// for a new one by themselves).
+function wipeBoards(by) {
+  const n = Object.values(DB.boards).reduce((a, b) => a + Object.keys(b).length, 0);
+  DB.boards = {};
+  DB.denied = {};
+  for (const e of Object.values(DB.review.list)) dropReview(e);
+  DB.play = {};
+  for (const r of runs.values()) { r.streak = 0; r.recorded = false; }
+  for (const m of [mazeRuns, timedRuns]) for (const r of m.values()) if (!r.endedAt) { r.endedAt = now(); r.why = "wiped"; r.results = {}; r.denials = []; r.held = {}; }
+  for (const w of ["boards", "denied", "review", "play"]) save(w);
+  saveRuns();
+  log("ADMIN wiped every board (" + n + " scores) by", by || "?");
+  return n;
+}
 // A streak goes on the board once it ends (a death, leaving a round half-way, the page
 // closing, or left too long), not while it goes on: no live "on a streak".
 function endRun(r, why) {
@@ -1105,6 +1154,19 @@ async function handle(req, res) {
     const first = ranked(e.board, null).filter((r) => !p || r.id !== p.id)[0];
     return ok({ min: hiddenMin(e.board) || null, under: !!e.under || underMin(e.board, e.ms), first: !first || e.ms < first.s });
   }
+  // /ban and /unban in DASH (a DASH admin key)
+  if (p0 === "/api/ban" || p0 === "/api/unban") {
+    if (tooMany("reviewbad", ip, 5, 60000)) return fail(429, "Too many wrong keys. Wait a minute.");
+    const a = adminFor(b.admin);
+    if (!a) { over("reviewbad", ip, 5, 60000); return fail(403, "That isn't a DASH admin key."); }
+    const name = String(b.name || "").trim();
+    if (p0 === "/api/unban") return ok({ ok: true, text: unbanName(name, a.name) ? name + " can be used as a username again." : name + " isn't a banned username." });
+    const p = findPlayer(name);
+    if (!p) return fail(404, "There's no D&K account called " + name + ".");
+    const bad = banPlayer(p, a.name);
+    if (bad) return fail(403, bad);
+    return ok({ ok: true, text: "Banned " + p.name + ": their account and all its times are gone, and nobody can use that username again." });
+  }
   // a password reset request: see it, or approve or deny it (a DASH admin key)
   if (p0 === "/api/reset/info" || p0 === "/api/reset/decide") {
     if (tooMany("reviewbad", ip, 5, 60000)) return fail(429, "Too many wrong keys. Wait a minute.");
@@ -1297,8 +1359,18 @@ const admin = http.createServer(async (req, res) => {
     const q = String(url.searchParams.get("q") || "").toLowerCase();
     return reply(200, { players: Object.values(DB.players.list).filter((p) => !q || p.lc.includes(q)).slice(0, 200).map((p) => ({ name: p.name, at: p.at, pass: !!(p.pass || p.adminPass), hide: !!p.hide, devices: (p.keys || []).length })) });
   }
+  if (a === "/wipe") {
+    if (b.sure !== "WIPE") return reply(400, { error: "Send sure: WIPE." });
+    return reply(200, { ok: true, n: wipeBoards("dk-scores") });
+  }
+  if (a === "/unban") return reply(200, { ok: true, was: unbanName(b.name, "dk-scores") });
+  if (a === "/banned") return reply(200, { banned: Object.values(DB.banned.names) });
   const p = findPlayer(b.name);
   if (!p) return reply(404, { error: "No player called " + b.name });
+  if (a === "/ban") {
+    const bad = banPlayer(p, "dk-scores");
+    return bad ? reply(403, { error: bad }) : reply(200, { ok: true });
+  }
   if (a === "/rename") {
     const nn = String(b.to || "");
     const bad = nameProblem(nn);
