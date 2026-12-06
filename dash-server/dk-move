@@ -89,7 +89,7 @@ need_target() {
 # ---------------- check ----------------
 check() {
   step "This Pi ($(hostname))"
-  sudo -v || die "This needs sudo on this Pi."
+  sudo -n true 2>/dev/null || sudo -v || die "This needs sudo on this Pi."
   [ -r /etc/dash-party/setup.conf ] || sudo test -r /etc/dash-party/setup.conf || warn "No DASH Parkour party server here"
   sudo test -f /etc/dash-party/moved-to && warn "This Pi already handed over: $(sudo cat /etc/dash-party/moved-to)"
   local u; for u in $(moved_units); do ok "moves and runs there: $u"; done

@@ -1153,36 +1153,28 @@ test("DASH save files: 3 kept apart; one erased is erased on every device", asyn
   assert.strictEqual((await call("/api/save/erase", { game: "nope" }, k1)).code, 400);
 });
 
-test("DASH: times from before the leaderboards go on at log-in; dk-scores erase takes all DASH runs off", async () => {
+test("DASH: no times from before the leaderboards; dk-scores erase takes all DASH runs off", async () => {
   const k = (await call("/api/name", { name: "Old_Timer", pass: PW, mode: "create" })).j.key;
-  assert.strictEqual((await call("/api/dash/old", { times: [12000] })).code, 401);
-  // 1-1 and 1-3 (1-2 not played), and the save says the game is beaten
-  let r = await call("/api/dash/old", { times: [12000, 0, 25000], w: 1 }, k);
-  assert.deepStrictEqual(r.j, { recorded: ["dash-1", "dash-3"], shown: true });
-  let b = await call("/api/board/dash-1");
-  assert.ok(b.j.rows.some((x) => x.name === "Old_Timer" && x.s === 12000), "on the board, no review");
-  // sent again (another log-in): only a better time changes anything
-  r = await call("/api/dash/old", { times: [13000, 0, 24000] }, k);
-  assert.deepStrictEqual(r.j.recorded, ["dash-3"]);
-  // a run waiting for review and a "Denied" note
+  // everyone starts from zero: the old way in for a save's times is gone
+  assert.strictEqual((await call("/api/dash/old", { times: [12000, 0, 25000], w: 1 }, k)).code, 404);
   const p = Object.values(S.DB.players.list).find((x) => x.name === "Old_Timer");
+  assert.ok(!(S.DB.boards["dash-1"] || {})[p.id] && !p.dashWon);
+  // two times, a run waiting for review and a "Denied" note
+  S.DB.boards["dash-1"] = S.DB.boards["dash-1"] || {}; S.DB.boards["dash-3"] = S.DB.boards["dash-3"] || {};
+  S.DB.boards["dash-1"][p.id] = [12000, Date.now()]; S.DB.boards["dash-3"][p.id] = [25000, Date.now()];
   S.DB.review.list["oldTimerReview1"] = { id: "oldTimerReview1", board: "dash-2", ms: 15000, at: Date.now(), pid: p.id, rec: false, z: false, run: "" };
   S.DB.denied["dash-4"] = S.DB.denied["dash-4"] || {};
   S.DB.denied["dash-4"][p.id] = [900, Date.now(), "faster than the level allows"];
   S.DB.boards.wumpus = S.DB.boards.wumpus || {};
   S.DB.boards.wumpus[p.id] = [7, Date.now()];
-  r = await adm("/erase", { name: "Old_Timer" });
+  let r = await adm("/erase", { name: "Old_Timer" });
   assert.deepStrictEqual(r.j, { ok: true, n: 4 });
   assert.ok(!S.DB.boards["dash-1"][p.id] && !S.DB.boards["dash-3"][p.id]);
   assert.ok(!S.DB.review.list["oldTimerReview1"]);
   assert.ok(!S.DB.denied["dash-4"][p.id]);
   assert.ok(S.DB.boards.wumpus[p.id], "other games stay");
-  b = await call("/api/board/dash-total");
+  const b = await call("/api/board/dash-total");
   assert.ok(!b.j.rows.some((x) => x.name === "Old_Timer"));
-  // their old times don't come back
-  r = await call("/api/dash/old", { times: [12000, 14000, 25000] }, k);
-  assert.deepStrictEqual(r.j, { recorded: [], off: true });
-  assert.ok(!S.DB.boards["dash-1"][p.id]);
   assert.strictEqual((await adm("/erase", { name: "Nobody_Here" })).code, 404);
 });
 

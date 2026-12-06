@@ -717,24 +717,6 @@ async function handle(req, res) {
     log("save erased:", me.name, game);
     return ok({ v: v + 1, ep });
   }
-  // DASH Parkour times from before the leaderboards (the times a device's save had the first
-  // time this version ran there), sent at log-in: trusted, straight on the boards. Not after
-  // `dk-scores erase` for that player.
-  if (p0 === "/api/dash/old") {
-    if (!me) return fail(401, "Set a name first.");
-    if (over("dashold", "p" + me.id, 20, 3600000)) return fail(429, "Too many. Try again later.");
-    if (me.dashOldOff) return ok({ recorded: [], off: true });
-    const t = Array.isArray(b.times) ? b.times.slice(0, 16) : [];
-    const recorded = [];
-    t.forEach((x, i) => {
-      const ms = Math.round(Number(x) || 0);
-      if (ms > 0 && ms < 3600000 && record("dash-" + (i + 1), me, ms)) recorded.push("dash-" + (i + 1));
-    });
-    if (b.w) markWon(me);
-    if (recorded.length) log("DASH times from before the leaderboards:", me.name, recorded.join(" "));
-    return ok({ recorded, shown: !!me.dashWon });
-  }
-
   // ---- an account: make one ("create"), log in to one ("login"), or change your name ("rename") ----
   // (mode left out, as older pages send it: logs in to a name that exists, makes one that doesn't)
   if (p0 === "/api/name") {
@@ -1330,16 +1312,14 @@ const admin = http.createServer(async (req, res) => {
     return reply(200, { ok: true });
   }
   // all of a player's DASH Parkour runs: its boards' times, runs waiting for review, "Denied"
-  // notes (playtime, progress and the account stay). Their times from before the
-  // leaderboards aren't taken again.
+  // notes (playtime, progress and the account stay).
   if (a === "/erase") {
     let n = 0;
     for (const board of Object.keys(DB.boards)) if (/^dash-\d+$/.test(board) && DB.boards[board][p.id]) { delete DB.boards[board][p.id]; n++; }
     for (const e of Object.values(DB.review.list)) if (e.pid === p.id && /^dash-/.test(e.board)) { dropReview(e); n++; }
     for (const board of Object.keys(DB.denied)) if (/^dash-/.test(board) && DB.denied[board][p.id]) { delete DB.denied[board][p.id]; n++; }
     for (const r of timedRuns.values()) if (r.game === "dash" && r.pid === p.id) { r.results = {}; r.denials = []; r.held = {}; }
-    p.dashOldOff = now();
-    save("boards"); save("denied"); save("players");
+    save("boards"); save("denied");
     log("ADMIN erased the DASH runs of", p.name, "(" + n + ")");
     return reply(200, { ok: true, n });
   }

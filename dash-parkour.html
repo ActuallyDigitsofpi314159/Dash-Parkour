@@ -47313,7 +47313,6 @@ function program() {
     if (dkSync || DKV.id || loading || window.__dashBootHold || window.__dashFresh || !(window.DKScores && window.DKScores.sync)) {
       return;
     }
-    dkOldStart(); // (before the account's progress is combined in)
     dkSync = window.DKScores.sync(dashSyncGame(), {
       read: function () {
         return window.__dashFresh ? "" : generateSaveString();
@@ -47340,64 +47339,12 @@ function program() {
       }
     });
   };
-  // [v1.11] Times from before the leaderboards: the first time this version runs on a
-  // device, the times its save has are kept aside ("dashparkour-old-times", in ms, 1-1 to
-  // X-4). The first D&K account that logs in here gets them on the boards (trusted, sent
-  // at every log-in to it); a better time after that only counts as a timed run.
-  var dkOld = null;
-  var dkOldStart = function dkOldStart() {
-    if (dkOld) {
-      return;
-    }
-    var ls = window.localStorage;
-    try {
-      dkOld = JSON.parse(ls.getItem("dashparkour-old-times") || "null");
-      if (!dkOld || !dkOld.t) {
-        var t = [];
-        for (var i = 0; i < 16; i++) {
-          t.push(levelTimes[i] > 0 ? Math.round(levelTimes[i] * 1000 / 60) : 0);
-        }
-        dkOld = { t: t, w: lvlUnlock > 16 ? 1 : 0, at: Date.now() };
-        ls.setItem("dashparkour-old-times", JSON.stringify(dkOld));
-      }
-    } catch (e) {
-      dkOld = { t: [] };
-      return;
-    }
-    if (!dkOld.t.some(function (x) {
-      return x > 0;
-    })) {
-      return; // (none: nothing to send)
-    }
-    var last = "";
-    var send = function (pl, again) {
-      var who = pl ? pl.name.toLowerCase() : "";
-      if (!who || who === last && !again) {
-        last = who;
-        return;
-      }
-      last = who;
-      var mine = ls.getItem("dashparkour-old-claimed") || "";
-      if (mine && mine !== who) {
-        return; // (they went to the first account that logged in here)
-      }
-      window.DKScores.call("/dash/old", { times: dkOld.t, w: dkOld.w ? 1 : 0 }).then(function () {
-        try {
-          ls.setItem("dashparkour-old-claimed", who);
-        } catch (e) {}
-      }, function () {});
-    };
-    // (signed in already, and never sent for this account: now; then at each log-in)
-    var pl0 = window.DKScores.player;
-    if (pl0 && (ls.getItem("dashparkour-old-claimed") || "") !== pl0.name.toLowerCase()) {
-      send(pl0, true);
-    } else {
-      last = pl0 ? pl0.name.toLowerCase() : "";
-    }
-    window.DKScores.on(function (pl) {
-      send(pl, false);
-    });
-  };
+  // (Times from before the leaderboards don't go on them: everyone starts from zero. A
+  // test version kept them aside on the device: gone.)
+  try {
+    window.localStorage.removeItem("dashparkour-old-times");
+    window.localStorage.removeItem("dashparkour-old-claimed");
+  } catch (e) {}
   // [v1.11] On the website the multiplayer name is the D&K username (one name in every D&K
   // game, and on the leaderboards): the name field and "What's your name?" open the D&K
   // name box instead (with the name you had in it).

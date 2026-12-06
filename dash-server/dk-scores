@@ -71,7 +71,7 @@ case "${1:-}" in
     printf '%s' "Erase ALL of $2's DASH Parkour runs (times on every DASH board, runs waiting for review, Denied notes)? Type the name again: "
     read -r again
     [ "$(printf '%s' "$again" | tr 'A-Z' 'a-z')" = "$(printf '%s' "$2" | tr 'A-Z' 'a-z')" ] || { echo "Not erased (the names don't match)."; exit 1; }
-    post /erase "$(js "$2" "" "" '{name: $a}')" && echo "${G}Erased $2's DASH runs.${N} (Their times from before the leaderboards won't come back at log-in.)" ;;
+    post /erase "$(js "$2" "" "" '{name: $a}')" && echo "${G}Erased $2's DASH runs.${N}" ;;
   remove) [ $# -ge 3 ] || { echo "Use: dk-scores remove BOARD NAME"; exit 1; }; post /remove "$(js "$2" "$3" "" '{board: $a, name: $b}')" && echo "${G}Removed $3's score from $2.${N}" ;;
   min)
     if [ $# -lt 2 ]; then

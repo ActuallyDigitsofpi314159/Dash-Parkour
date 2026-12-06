@@ -115,7 +115,7 @@ run() { # (as root) take tonight's copy
 setup() { # (as the setup user, who reaches the new Pi with dk-move's key)
   local t="$1" user="${1%@*}" host="${1#*@}" pub body name
   case "$t" in *@*) ;; *) die "Use: dk-backup setup USER@NEWPI (for example dk@192.168.1.50)" ;; esac
-  sudo -v || die "This needs sudo."
+  sudo -n true 2>/dev/null || sudo -v || die "This needs sudo."
   local mk=(-o BatchMode=yes -o ConnectTimeout=12 -o StrictHostKeyChecking=accept-new)
   [ -f "$HOME/.ssh/dk-move_ed25519" ] && mk+=(-i "$HOME/.ssh/dk-move_ed25519")
   ssh "${mk[@]}" "$t" "test -x /usr/local/bin/dk-backup" || die "Can't reach $t, or it has no dk-backup yet (dk-move prepare $t puts it there)."
