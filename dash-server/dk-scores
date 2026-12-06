@@ -18,6 +18,9 @@
 #   dk-scores unhide NAME        show them again
 #   dk-scores remove BOARD NAME  take a player's score off a board (dash-play: all of
 #                                their DASH playtime)
+#   dk-scores erase NAME         erase all of a player's DASH runs: every DASH time on the
+#                                boards, runs waiting for review, "Denied" notes (asks
+#                                for the name again; playtime, progress and the account stay)
 #   dk-scores min                DASH's real minimum per level (kept on this Pi only)
 #   dk-scores min LEVEL TIME     set one (LEVEL 1-1 to X-4, TIME 12.34 or 1:02.34, 0 clears
 #                                it): a faster time waits for review, flagged
@@ -64,6 +67,11 @@ case "${1:-}" in
   rename) [ $# -ge 3 ] || { echo "Use: dk-scores rename NAME NEW"; exit 1; }; post /rename "$(js "$2" "$3" "" '{name: $a, to: $b}')" && echo "${G}Renamed $2 to $3.${N}" ;;
   hide) [ $# -ge 2 ] || { echo "Use: dk-scores hide NAME"; exit 1; }; post /hide "$(js "$2" "" "" '{name: $a, on: true}')" && echo "${G}$2 is hidden${N} (their scores only show to themselves)." ;;
   unhide) [ $# -ge 2 ] || { echo "Use: dk-scores unhide NAME"; exit 1; }; post /hide "$(js "$2" "" "" '{name: $a, on: false}')" && echo "${G}$2 shows again.${N}" ;;
+  erase) [ $# -ge 2 ] || { echo "Use: dk-scores erase NAME"; exit 1; }
+    printf '%s' "Erase ALL of $2's DASH Parkour runs (times on every DASH board, runs waiting for review, Denied notes)? Type the name again: "
+    read -r again
+    [ "$(printf '%s' "$again" | tr 'A-Z' 'a-z')" = "$(printf '%s' "$2" | tr 'A-Z' 'a-z')" ] || { echo "Not erased (the names don't match)."; exit 1; }
+    post /erase "$(js "$2" "" "" '{name: $a}')" && echo "${G}Erased $2's DASH runs.${N} (Their times from before the leaderboards won't come back at log-in.)" ;;
   remove) [ $# -ge 3 ] || { echo "Use: dk-scores remove BOARD NAME"; exit 1; }; post /remove "$(js "$2" "$3" "" '{board: $a, name: $b}')" && echo "${G}Removed $3's score from $2.${N}" ;;
   min)
     if [ $# -lt 2 ]; then
@@ -80,5 +88,5 @@ case "${1:-}" in
     case "$3" in *:*) shown="$3" ;; *) shown="${3}s" ;; esac
     post /min "$(js "dash-$n" "$ms" "" '{board: $a, ms: ($b | tonumber)}')" && { [ "$ms" = 0 ] && echo "${G}$lv has no minimum now.${N}" || echo "${G}$lv's minimum is $shown.${N} (It's kept on this Pi only.)"; } ;;
   log) journalctl -u dk-scores -f -n 40 --no-pager ;;
-  *) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *) sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//' ;;
 esac

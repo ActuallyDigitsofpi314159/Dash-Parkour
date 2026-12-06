@@ -47305,19 +47305,97 @@ function program() {
     achToastOn = toastWas;
     try {
       MOBILE.lastSave = generateSaveString();
-      window.localStorage.setItem("dashparkour-save-code", MOBILE.lastSave);
+      dashStoreSave(MOBILE.lastSave);
     } catch (e) {}
   };
-  // (started once the game and its save are loaded)
+  // (started once the game and its save are loaded) [v1.11] each save file on its own
   var dkSaveTick = function dkSaveTick() {
     if (dkSync || DKV.id || loading || window.__dashBootHold || window.__dashFresh || !(window.DKScores && window.DKScores.sync)) {
       return;
     }
-    dkSync = window.DKScores.sync("dash", {
+    dkOldStart(); // (before the account's progress is combined in)
+    dkSync = window.DKScores.sync(dashSyncGame(), {
       read: function () {
         return window.__dashFresh ? "" : generateSaveString();
       },
-      merge: dkSaveMerge
+      merge: dkSaveMerge,
+      // erased on another device since this one last had it: this file starts over here too
+      ep: function (ep) {
+        var pl = window.DKScores.player,
+          who = pl ? pl.name.toLowerCase() : "",
+          n = dashFileNo(),
+          rec = dashEps()[n];
+        if (rec && rec.n === who && ep > rec.ep) {
+          dashEpSet(n, who, ep);
+          try {
+            window.localStorage.removeItem(dashSaveKey(n));
+          } catch (e) {}
+          dashRestart();
+          return true;
+        }
+        if (!rec || rec.n !== who || rec.ep !== ep) {
+          dashEpSet(n, who, ep);
+        }
+        return false;
+      }
+    });
+  };
+  // [v1.11] Times from before the leaderboards: the first time this version runs on a
+  // device, the times its save has are kept aside ("dashparkour-old-times", in ms, 1-1 to
+  // X-4). The first D&K account that logs in here gets them on the boards (trusted, sent
+  // at every log-in to it); a better time after that only counts as a timed run.
+  var dkOld = null;
+  var dkOldStart = function dkOldStart() {
+    if (dkOld) {
+      return;
+    }
+    var ls = window.localStorage;
+    try {
+      dkOld = JSON.parse(ls.getItem("dashparkour-old-times") || "null");
+      if (!dkOld || !dkOld.t) {
+        var t = [];
+        for (var i = 0; i < 16; i++) {
+          t.push(levelTimes[i] > 0 ? Math.round(levelTimes[i] * 1000 / 60) : 0);
+        }
+        dkOld = { t: t, w: lvlUnlock > 16 ? 1 : 0, at: Date.now() };
+        ls.setItem("dashparkour-old-times", JSON.stringify(dkOld));
+      }
+    } catch (e) {
+      dkOld = { t: [] };
+      return;
+    }
+    if (!dkOld.t.some(function (x) {
+      return x > 0;
+    })) {
+      return; // (none: nothing to send)
+    }
+    var last = "";
+    var send = function (pl, again) {
+      var who = pl ? pl.name.toLowerCase() : "";
+      if (!who || who === last && !again) {
+        last = who;
+        return;
+      }
+      last = who;
+      var mine = ls.getItem("dashparkour-old-claimed") || "";
+      if (mine && mine !== who) {
+        return; // (they went to the first account that logged in here)
+      }
+      window.DKScores.call("/dash/old", { times: dkOld.t, w: dkOld.w ? 1 : 0 }).then(function () {
+        try {
+          ls.setItem("dashparkour-old-claimed", who);
+        } catch (e) {}
+      }, function () {});
+    };
+    // (signed in already, and never sent for this account: now; then at each log-in)
+    var pl0 = window.DKScores.player;
+    if (pl0 && (ls.getItem("dashparkour-old-claimed") || "") !== pl0.name.toLowerCase()) {
+      send(pl0, true);
+    } else {
+      last = pl0 ? pl0.name.toLowerCase() : "";
+    }
+    window.DKScores.on(function (pl) {
+      send(pl, false);
     });
   };
   // [v1.11] On the website the multiplayer name is the D&K username (one name in every D&K
@@ -63713,6 +63791,67 @@ function program() {
     arcAlign(__p.LEFT);
     __p.popStyle();
   };
+  // [v1.11] 3 save files. The save code panel (at the start: "Save files / Save code"; the
+  // title screen's LOAD SAVE; Settings) shows them: another one starts the page again with
+  // it. Each is kept with the D&K account on its own (dash, dash2, dash3), and erasing one
+  // erases it on every device signed in to the account (the server counts the erases).
+  var dashFileNo = function dashFileNo() {
+    return window.__dashFile || 1;
+  };
+  var dashSaveKey = function dashSaveKey(n) {
+    n = n || dashFileNo();
+    return n > 1 ? "dashparkour-save-code-" + n : "dashparkour-save-code";
+  };
+  var dashSyncGame = function dashSyncGame(n) {
+    n = n || dashFileNo();
+    return n > 1 ? "dash" + n : "dash";
+  };
+  var dashStoreSave = function dashStoreSave(code) {
+    try {
+      window.localStorage.setItem(dashSaveKey(), code);
+      if (dashFileNo() === 1) {
+        window.localStorage.setItem("dashparkour-save-top", String(window.__dashTopSave || ""));
+      }
+    } catch (e) {}
+  };
+  // each file's erase count, as last seen on the account it was kept with: { "2": { n, ep } }
+  var dashEps = function dashEps() {
+    try {
+      return JSON.parse(window.localStorage.getItem("dashparkour-file-ep") || "{}") || {};
+    } catch (e) {
+      return {};
+    }
+  };
+  var dashEpSet = function dashEpSet(n, who, ep) {
+    var all = dashEps();
+    all[n] = { n: who, ep: ep };
+    try {
+      window.localStorage.setItem("dashparkour-file-ep", JSON.stringify(all));
+    } catch (e) {}
+  };
+  // the page starts again (with the file now picked; nothing saves on the way out)
+  var dashRestart = function dashRestart() {
+    window.__dashFresh = true;
+    window.setTimeout(function () {
+      window.location.replace(String(window.location.href).replace(/#.*$/, ""));
+    }, 300);
+  };
+  // how far a file is: "Empty", "At 2-3", "Beaten"
+  var dashFileLine = function dashFileLine(code) {
+    var d = null;
+    try {
+      d = code ? decodeAnySave(code) : null;
+    } catch (e) {}
+    if (!d) {
+      return "Empty";
+    }
+    var u = Math.max(1, Math.floor(+d.lvlUnlock || 1));
+    if (u > 16 || d.allAreasComplete) {
+      return "Beaten";
+    }
+    var i = Math.min(u, 16) - 1;
+    return "At " + ["1", "2", "3", "X"][i >> 2] + "-" + (i % 4 + 1);
+  };
   var dashLoadSavePanel = function dashLoadSavePanel() {
     sfx("click");
     var box = document.getElementById("dash-load-box");
@@ -63721,7 +63860,10 @@ function program() {
       box.id = "dash-load-box";
       box.setAttribute("data-dash-box", "save");
       box.style.cssText = "position:fixed;inset:0;z-index:60;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.6);" + "font:15px 'Trebuchet MS',Arial,sans-serif;color:#000;padding:12px;box-sizing:border-box";
-      box.innerHTML = '<div data-dash-box="save" style="box-sizing:border-box;width:min(440px,100%);background:#fff;border:6px solid #000;border-radius:24px;padding:18px 20px;box-shadow:10px 10px 0 #0003;text-align:left">' + '<div data-dash-box="save" style="font-weight:900;font-size:22px;letter-spacing:2px;color:#f00;text-align:center;margin-bottom:10px">LOAD SAVE CODE</div>' + '<textarea data-dash-box="save" spellcheck="false" autocomplete="off" autocapitalize="off" autocorrect="off" placeholder="Paste a save code here." style="display:block;box-sizing:border-box;width:100%;min-height:90px;padding:9px 10px;border:3px solid #000;border-radius:14px;background:#f4fdff;color:#000;font:16px/1.35 ui-monospace,Menlo,Consolas,monospace;resize:vertical;-webkit-user-select:text;user-select:text;outline:none"></textarea>' + '<div data-dash-box="save" class="dlb-msg" style="min-height:1.3em;margin:8px 0 0;font-size:13px;color:#555">This replaces the progress on this device with the code\'s. (COPY yours first to keep it.)</div>' + '<div data-dash-box="save" style="display:flex;gap:8px;margin-top:12px">' + '<button data-dash-box="save" class="dlb-paste" type="button" style="flex:1;padding:9px 6px;border:4px solid #000;border-radius:14px;background:#fff;font:800 15px \'Trebuchet MS\',Arial,sans-serif;cursor:pointer">PASTE</button>' + '<button data-dash-box="save" class="dlb-cancel" type="button" style="flex:1;padding:9px 6px;border:4px solid #000;border-radius:14px;background:#fff;font:800 15px \'Trebuchet MS\',Arial,sans-serif;cursor:pointer">CANCEL</button>' + '<button data-dash-box="save" class="dlb-load" type="button" style="flex:1.3;padding:9px 6px;border:4px solid #000;border-radius:14px;background:#f00;color:#fff;font:800 15px \'Trebuchet MS\',Arial,sans-serif;cursor:pointer">LOAD</button>' + "</div>" + '<button data-dash-box="save" class="dlb-fresh" type="button" style="display:block;width:100%;margin-top:12px;padding:8px 6px;border:3px solid #c00;border-radius:14px;background:#fff;color:#c00;font:800 14px \'Trebuchet MS\',Arial,sans-serif;cursor:pointer">START FRESH (erase everything on this device)</button>' + "</div>";
+      var fileBtn = function (n) {
+        return '<button data-dash-box="save" class="dlb-file" data-n="' + n + '" type="button" style="flex:1;min-width:0;padding:8px 4px 7px;border:4px solid #000;border-radius:14px;background:#fff;color:#000;font:800 15px \'Trebuchet MS\',Arial,sans-serif;cursor:pointer;line-height:1.15">' + "FILE " + n + '<span data-dash-box="save" class="dlb-sum" style="display:block;margin-top:3px;font-size:12px;font-weight:700;color:#555;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"></span></button>';
+      };
+      box.innerHTML = '<div data-dash-box="save" style="box-sizing:border-box;width:min(440px,100%);max-height:100%;overflow:auto;background:#fff;border:6px solid #000;border-radius:24px;padding:18px 20px;box-shadow:10px 10px 0 #0003;text-align:left">' + '<div data-dash-box="save" style="font-weight:900;font-size:22px;letter-spacing:2px;color:#f00;text-align:center;margin-bottom:10px">SAVE FILES</div>' + '<div data-dash-box="save" style="display:flex;gap:8px">' + fileBtn(1) + fileBtn(2) + fileBtn(3) + "</div>" + '<div data-dash-box="save" class="dlb-fmsg" style="min-height:1.3em;margin:7px 0 0;font-size:13px;color:#555"></div>' + '<div data-dash-box="save" style="font-weight:900;font-size:22px;letter-spacing:2px;color:#f00;text-align:center;margin:12px 0 10px;padding-top:12px;border-top:3px solid #000">LOAD SAVE CODE</div>' + '<textarea data-dash-box="save" spellcheck="false" autocomplete="off" autocapitalize="off" autocorrect="off" placeholder="Paste a save code here." style="display:block;box-sizing:border-box;width:100%;min-height:90px;padding:9px 10px;border:3px solid #000;border-radius:14px;background:#f4fdff;color:#000;font:16px/1.35 ui-monospace,Menlo,Consolas,monospace;resize:vertical;-webkit-user-select:text;user-select:text;outline:none"></textarea>' + '<div data-dash-box="save" class="dlb-msg" style="min-height:1.3em;margin:8px 0 0;font-size:13px;color:#555">This replaces the progress on this device with the code\'s. (COPY yours first to keep it.)</div>' + '<div data-dash-box="save" style="display:flex;gap:8px;margin-top:12px">' + '<button data-dash-box="save" class="dlb-paste" type="button" style="flex:1;padding:9px 6px;border:4px solid #000;border-radius:14px;background:#fff;font:800 15px \'Trebuchet MS\',Arial,sans-serif;cursor:pointer">PASTE</button>' + '<button data-dash-box="save" class="dlb-cancel" type="button" style="flex:1;padding:9px 6px;border:4px solid #000;border-radius:14px;background:#fff;font:800 15px \'Trebuchet MS\',Arial,sans-serif;cursor:pointer">CANCEL</button>' + '<button data-dash-box="save" class="dlb-load" type="button" style="flex:1.3;padding:9px 6px;border:4px solid #000;border-radius:14px;background:#f00;color:#fff;font:800 15px \'Trebuchet MS\',Arial,sans-serif;cursor:pointer">LOAD</button>' + "</div>" + '<button data-dash-box="save" class="dlb-fresh" type="button" style="display:block;width:100%;margin-top:12px;padding:8px 6px;border:3px solid #c00;border-radius:14px;background:#fff;color:#c00;font:800 14px \'Trebuchet MS\',Arial,sans-serif;cursor:pointer"></button>' + "</div>";
       document.body.appendChild(box);
       var ta = box.querySelector("textarea");
       var msg = box.querySelector(".dlb-msg");
@@ -63768,37 +63910,82 @@ function program() {
           say("Paste into the box (Ctrl+V or Cmd+V, or hold and Paste).", true);
         }
       };
-      // [v1.9] start fresh: like the very first time on this device (two presses)
+      // [v1.11] another file: the page starts again with it (this one is kept as it is)
+      var fmsg = box.querySelector(".dlb-fmsg");
+      var fsay = function (t, bad) {
+        fmsg.textContent = t;
+        fmsg.style.color = bad ? "#c00" : "#555";
+        fmsg.style.fontWeight = bad ? "700" : "400";
+      };
+      box.fsay = fsay;
+      [].forEach.call(box.querySelectorAll(".dlb-file"), function (b) {
+        b.onclick = function () {
+          var n = +b.getAttribute("data-n");
+          if (n === dashFileNo()) {
+            fsay("You're playing File " + n + ".", false);
+            return;
+          }
+          if (MP.active) {
+            fsay("Leave the party first, then change files.", true);
+            return;
+          }
+          try {
+            dashStoreSave(generateSaveString());
+            window.localStorage.setItem("dashparkour-file", String(n));
+          } catch (e) {
+            fsay("This browser won't keep save files.", true);
+            return;
+          }
+          if (dkSync) {
+            dkSync.now(); // (this file's latest, to the D&K account)
+          }
+          sfx("click");
+          fsay("Opening File " + n + "...", false);
+          dashRestart();
+        };
+      });
+      // [v1.11] start this file over (two presses): its progress, on this device and (signed
+      // in) on every device signed in to the D&K account. Leaderboard times stay.
       var fresh = box.querySelector(".dlb-fresh");
       fresh.onclick = function () {
+        var n = dashFileNo();
+        var pl = window.DKScores && window.DKScores.player;
         if (!(box.freshAt && Date.now() - box.freshAt < 6000)) {
           box.freshAt = Date.now();
-          fresh.textContent = "PRESS AGAIN TO ERASE EVERYTHING";
+          fresh.textContent = "PRESS AGAIN TO ERASE FILE " + n;
           fresh.style.background = "#c00";
           fresh.style.color = "#fff";
-          say("This erases all your progress on this device: levels, coins, skins, achievements and settings. COPY your save code first if you might want it back.", true);
+          say("This erases File " + n + ": its levels, coins, skins, achievements and settings" + (pl ? ", on every device signed in to " + pl.name : " on this device") + ". COPY its save code first if you might want it back.", true);
           return;
         }
-        window.__dashFresh = true; // (nothing saves it back on the way out)
-        try {
-          var gone = [];
-          for (var i = 0; i < window.localStorage.length; i++) {
-            var k = window.localStorage.key(i);
-            // (the device's random id and admin keys stay)
-            if (k && /^dashparkour-/.test(k) && !/^dashparkour-(device|admin|mod-key)$/.test(k)) {
-              gone.push(k);
+        if (MP.active) {
+          say("Leave the party first, then erase it.", true);
+          return;
+        }
+        var gone = function () {
+          try {
+            window.localStorage.removeItem(dashSaveKey(n));
+            if (n === 1) {
+              window.localStorage.removeItem("dashparkour-save-top");
             }
-          }
-          gone.forEach(function (k) {
-            window.localStorage.removeItem(k);
-          });
-          window.sessionStorage.clear();
-        } catch (e) {}
-        say("Starting fresh...", false);
-        window.setTimeout(function () {
-          var u = String(window.location.href).replace(/#.*$/, "");
-          window.location.replace(u);
-        }, 300);
+          } catch (e) {}
+          say("File " + n + " erased. Starting it fresh...", false);
+          dashRestart();
+        };
+        if (!pl) {
+          gone();
+          return;
+        }
+        fresh.disabled = true;
+        say("Erasing...", false);
+        var who = pl.name.toLowerCase();
+        (dkSync ? dkSync.erase() : window.DKScores.call("/save/erase", { game: dashSyncGame(n) })).then(function (j) {
+          dashEpSet(n, who, j.ep);
+          gone();
+        }, function (e) {
+          fresh.disabled = false;
+          say("Not erased: " + (e && e.error ? e.error : "the D&K server can't be reached.") + " Try again.", true);
+        });
       };
       box.querySelector(".dlb-load").onclick = function () {
         var code = dashSaveCodeOf(ta.value);
@@ -63817,8 +64004,7 @@ function program() {
         achResyncNew();
         try {
           MOBILE.lastSave = generateSaveString();
-          window.localStorage.setItem("dashparkour-save-code", MOBILE.lastSave);
-          window.localStorage.setItem("dashparkour-save-top", String(window.__dashTopSave || ""));
+          dashStoreSave(MOBILE.lastSave);
         } catch (e) {}
         if (dkSync) {
           dkSync.pull(); // [v1.11] the D&K username's saved progress is combined in again
@@ -63832,10 +64018,12 @@ function program() {
     }
     box.style.display = "flex";
     box.freshAt = 0;
-    box.querySelector(".dlb-fresh").textContent = "START FRESH (erase everything on this device)";
+    box.querySelector(".dlb-fresh").disabled = false;
+    box.querySelector(".dlb-fresh").textContent = "ERASE FILE " + dashFileNo() + " (start it fresh)";
     box.querySelector(".dlb-fresh").style.background = "#fff";
     box.querySelector(".dlb-fresh").style.color = "#c00";
-    box.querySelector(".dlb-msg").textContent = "This replaces the progress on this device with the code's. (COPY yours first to keep it.)";
+    box.querySelector(".dlb-msg").textContent = "This replaces File " + dashFileNo() + "'s progress with the code's. (COPY yours first to keep it.)";
+    dashFilesDraw(box);
     box.querySelector(".dlb-msg").style.color = "#555";
     box.querySelector(".dlb-msg").style.fontWeight = "400";
     var t0 = box.querySelector("textarea");
@@ -63846,6 +64034,33 @@ function program() {
   };
   window.__dashLoadSave = function () {
     dashLoadSavePanel();
+  };
+  // the files in the panel: how far each is (this device's copy; signed in, the D&K
+  // account's when this device has none)
+  var dashFilesDraw = function dashFilesDraw(box) {
+    var cur = dashFileNo();
+    var pl = window.DKScores && window.DKScores.player;
+    box.fsay(pl ? "Kept with " + pl.name + ", on every device signed in." : "Kept on this device. Log in to keep them with your D&K account.", false);
+    [].forEach.call(box.querySelectorAll(".dlb-file"), function (b) {
+      var n = +b.getAttribute("data-n");
+      var on = n === cur;
+      var code = "";
+      try {
+        code = on ? generateSaveString() : window.localStorage.getItem(dashSaveKey(n)) || "";
+      } catch (e) {}
+      var sum = b.querySelector(".dlb-sum");
+      sum.textContent = (on ? "Playing: " : "") + dashFileLine(code);
+      b.style.background = on ? "#f00" : "#fff";
+      b.style.color = on ? "#fff" : "#000";
+      sum.style.color = on ? "#fff" : "#555";
+      if (!on && !code && pl) {
+        window.DKScores.call("/save/" + dashSyncGame(n)).then(function (j) {
+          if (j && j.data && b.isConnected) {
+            sum.textContent = dashFileLine(j.data);
+          }
+        }, function () {});
+      }
+    });
   };
   // Every time the save code changes it is stored on this device, so the
   // start screen already has your latest progress next time (with the code it
@@ -63871,10 +64086,7 @@ function program() {
       return;
     }
     MOBILE.lastSave = code;
-    try {
-      window.localStorage.setItem("dashparkour-save-code", code);
-      window.localStorage.setItem("dashparkour-save-top", String(window.__dashTopSave || ""));
-    } catch (e) {}
+    dashStoreSave(code);
     if (dkSync) {
       dkSync.changed(); // [v1.11] (sent with the D&K username within 10 seconds)
     }
@@ -65801,7 +66013,7 @@ function program() {
       __p.println('save code: \nvar savecodeversion1point1 = "' + printedCode + '";');
       // [v5] also remember it on this device (the start screen loads it next time)
       try {
-        window.localStorage.setItem("dashparkour-save-code", printedCode);
+        window.localStorage.setItem(dashSaveKey(), printedCode);
         if (typeof mpChatLine === "function") {
           mpChatLine("", "Save code printed to the console and remembered on this device.", -1);
         }
@@ -65853,7 +66065,14 @@ window.__dashParkourBootPromise = runPJS(program);
   var saveCodeField = document.getElementById("save-code-field");
   var saveCodeStatus = document.getElementById("save-code-status");
   var startButton = document.getElementById("start-game");
-  var saveCodeStorageKey = "dashparkour-save-code";
+  // [v1.11] 3 save files: the one this device plays (picked in the game's save code panel,
+  // which starts the page again with it). File 1 is the progress it always had.
+  var dashFileNo = 1;
+  try {
+    dashFileNo = Math.min(3, Math.max(1, parseInt(window.localStorage.getItem("dashparkour-file"), 10) || 1));
+  } catch (error) {}
+  window.__dashFile = dashFileNo;
+  var saveCodeStorageKey = dashFileNo > 1 ? "dashparkour-save-code-" + dashFileNo : "dashparkour-save-code";
   var frame = window.requestAnimationFrame || function(callback) {
     return window.setTimeout(callback, 16);
   };
@@ -65918,7 +66137,7 @@ window.__dashParkourBootPromise = runPJS(program);
   function persistSaveCode() {
     try {
       window.localStorage.setItem(saveCodeStorageKey, saveCodeField.value);
-      window.localStorage.setItem("dashparkour-save-top", window.__dashTopSave || "");
+      if (dashFileNo === 1) window.localStorage.setItem("dashparkour-save-top", window.__dashTopSave || "");
       showSaveCodeStatus("Save code stored on this device.", false);
       return true;
     } catch (error) {
@@ -65947,7 +66166,7 @@ window.__dashParkourBootPromise = runPJS(program);
     storedSaveCode = window.localStorage.getItem(saveCodeStorageKey);
     storedTop = window.localStorage.getItem("dashparkour-save-top");
   } catch (error) {}
-  if (topCode && !(storedSaveCode && storedTop === topCode)) {
+  if (topCode && dashFileNo === 1 && !(storedSaveCode && storedTop === topCode)) {
     saveCodeField.value = topCode;
     showSaveCodeStatus("Save code loaded from savecodeversion1point1 at the top of the file.", false);
   } else if (storedSaveCode) {
@@ -66231,7 +66450,7 @@ window.__dashParkourBootPromise = runPJS(program);
     var b = document.createElement("button");
     b.id = "dash-start-load";
     b.type = "button";
-    b.textContent = "Save code / Start fresh";
+    b.textContent = "Save files / Save code (File " + (window.__dashFile || 1) + ")";
     b.style.cssText = "position:fixed;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);z-index:20;padding:10px 18px;border:4px solid #000;border-radius:14px;background:#0078c8;color:#fff;font:800 16px 'Trebuchet MS',Arial,sans-serif;cursor:pointer;box-shadow:0 4px 0 #000";
     b.onclick = function () {
       if (window.__dashLoadSave) window.__dashLoadSave();

@@ -1113,11 +1113,11 @@ test("saved progress: the same on every device with the name, never overwritten 
   assert.strictEqual((await call("/api/save/dash")).code, 401);
   let r = await call("/api/name", { name: "Two_Devices", pass: "pass1234" });
   const k1 = r.j.key;
-  assert.deepStrictEqual((await call("/api/save/dash", undefined, k1)).j, { data: null, v: 0 });
+  assert.deepStrictEqual((await call("/api/save/dash", undefined, k1)).j, { data: null, v: 0, ep: 0 });
   assert.strictEqual((await call("/api/save", { game: "dash", data: "uuuuAAAA", base: 0 }, k1)).j.v, 1);
   // the second device signs in: it gets the first one's save
   const k2 = (await call("/api/name", { name: "Two_Devices", pass: "pass1234" }, undefined, "10.9.9.9")).j.key;
-  assert.deepStrictEqual((await call("/api/save/dash", undefined, k2)).j, { data: "uuuuAAAA", v: 1 });
+  assert.deepStrictEqual((await call("/api/save/dash", undefined, k2)).j, { data: "uuuuAAAA", v: 1, ep: 0 });
   assert.strictEqual((await call("/api/save", { game: "dash", data: "uuuuBBBB", base: 1 }, k2)).j.v, 2);
   // the first device, still on version 1: told about version 2 instead (to combine them)
   r = await call("/api/save", { game: "dash", data: "uuuuCCCC", base: 1 }, k1);
@@ -1128,6 +1128,62 @@ test("saved progress: the same on every device with the name, never overwritten 
   assert.strictEqual((await call("/api/save", { game: "maze", data: "x".repeat(600), base: 0 }, k1)).code, 400);
   assert.strictEqual((await call("/api/save", { game: "nope", data: "x", base: 0 }, k1)).code, 400);
   assert.strictEqual((await call("/api/save", { game: "maze", data: "12", base: 0 }, k1)).j.v, 1);
+});
+
+test("DASH save files: 3 kept apart; one erased is erased on every device", async () => {
+  const k1 = (await call("/api/name", { name: "Three_Files", pass: PW, mode: "create" })).j.key;
+  const k2 = (await call("/api/name", { name: "Three_Files", pass: PW, mode: "login" }, undefined, "10.9.9.8")).j.key;
+  assert.strictEqual((await call("/api/save", { game: "dash", data: "file-one", base: 0 }, k1)).j.v, 1);
+  assert.strictEqual((await call("/api/save", { game: "dash2", data: "file-two", base: 0 }, k1)).j.v, 1);
+  assert.strictEqual((await call("/api/save", { game: "dash3", data: "file-three", base: 0 }, k1)).j.v, 1);
+  assert.strictEqual((await call("/api/save/dash2", undefined, k2)).j.data, "file-two");
+  // the first device erases file 2: the other one, saving on top of what it had, is told
+  // it was erased (ep 1), so it drops its copy
+  assert.deepStrictEqual((await call("/api/save/erase", { game: "dash2" }, k1)).j, { v: 2, ep: 1 });
+  const r = await call("/api/save", { game: "dash2", data: "file-two-more", base: 1 }, k2);
+  assert.strictEqual(r.code, 409);
+  assert.deepStrictEqual([r.j.data, r.j.v, r.j.ep], [null, 2, 1]);
+  assert.deepStrictEqual((await call("/api/save/dash2", undefined, k2)).j, { data: null, v: 2, ep: 1 });
+  // played again from the start: kept with the erase count
+  assert.deepStrictEqual((await call("/api/save", { game: "dash2", data: "new-two", base: 2 }, k2)).j, { v: 3, ep: 1 });
+  // the other files are untouched
+  assert.strictEqual((await call("/api/save/dash", undefined, k2)).j.data, "file-one");
+  assert.strictEqual((await call("/api/save/dash3", undefined, k2)).j.data, "file-three");
+  assert.strictEqual((await call("/api/save/erase", { game: "dash" })).code, 401);
+  assert.strictEqual((await call("/api/save/erase", { game: "nope" }, k1)).code, 400);
+});
+
+test("DASH: times from before the leaderboards go on at log-in; dk-scores erase takes all DASH runs off", async () => {
+  const k = (await call("/api/name", { name: "Old_Timer", pass: PW, mode: "create" })).j.key;
+  assert.strictEqual((await call("/api/dash/old", { times: [12000] })).code, 401);
+  // 1-1 and 1-3 (1-2 not played), and the save says the game is beaten
+  let r = await call("/api/dash/old", { times: [12000, 0, 25000], w: 1 }, k);
+  assert.deepStrictEqual(r.j, { recorded: ["dash-1", "dash-3"], shown: true });
+  let b = await call("/api/board/dash-1");
+  assert.ok(b.j.rows.some((x) => x.name === "Old_Timer" && x.s === 12000), "on the board, no review");
+  // sent again (another log-in): only a better time changes anything
+  r = await call("/api/dash/old", { times: [13000, 0, 24000] }, k);
+  assert.deepStrictEqual(r.j.recorded, ["dash-3"]);
+  // a run waiting for review and a "Denied" note
+  const p = Object.values(S.DB.players.list).find((x) => x.name === "Old_Timer");
+  S.DB.review.list["oldTimerReview1"] = { id: "oldTimerReview1", board: "dash-2", ms: 15000, at: Date.now(), pid: p.id, rec: false, z: false, run: "" };
+  S.DB.denied["dash-4"] = S.DB.denied["dash-4"] || {};
+  S.DB.denied["dash-4"][p.id] = [900, Date.now(), "faster than the level allows"];
+  S.DB.boards.wumpus = S.DB.boards.wumpus || {};
+  S.DB.boards.wumpus[p.id] = [7, Date.now()];
+  r = await adm("/erase", { name: "Old_Timer" });
+  assert.deepStrictEqual(r.j, { ok: true, n: 4 });
+  assert.ok(!S.DB.boards["dash-1"][p.id] && !S.DB.boards["dash-3"][p.id]);
+  assert.ok(!S.DB.review.list["oldTimerReview1"]);
+  assert.ok(!S.DB.denied["dash-4"][p.id]);
+  assert.ok(S.DB.boards.wumpus[p.id], "other games stay");
+  b = await call("/api/board/dash-total");
+  assert.ok(!b.j.rows.some((x) => x.name === "Old_Timer"));
+  // their old times don't come back
+  r = await call("/api/dash/old", { times: [12000, 14000, 25000] }, k);
+  assert.deepStrictEqual(r.j, { recorded: [], off: true });
+  assert.ok(!S.DB.boards["dash-1"][p.id]);
+  assert.strictEqual((await adm("/erase", { name: "Nobody_Here" })).code, 404);
 });
 
 // ---------------- accounts: passwords, and a forgotten one ----------------

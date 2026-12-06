@@ -675,7 +675,7 @@ async function handle(req, res) {
     if (!me) return fail(401, "Set a name first.");
     if (over("saveget", "p" + me.id, 60, 60000)) return fail(429, "Too fast.");
     const s = DB.saves[me.id] && DB.saves[me.id][game];
-    return ok({ data: s ? s.d : null, v: s ? s.v : 0 });
+    return ok({ data: s && s.d ? s.d : null, v: s ? s.v : 0, ep: s ? s.ep || 0 : 0 });
   }
   if (req.method === "GET" && p0.startsWith("/api/dash/rec/")) {
     if (over("drecget", ip, 120, 60000)) return fail(429, "Too many requests. Slow down a little.");
@@ -688,6 +688,8 @@ async function handle(req, res) {
 
   // ---- save a game's progress: only on top of the version this device last had (another
   // device saved meanwhile: 409 with theirs, to combine and send again) ----
+  // ep counts the times it was erased (DASH Parkour's save files): a device that had it
+  // before an erase drops its own copy instead of combining it in
   if (p0 === "/api/save") {
     const game = String(b.game || "");
     if (!SAVE_GAMES[game]) return fail(400, "No such game.");
@@ -696,11 +698,41 @@ async function handle(req, res) {
     if (typeof data !== "string" || !data || data.length > SAVE_GAMES[game]) return fail(400, "That save can't be kept.");
     if (over("save", "p" + me.id, 30, 60000)) return fail(429, "Too many saves. Slow down a little.");
     const mine = (DB.saves[me.id] = DB.saves[me.id] || {});
-    const cur = mine[game], v = cur ? cur.v : 0;
-    if (Number(b.base) !== v) return fail(409, "Saved from another device meanwhile.", { data: cur ? cur.d : null, v, stale: true });
-    mine[game] = { d: data, v: v + 1, at: now() };
+    const cur = mine[game], v = cur ? cur.v : 0, ep = cur ? cur.ep || 0 : 0;
+    if (Number(b.base) !== v) return fail(409, "Saved from another device meanwhile.", { data: cur && cur.d ? cur.d : null, v, ep, stale: true });
+    mine[game] = { d: data, v: v + 1, ep, at: now() };
     save("saves");
-    return ok({ v: v + 1 });
+    return ok({ v: v + 1, ep });
+  }
+  // a save erased (a DASH Parkour save file started over): on every device signed in
+  if (p0 === "/api/save/erase") {
+    const game = String(b.game || "");
+    if (!SAVE_GAMES[game]) return fail(400, "No such game.");
+    if (!me) return fail(401, "Set a name first.");
+    if (over("save", "p" + me.id, 30, 60000)) return fail(429, "Too many saves. Slow down a little.");
+    const mine = (DB.saves[me.id] = DB.saves[me.id] || {});
+    const cur = mine[game], v = cur ? cur.v : 0, ep = (cur ? cur.ep || 0 : 0) + 1;
+    mine[game] = { d: "", v: v + 1, ep, at: now() };
+    save("saves");
+    log("save erased:", me.name, game);
+    return ok({ v: v + 1, ep });
+  }
+  // DASH Parkour times from before the leaderboards (the times a device's save had the first
+  // time this version ran there), sent at log-in: trusted, straight on the boards. Not after
+  // `dk-scores erase` for that player.
+  if (p0 === "/api/dash/old") {
+    if (!me) return fail(401, "Set a name first.");
+    if (over("dashold", "p" + me.id, 20, 3600000)) return fail(429, "Too many. Try again later.");
+    if (me.dashOldOff) return ok({ recorded: [], off: true });
+    const t = Array.isArray(b.times) ? b.times.slice(0, 16) : [];
+    const recorded = [];
+    t.forEach((x, i) => {
+      const ms = Math.round(Number(x) || 0);
+      if (ms > 0 && ms < 3600000 && record("dash-" + (i + 1), me, ms)) recorded.push("dash-" + (i + 1));
+    });
+    if (b.w) markWon(me);
+    if (recorded.length) log("DASH times from before the leaderboards:", me.name, recorded.join(" "));
+    return ok({ recorded, shown: !!me.dashWon });
   }
 
   // ---- an account: make one ("create"), log in to one ("login"), or change your name ("rename") ----
@@ -1114,7 +1146,7 @@ async function handle(req, res) {
 }
 const REC_MAX = 3 * 1024 * 1024;
 // the games whose progress is kept with the name, and how long a save may be
-const SAVE_GAMES = { dash: 65536, maze: 512, pol: 512 };
+const SAVE_GAMES = { dash: 65536, dash2: 65536, dash3: 65536, maze: 512, pol: 512 }; // (dash, dash2, dash3: DASH's 3 save files)
 const SAVE_MAX = 65536;
 // a run to watch (the review link): who, what, and the recording
 function reviewView(e) {
@@ -1138,10 +1170,12 @@ function dashWon(r, b) {
   if (!b.w) return;
   r.won = true;
   const p = r.pid && DB.players.list[r.pid];
-  if (p && !p.dashWon) {
-    p.dashWon = now(); save("players"); log("beat DASH Parkour:", p.name);
-    for (const e of Object.values(DB.review.list)) if (e.pid === p.id) reviewNotice(e); // (their runs waiting)
-  }
+  if (p) markWon(p);
+}
+function markWon(p) {
+  if (p.dashWon) return;
+  p.dashWon = now(); save("players"); log("beat DASH Parkour:", p.name);
+  for (const e of Object.values(DB.review.list)) if (e.pid === p.id) reviewNotice(e); // (their runs waiting)
 }
 function dashEvent(r, b, e, t, a, ok, fail) {
   if (e === "go") {
@@ -1294,6 +1328,20 @@ const admin = http.createServer(async (req, res) => {
     save("players");
     log("ADMIN renamed to", nn);
     return reply(200, { ok: true });
+  }
+  // all of a player's DASH Parkour runs: its boards' times, runs waiting for review, "Denied"
+  // notes (playtime, progress and the account stay). Their times from before the
+  // leaderboards aren't taken again.
+  if (a === "/erase") {
+    let n = 0;
+    for (const board of Object.keys(DB.boards)) if (/^dash-\d+$/.test(board) && DB.boards[board][p.id]) { delete DB.boards[board][p.id]; n++; }
+    for (const e of Object.values(DB.review.list)) if (e.pid === p.id && /^dash-/.test(e.board)) { dropReview(e); n++; }
+    for (const board of Object.keys(DB.denied)) if (/^dash-/.test(board) && DB.denied[board][p.id]) { delete DB.denied[board][p.id]; n++; }
+    for (const r of timedRuns.values()) if (r.game === "dash" && r.pid === p.id) { r.results = {}; r.denials = []; r.held = {}; }
+    p.dashOldOff = now();
+    save("boards"); save("denied"); save("players");
+    log("ADMIN erased the DASH runs of", p.name, "(" + n + ")");
+    return reply(200, { ok: true, n });
   }
   if (a === "/hide") {
     p.hide = !!b.on;
