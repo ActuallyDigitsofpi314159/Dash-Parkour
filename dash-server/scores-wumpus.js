@@ -114,7 +114,7 @@ function movePredator(c, rnd) {
 }
 
 // One move ("m") or shot ("s") in a direction (u, d, l, r). Returns what happened:
-// { moved, carried: [[x, y]...], hit, over, won }
+// { moved, carried: [[x, y]...], bat: [x, y, type] (carried off from), hit, over, won }
 function act(c, a, d, rnd) {
   if (c.over || c.won) throw new Error("the round is over");
   const dir = DIRS[d];
@@ -140,7 +140,9 @@ function act(c, a, d, rnd) {
       else if (isPit(c, nx, ny)) c.over = "pit";
       else if (c.mode === "predator") movePredator(c, rnd);
       // a bat in a room you've stepped into before carries you off (again, if it drops
-      // you on another such room)
+      // you on another such room). bat: the room it takes you from, and its colour (what
+      // the game shows while the bat flies)
+      if (!c.over && batAt(c, c.px, c.py) >= 0 && (c.steps[key(c.px, c.py)] || 0) > 1) out.bat = [c.px, c.py, roomType(c, c.px, c.py)];
       for (let n = 0; n < 20 && !c.over && batAt(c, c.px, c.py) >= 0 && (c.steps[key(c.px, c.py)] || 0) > 1; n++) {
         c.px = Math.round(1 + rnd() * (c.N - 1));
         c.py = Math.round(1 + rnd() * (c.N - 1));
