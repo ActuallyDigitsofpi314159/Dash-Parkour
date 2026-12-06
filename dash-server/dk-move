@@ -121,6 +121,14 @@ copy_files() { # copy_files "paths" : this Pi -> same place on the new Pi
     die "Copying failed: $list"
 }
 handed_over() { sudo test -f /etc/dash-party/moved-to && die "This Pi already handed over ($(sudo cat /etc/dash-party/moved-to)). Its data is older than $T's now: run  dk-move back $T  first."; true; }
+# The settings copied from this Pi, made right for the new one (after every copy: the
+# switch copies them again)
+fix_new() {
+  # who ran the setup is a different user there
+  on_new 'sudo test -f /etc/dash-party/setup.conf && sudo sed -i "s/^SETUP_USER=.*/SETUP_USER=$(id -un)/" /etc/dash-party/setup.conf; true'
+  # DK Remote's internet backup listened on this Pi's address: there, on any address (still only the PC may use it)
+  on_new "sudo test -f /etc/tinyproxy/tinyproxy.conf && sudo sed -i '/^Listen /d' /etc/tinyproxy/tinyproxy.conf && { grep -q \"^Allow \$(hostname -I | awk '{print \$1}')\$\" /etc/tinyproxy/tinyproxy.conf || echo \"Allow \$(hostname -I | awk '{print \$1}')\" | sudo tee -a /etc/tinyproxy/tinyproxy.conf >/dev/null; }; true"
+}
 prepare() {
   handed_over
   check
@@ -160,10 +168,7 @@ prepare() {
     fi
     f=/etc/ssh/sshd_config.d/10-dk-remote.conf
     if sudo test -f "$f"; then { sudo sshd -t && sudo systemctl reload ssh; } >/dev/null 2>&1 || sudo rm -f "$f"; fi; true'
-  # who ran the setup is a different user there
-  on_new 'sudo test -f /etc/dash-party/setup.conf && sudo sed -i "s/^SETUP_USER=.*/SETUP_USER=$(id -un)/" /etc/dash-party/setup.conf; true'
-  # DK Remote's internet backup listened on this Pi's address: there, on any address (still only the PC may use it)
-  on_new "sudo test -f /etc/tinyproxy/tinyproxy.conf && sudo sed -i '/^Listen /d' /etc/tinyproxy/tinyproxy.conf && { grep -q \"^Allow \$(hostname -I | awk '{print \$1}')\$\" /etc/tinyproxy/tinyproxy.conf || echo \"Allow \$(hostname -I | awk '{print \$1}')\" | sudo tee -a /etc/tinyproxy/tinyproxy.conf >/dev/null; }; true"
+  fix_new
   ok "everything is copied to $T (and stays off there until: dk-move switch $T)"
   note "prepare $T done"
 }
@@ -208,6 +213,7 @@ switch() {
   # 3. the last changes
   copy_files "$FILES"
   copy_files "$DATA"
+  fix_new
   ok "the last changes are copied"
   # 4. the new Pi starts (the party server's tunnel now runs on both Pis for a moment;
   #    this one only answers with the maintenance message)
