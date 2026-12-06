@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 "use strict";
-// D&K scores server (the dk-scores service): usernames and leaderboards for every D&K
-// game, at https://party.digitsandkineto.com/scores (the party tunnel sends /scores here).
+// D&K scores server (the dk-scores service): the D&K accounts and the leaderboards for
+// every D&K game, at https://party.digitsandkineto.com/scores (the party tunnel sends /scores here).
 // Node only, no packages. A separate service from the party server: a bug here can't
 // take parties down, and it can't write the party server's files.
 //
@@ -14,11 +14,13 @@
 // a DASH time that would make its board's top 20 waits for Digits or Kineto to watch its
 // recording ("Pending") before it shows.
 //
-// Players: one name for every game, 3-16 letters, numbers or _; unique (capitals don't
-// count). Setting a name gives the device a secret key (the server keeps only its hash).
-// An optional passcode lets the name be used on another device. Scores are kept under the
-// player's number, so a new name shows everywhere at once. Each player record has room to
-// grow into full accounts later (email, password, saves): nothing here depends on the name.
+// Accounts (the D&K Accounts): a username for every game, 3-16 letters, numbers or _;
+// unique (capitals don't count), and a password (8-64 characters, required). Making an
+// account or logging in gives the device a secret key (the server keeps only its hash), so
+// one log-in in a browser counts for every game on the website. A forgotten password is
+// reset once Digits or Kineto approve it (see "forgotten passwords"). Scores are kept under
+// the player's number, so a new name shows everywhere at once. Each player record has room
+// to grow (email, news): nothing here depends on the name.
 //
 // Storage (DATA_DIR): players.json, boards.json. Only each player's best per board.
 // denied.json: a score that failed a check shows (to that player only) for 24 hours.
@@ -58,7 +60,7 @@ const rnd = () => crypto.randomBytes(6).readUIntBE(0, 6) / 2 ** 48; // [0, 1), u
 const now = () => Date.now();
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
-const FILES = { players: path.join(DATA_DIR, "players.json"), boards: path.join(DATA_DIR, "boards.json"), denied: path.join(DATA_DIR, "denied.json"), play: path.join(DATA_DIR, "play.json"), review: path.join(DATA_DIR, "review.json"), saves: path.join(DATA_DIR, "saves.json"), min: path.join(DATA_DIR, "dash-min.json") };
+const FILES = { players: path.join(DATA_DIR, "players.json"), boards: path.join(DATA_DIR, "boards.json"), denied: path.join(DATA_DIR, "denied.json"), play: path.join(DATA_DIR, "play.json"), review: path.join(DATA_DIR, "review.json"), saves: path.join(DATA_DIR, "saves.json"), min: path.join(DATA_DIR, "dash-min.json"), resets: path.join(DATA_DIR, "resets.json") };
 const RECS_DIR = path.join(DATA_DIR, "recs");
 function readJson(f, fallback) { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch (e) { return fallback; } }
 function writeJson(f, data) {
@@ -68,9 +70,10 @@ function writeJson(f, data) {
 }
 
 // ---------------- data ----------------
-// players: { next, list: { id: { id, name, lc, keys: [sha], pass, at, hide, dev, adminPass } } }
-//   (room for later: email, pw, news; adminPass: Digitsofpi's and Kineto's passcode is
-//   their DASH admin code)
+// players: { next, list: { id: { id, name, lc, keys: [sha], pass, at, hide, dev, adminPass, seen } } }
+//   (room for later: email, news; adminPass: Digitsofpi's and Kineto's password is their
+//   DASH admin code; seen: the devices that signed in, see sawDevice)
+// resets: { list: { id: { id, pid, dev, tok, at, state, by, decidedAt, seen, nowIn } } }
 // boards: { boardId: { id: [score, at] } }   (each player's best)
 // denied: { boardId: { id: [score, at, why] } }   (shown to that player for 24 hours)
 // play: { dash: { p: { id: rec }, dev: { deviceHash: rec } } }, rec = { all, d: { day: ms }, at }
@@ -79,7 +82,7 @@ function writeJson(f, data) {
 //   device signed in to the name; v counts up with each change)
 // min: { boardId: ms }   (DASH Parkour's real minimum per level: on this Pi only, never in the
 //   code, which is public; set with `dk-scores min`)
-const DB = { players: readJson(FILES.players, { next: 1, list: {} }), boards: readJson(FILES.boards, {}), denied: readJson(FILES.denied, {}), play: readJson(FILES.play, {}), review: readJson(FILES.review, { list: {} }), saves: readJson(FILES.saves, {}), min: readJson(FILES.min, {}) };
+const DB = { players: readJson(FILES.players, { next: 1, list: {} }), boards: readJson(FILES.boards, {}), denied: readJson(FILES.denied, {}), play: readJson(FILES.play, {}), review: readJson(FILES.review, { list: {} }), saves: readJson(FILES.saves, {}), min: readJson(FILES.min, {}), resets: readJson(FILES.resets, { list: {} }) };
 const dirty = new Set();
 function save(which) { dirty.add(which); }
 function flush() {
@@ -157,7 +160,7 @@ function adminFor(key) {
   return admins.find((a) => a && a.hash && sameText(a.hash, h)) || null;
 }
 // Digitsofpi's and Kineto's usernames are made at the start, with their DASH admin code
-// as the passcode: they sign in with it on any device (a new admin code works at once).
+// as the password: they sign in with it on any device (a new admin code works at once).
 const DEV_SHOWN = { digitsofpi: "Digitsofpi", kineto: "Kineto" };
 function seedAdmins() {
   for (const a of admins) {
@@ -176,14 +179,17 @@ function seedAdmins() {
   }
 }
 seedAdmins();
-// a passcode that signs in to p: theirs, or (Digitsofpi, Kineto) their admin code
+// a password that signs in to p: theirs, or (Digitsofpi, Kineto) their admin code
 async function passOk(p, pass) {
   if (!pass) return false;
   if (p.adminPass) { const a = adminFor(pass); if (a && a.name === p.dev) return true; }
   return !!p.pass && (await checkPass(pass, p.pass));
 }
 
-// passcodes: scrypt, salted
+// passwords (every account has one): 8 to 64 characters, scrypt, salted. (Older passcodes
+// of 4 to 7 characters still sign in; changing one needs 8.)
+const PASS_MIN = 8, PASS_MAX = 64;
+const passProblem = (pass) => (pass.length < PASS_MIN || pass.length > PASS_MAX ? "A password is " + PASS_MIN + " to " + PASS_MAX + " characters." : "");
 function hashPass(pass) {
   return new Promise((ok, no) => {
     const salt = crypto.randomBytes(16);
@@ -212,6 +218,18 @@ function playerFor(req) {
   return id ? DB.players.list[id] || null : null;
 }
 const pub = (p) => (p ? { name: p.name, pass: !!(p.pass || p.adminPass) } : null);
+// the devices that signed in to an account (their hashed device ids, how often, first and
+// last time): a password reset request says whether the device asking ever did
+const SEEN_MAX = 30;
+function sawDevice(p, device) {
+  if (!p || !device) return;
+  const s = (p.seen = p.seen || {});
+  const e = s[device] || (s[device] = { n: 0, first: now(), last: 0 });
+  e.n++;
+  e.last = now();
+  const ids = Object.keys(s);
+  if (ids.length > SEEN_MAX) { ids.sort((x, y) => s[x].last - s[y].last); for (const id of ids.slice(0, ids.length - SEEN_MAX)) delete s[id]; }
+}
 // this browser's device id (made by dk-scores.js, kept only as its hash): playtime before
 // a name is set is kept under it
 function devOf(req) {
@@ -221,7 +239,7 @@ function devOf(req) {
 
 // ---------------- limits ----------------
 // Per address (a whole school can share one, so these are wide): requests per 10 s, new
-// names and games per hour, wrong passcodes per minute. Per game: moves per 3 s.
+// names and games per hour, wrong passwords per minute. Per game: moves per 3 s.
 const buckets = new Map();
 function over(kind, who, max, ms) {
   const k = kind + "|" + who, t = now();
@@ -342,14 +360,14 @@ function dashTime(board, p, ms, held, info) {
 // ---- phone notices (ntfy, the party server's settings) ----
 let notifyConf = readJson(NOTIFY_FILE, null);
 fs.watchFile(NOTIFY_FILE, { interval: 10000 }, () => { notifyConf = readJson(NOTIFY_FILE, null); }).unref();
-function notifySend(title, body, click) {
+function notifySend(title, body, click, tags) {
   const c = notifyConf;
   if (!c || !c.topic || !/^[\w-]{8,64}$/.test(c.topic)) return;
   let u;
   try { u = new URL("/" + c.topic, c.server || "https://ntfy.sh"); } catch (e) { return; }
   if (u.protocol !== "https:" && u.protocol !== "http:") return;
   const ascii = (x) => String(x).replace(/[^\x20-\x7e]/g, "?");
-  const headers = { Title: ascii(title), Tags: "stopwatch", Priority: "default", "Content-Type": "text/plain; charset=utf-8", "Content-Length": Buffer.byteLength(body) };
+  const headers = { Title: ascii(title), Tags: tags || "stopwatch", Priority: "default", "Content-Type": "text/plain; charset=utf-8", "Content-Length": Buffer.byteLength(body) };
   if (click) headers.Click = click;
   const req = require(u.protocol === "https:" ? "https" : "http").request(u, { method: "POST", timeout: 8000, headers });
   req.on("response", (res) => { if (res.statusCode >= 300) log("notify: ntfy said", res.statusCode); res.resume(); });
@@ -384,6 +402,46 @@ function reviewDecide(e, okay, by) {
   deny(e.board, p, e.ms, "didn't pass the review");
   log("DASH run denied by", by, p.name, e.board, e.ms + "ms");
   return { done: "denied" };
+}
+
+// ---------------- forgotten passwords ----------------
+// "Forgot password?" sends Digits and Kineto a phone notice saying whether the device asking
+// ever signed in to that account; they approve or deny it on the website's account page
+// (with a DASH admin key) or with dk-scores. Once it's approved, that same device (the
+// request's secret token is kept in its browser) chooses a new password and is signed in.
+// A request is kept 7 days (an approved or denied one: 7 days after the decision).
+const RESET_KEEP = 7 * 24 * 3600000;
+const resetOld = (e, t = now()) => t - (e.decidedAt || e.at) > RESET_KEEP;
+const resetLink = (e) => SITE.replace(/\/$/, "") + "/account/?reset=" + e.id;
+const shortDay = (t) => new Date(t).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+function resetLine(e, p) {
+  const s = e.seen;
+  const dev = e.nowIn ? "signed in to " + p.name + " right now"
+    : s ? "signed in to " + p.name + " before, " + (s.n === 1 ? "once" : s.n + " times") + ", last on " + shortDay(s.last)
+    : "never signed in to " + p.name;
+  return "Password reset request for " + p.name + ". This device: " + dev + ".";
+}
+function resetView(e) {
+  const p = DB.players.list[e.pid];
+  return { id: e.id, name: p ? p.name : "", at: e.at, state: e.state, by: e.by || "", decidedAt: e.decidedAt || 0, line: p ? resetLine(e, p) : "", seen: e.seen || null, nowIn: !!e.nowIn, created: p ? p.at : 0 };
+}
+function resetNotice(e, p) {
+  log("password reset asked:", p.name, e.id);
+  notifySend("D&K account: password reset", resetLine(e, p) + " Tap to approve or deny it.", resetLink(e), "key");
+}
+function resetDecide(e, okay, by) {
+  if (e.state !== "open") return;
+  e.state = okay ? "approved" : "denied";
+  e.by = by;
+  e.decidedAt = now();
+  save("resets");
+  log("password reset", e.state, "by", by, (DB.players.list[e.pid] || {}).name, e.id);
+}
+// the device's own request: its id, its token and this device
+function resetFor(b, device) {
+  const e = DB.resets.list[String(b.id || "")];
+  if (!e || resetOld(e) || !device || e.dev !== device || !sameText(sha(String(b.token || "")), e.tok) || !DB.players.list[e.pid]) return null;
+  return e;
 }
 
 // ---------------- playtime ----------------
@@ -496,6 +554,7 @@ function sweepRuns(t = now()) {
     const g = DB.play[game];
     for (const [id, r] of Object.entries(g.dev || {})) if (t - r.at > PLAY_DEV_KEEP) { delete g.dev[id]; save("play"); }
   }
+  for (const e of Object.values(DB.resets.list)) if (resetOld(e, t)) { delete DB.resets.list[e.id]; save("resets"); }
   for (const board of Object.keys(DB.denied)) {
     for (const id of Object.keys(DB.denied[board])) if (t - DB.denied[board][id][1] >= DENIED_FOR) { delete DB.denied[board][id]; save("denied"); }
     if (!Object.keys(DB.denied[board]).length) delete DB.denied[board];
@@ -644,30 +703,36 @@ async function handle(req, res) {
     return ok({ v: v + 1 });
   }
 
-  // ---- a name: make one, sign in with a passcode, or change yours ----
+  // ---- an account: make one ("create"), log in to one ("login"), or change your name ("rename") ----
+  // (mode left out, as older pages send it: logs in to a name that exists, makes one that doesn't)
   if (p0 === "/api/name") {
     const name = String(b.name || "").trim();
     const lc = name.toLowerCase();
+    const mode = ["login", "create", "rename"].includes(b.mode) ? b.mode : "";
     const bad = nameProblem(name);
     if (bad) return fail(400, bad);
     const dev = devName(name);
     const owner = byName.get(lc);
+    if (owner && (mode === "create" || (mode === "rename" && (!me || me.id !== owner)))) return fail(409, "That username is taken. Pick another one.", { taken: true });
+    if (!owner && mode === "login") return fail(404, "There's no account called " + name + ".", { none: true });
     if (owner && (!me || me.id !== owner)) {
-      // someone's name: their passcode signs this device in
+      // someone's account: its password signs this device in
       const p = DB.players.list[owner];
       const hasPass = !!(p.pass || p.adminPass);
       if (!b.pass && p.adminPass && b.admin) b.pass = b.admin; // (the admin code DASH keeps)
-      if (!b.pass) return fail(409, hasPass ? "That name is taken. If it's yours, type its passcode." : "That name is taken. Pick another one.", { taken: true, pass: hasPass });
+      if (!b.pass) return fail(409, hasPass ? "That username is taken. If it's yours, type its password." : "That username is taken. Pick another one.", { taken: true, pass: hasPass });
       if (over("pass", ip, 5, 60000) || over("passname", lc, 10, 60000)) return fail(429, "Too many tries. Wait a minute.");
-      if (!(await passOk(p, b.pass))) return fail(403, "Wrong passcode.", { taken: true, pass: hasPass });
+      if (!(await passOk(p, b.pass))) return fail(403, "Wrong password.", { taken: true, pass: hasPass });
       const key = newKey(p);
+      sawDevice(p, device);
       save("players");
       playMerge(device, p);
       log("signed in:", p.name);
       return ok({ key, player: pub(p) });
     }
     if (dev && !(adminFor(b.admin) && adminFor(b.admin).name === dev)) return fail(403, "That name belongs to the game's makers. Pick another one.", { dev: true });
-    if (me) {
+    if (mode === "rename" && !me) return fail(401, "Log in first.");
+    if (me && mode !== "create") {
       // a new name for the same player (the scores stay)
       if (me.name !== name && over("rename", String(me.id), 5, 3600000)) return fail(429, "Too many name changes. Try again later.");
       byName.delete(me.lc);
@@ -677,29 +742,81 @@ async function handle(req, res) {
       playMerge(device, me);
       return ok({ player: pub(me) });
     }
-    if (over("newname", ip, 60, 3600000)) return fail(429, "Too many new names from here. Try again later.");
-    const p = { id: DB.players.next++, name, lc, keys: [], pass: "", at: now(), hide: false, dev: dev || "" };
-    if (b.pass) {
-      if (String(b.pass).length < 4 || String(b.pass).length > 64) return fail(400, "A passcode is 4 to 64 characters.");
-      p.pass = await hashPass(b.pass);
-    }
+    // a new account: a password is required
+    const pass = String(b.pass || "");
+    if (!pass) return fail(400, "Choose a password (" + PASS_MIN + " to " + PASS_MAX + " characters).", { needPass: true });
+    const badPass = passProblem(pass);
+    if (badPass) return fail(400, badPass, { needPass: true });
+    if (over("newname", ip, 60, 3600000)) return fail(429, "Too many new accounts from here. Try again later.");
+    const p = { id: DB.players.next++, name, lc, keys: [], pass: await hashPass(pass), at: now(), hide: false, dev: dev || "" };
     DB.players.list[p.id] = p;
     byName.set(lc, p.id);
     const key = newKey(p);
+    sawDevice(p, device);
     save("players");
     playMerge(device, p);
     log("new player:", name);
     return ok({ key, player: pub(p) });
   }
-  // ---- your passcode: set, change or remove ("") ----
+  // ---- your password: set or change (never removed: every account has one) ----
   if (p0 === "/api/pass") {
-    if (!me) return fail(401, "Set a name first.");
-    if (me.adminPass) return fail(400, "Your passcode is your DASH admin code.");
+    if (!me) return fail(401, "Log in first.");
+    if (me.adminPass) return fail(400, "Your password is your DASH admin code.");
     const pass = String(b.pass || "");
-    if (pass && (pass.length < 4 || pass.length > 64)) return fail(400, "A passcode is 4 to 64 characters.");
-    me.pass = pass ? await hashPass(pass) : "";
+    const badPass = passProblem(pass);
+    if (badPass) return fail(400, badPass);
+    me.pass = await hashPass(pass);
     save("players");
     return ok({ player: pub(me) });
+  }
+  // ---- a forgotten password: ask (Digits and Kineto get a phone notice) ----
+  if (p0 === "/api/forgot") {
+    const p = findPlayer(String(b.name || "").trim());
+    if (!p) return fail(404, "There's no account called " + String(b.name || "").trim().slice(0, 16) + ".", { none: true });
+    if (p.adminPass) return fail(400, "This account's password is its DASH admin code.");
+    if (!device) return fail(400, "This browser can't keep a reset request (its storage is turned off).");
+    const token = crypto.randomBytes(18).toString("base64url");
+    // (the same device asking again: the same request, no second notice)
+    const again = Object.values(DB.resets.list).find((e) => e.pid === p.id && e.dev === device && e.state !== "denied" && !resetOld(e));
+    if (again) {
+      again.tok = sha(token);
+      save("resets");
+      return ok({ id: again.id, token, state: again.state, name: p.name });
+    }
+    if (over("forgot", ip, 5, 3600000) || over("forgotname", p.lc, 3, 24 * 3600000)) return fail(429, "Too many reset requests. Try again later.");
+    const seen = p.seen && p.seen[device];
+    const e = { id: crypto.randomBytes(9).toString("base64url"), pid: p.id, dev: device, tok: sha(token), at: now(), state: "open", seen: seen ? { n: seen.n, first: seen.first, last: seen.last } : null, nowIn: !!(me && me.id === p.id) };
+    DB.resets.list[e.id] = e;
+    save("resets");
+    resetNotice(e, p);
+    return ok({ id: e.id, token, state: e.state, name: p.name });
+  }
+  // where this device's request is: open, approved or denied
+  if (p0 === "/api/forgot/state") {
+    if (tooMany("resetbad", ip, 20, 60000)) return fail(429, "Too many tries. Wait a minute.");
+    const e = resetFor(b, device);
+    if (!e) { over("resetbad", ip, 20, 60000); return fail(404, "That reset request is gone (too old, or already used).", { gone: true }); }
+    return ok({ state: e.state, name: DB.players.list[e.pid].name });
+  }
+  // approved: this device chooses the new password, and is signed in
+  if (p0 === "/api/forgot/finish") {
+    if (tooMany("resetbad", ip, 20, 60000)) return fail(429, "Too many tries. Wait a minute.");
+    const e = resetFor(b, device);
+    if (!e) { over("resetbad", ip, 20, 60000); return fail(404, "That reset request is gone (too old, or already used).", { gone: true }); }
+    if (e.state !== "approved") return fail(409, e.state === "denied" ? "Digits and Kineto denied this reset request." : "Digits and Kineto haven't approved it yet.", { state: e.state });
+    const pass = String(b.pass || "");
+    const badPass = passProblem(pass);
+    if (badPass) return fail(400, badPass);
+    const p = DB.players.list[e.pid];
+    p.pass = await hashPass(pass);
+    delete DB.resets.list[e.id];
+    save("resets");
+    const key = newKey(p);
+    sawDevice(p, device);
+    save("players");
+    playMerge(device, p);
+    log("password reset done:", p.name);
+    return ok({ key, player: pub(p) });
   }
   // ---- forget this device ----
   if (p0 === "/api/signout") {
@@ -974,6 +1091,16 @@ async function handle(req, res) {
     const first = ranked(e.board, null).filter((r) => !p || r.id !== p.id)[0];
     return ok({ min: hiddenMin(e.board) || null, under: !!e.under || underMin(e.board, e.ms), first: !first || e.ms < first.s });
   }
+  // a password reset request: see it, or approve or deny it (a DASH admin key)
+  if (p0 === "/api/reset/info" || p0 === "/api/reset/decide") {
+    if (tooMany("reviewbad", ip, 5, 60000)) return fail(429, "Too many wrong keys. Wait a minute.");
+    const a = adminFor(b.admin);
+    if (!a) { over("reviewbad", ip, 5, 60000); return fail(403, "That isn't a DASH admin key."); }
+    const e = DB.resets.list[String(b.id || "")];
+    if (!e || resetOld(e) || !DB.players.list[e.pid]) return fail(404, "That reset request is gone (too old, or the new password is already set).", { gone: true });
+    if (p0 === "/api/reset/decide") resetDecide(e, !!b.ok, a.name);
+    return ok(resetView(e));
+  }
   // approve or deny a run (a DASH admin key)
   if (p0 === "/api/dash/review") {
     if (tooMany("reviewbad", ip, 5, 60000)) return fail(429, "Too many wrong keys. Wait a minute.");
@@ -1140,9 +1267,19 @@ const admin = http.createServer(async (req, res) => {
     if (!e || !e.pid) return reply(404, { error: "No run waiting with that id." });
     return reply(200, { ok: true, ...reviewDecide(e, !!b.ok, "dk-scores") });
   }
+  if (a === "/resets") {
+    return reply(200, { resets: Object.values(DB.resets.list).filter((e) => !resetOld(e) && DB.players.list[e.pid]).sort((x, y) => x.at - y.at).map(resetView).map((v) => ({ ...v, link: resetLink(v) })) });
+  }
+  if (a === "/reset") {
+    const e = DB.resets.list[String(b.id || "")];
+    if (!e || resetOld(e) || !DB.players.list[e.pid]) return reply(404, { error: "No reset request with that id." });
+    if (e.state !== "open") return reply(409, { error: "Already " + e.state + (e.by ? " by " + e.by : "") + "." });
+    resetDecide(e, !!b.ok, "dk-scores");
+    return reply(200, { ok: true, state: e.state, name: DB.players.list[e.pid].name });
+  }
   if (a === "/players") {
     const q = String(url.searchParams.get("q") || "").toLowerCase();
-    return reply(200, { players: Object.values(DB.players.list).filter((p) => !q || p.lc.includes(q)).slice(0, 200).map((p) => ({ name: p.name, at: p.at, pass: !!p.pass, hide: !!p.hide, devices: (p.keys || []).length })) });
+    return reply(200, { players: Object.values(DB.players.list).filter((p) => !q || p.lc.includes(q)).slice(0, 200).map((p) => ({ name: p.name, at: p.at, pass: !!(p.pass || p.adminPass), hide: !!p.hide, devices: (p.keys || []).length })) });
   }
   const p = findPlayer(b.name);
   if (!p) return reply(404, { error: "No player called " + b.name });
@@ -1181,11 +1318,6 @@ const admin = http.createServer(async (req, res) => {
     if (/^gp-\d$/.test(board) && DB.boards["gp-total"]) delete DB.boards["gp-total"][p.id];
     save("boards");
     log("ADMIN removed", p.name, "from", board);
-    return reply(200, { ok: true });
-  }
-  if (a === "/nopass") {
-    p.pass = "";
-    save("players");
     return reply(200, { ok: true });
   }
   return reply(404, { error: "Not found." });

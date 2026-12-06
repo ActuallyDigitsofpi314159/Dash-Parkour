@@ -46536,7 +46536,7 @@ function program() {
       return "Leaderboard: this time didn't check out\n(" + j.why + ")";
     }
     if (!j.counted && !R.claimed) {
-      return tx(j.ms) + ". Set a D&K username in the level\nmenu to put your times on the leaderboard";
+      return tx(j.ms) + ". Log in from the level menu\nto put your times on the leaderboard";
     }
     var c = R.claimed;
     var pending = j.pending || c && c.pending && c.pending.indexOf("dash-" + (R.lv + 1)) >= 0;
@@ -47330,7 +47330,7 @@ function program() {
     if (!dkNameOn() || window.DKScores.boxOpen()) {
       return;
     }
-    window.DKScores.openNameBox({ color: "#ff9a00", name: String(MP.fields.name || ""), note: "Your D&K username is your name in DASH Parkour's multiplayer too.", onDone: onDone });
+    window.DKScores.openNameBox({ color: "#ff9a00", name: String(MP.fields.name || ""), note: "Your D&K account's username is your name in DASH Parkour's multiplayer too.", onDone: onDone });
   };
   // (not in the middle of a party: once it's over)
   var dkSyncName = function dkSyncName() {
@@ -47354,7 +47354,7 @@ function program() {
       dkOpenName();
     }
   };
-  // "Playing as NAME" / "Set a D&K username": a link on the title screen and the level
+  // "Playing as NAME" / "Leaderboard: log in": a link on the title screen and the level
   // menu, opening the name box (the same name in every D&K game, and in multiplayer)
   var dkNameLink = function dkNameLink(x, y, size, align) {
     if (!window.DKScores) {

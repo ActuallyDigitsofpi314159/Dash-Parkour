@@ -13,18 +13,29 @@ fs.writeFileSync(path.join(DIR, "admins.json"), JSON.stringify([{ name: "kineto"
 process.env.DATA_DIR = path.join(DIR, "data");
 process.env.ADMINS_FILE = path.join(DIR, "admins.json");
 process.env.QUIET = "1";
+// phone notices go to a stand-in for ntfy, to see what Digits and Kineto would get
+const http = require("http");
+const NOTES = [];
+const NOTE_PORT = 20000 + (process.pid % 20000);
+fs.writeFileSync(path.join(DIR, "notify.json"), JSON.stringify({ topic: "dk-test-notices", server: "http://127.0.0.1:" + NOTE_PORT }));
+const noteServer = http.createServer((req, res) => {
+  let s = "";
+  req.on("data", (c) => (s += c));
+  req.on("end", () => { NOTES.push({ title: req.headers.title, tags: req.headers.tags, click: req.headers.click, body: s }); res.end("{}"); });
+});
 const W = require("./scores-wumpus");
 const S = require("./scores-server");
 
 let base, adminBase, token;
 test.before(async () => {
+  await new Promise((ok) => noteServer.listen(NOTE_PORT, "127.0.0.1", ok));
   await new Promise((ok) => S.server.listen(0, "127.0.0.1", ok));
   await new Promise((ok) => S.admin.listen(0, "127.0.0.1", ok));
   base = "http://127.0.0.1:" + S.server.address().port + "/scores";
   adminBase = "http://127.0.0.1:" + S.admin.address().port;
   token = fs.readFileSync(path.join(process.env.DATA_DIR, "admin.token"), "utf8").trim();
 });
-test.after(() => { S.server.close(); S.admin.close(); fs.watchFile && fs.unwatchFile(process.env.ADMINS_FILE); });
+test.after(() => { S.server.close(); S.admin.close(); noteServer.close(); fs.watchFile && fs.unwatchFile(process.env.ADMINS_FILE); });
 
 async function call(p, body, key, ip) {
   const h = { "Content-Type": "application/json", Origin: "https://digitsandkineto.com" };
@@ -38,6 +49,7 @@ async function adm(p, body) {
   return { code: r.status, j: await r.json() };
 }
 const rnd = () => Math.random();
+const PW = "test-pass-1234"; // (every account has a password)
 
 // ---------------- the judge ----------------
 test("caves follow the game's rules", () => {
@@ -140,7 +152,7 @@ test("room colours match the game", () => {
 
 // ---------------- players ----------------
 let kKey, k2Key;
-test("names: make, taken, passcode sign-in, rules", async () => {
+test("accounts: make, taken, password log-in, rules", async () => {
   let r = await call("/api/name", { name: "Ab" });
   assert.strictEqual(r.code, 400);
   r = await call("/api/name", { name: "Hitl3r_fan" });
@@ -248,7 +260,7 @@ test("leaving a round half-way ends the streak", async () => {
   assert.strictEqual(S.runs.get(g.run).why, "left");
 });
 test("a death puts the streak on the board at once", async () => {
-  const n = await call("/api/name", { name: "Pit_Faller" });
+  const n = await call("/api/name", { name: "Pit_Faller", pass: PW });
   const key = n.j.key;
   const { g } = await startUntilWin("normal", key);
   const s2 = await call("/api/wumpus/start", { mode: "normal", run: g.run, token: g.token, round: 2 }, key);
@@ -292,18 +304,18 @@ test("a game played before setting a name can be claimed after", async () => {
   const { g, w } = await startUntilWin("blind");
   assert.strictEqual(w.streak, 2);
   await call("/api/wumpus/end", { run: g.run, token: g.token }); // (ended without a name: nothing on the board)
-  const n = await call("/api/name", { name: "LateNamer" });
+  const n = await call("/api/name", { name: "LateNamer", pass: PW });
   const c = await call("/api/wumpus/claim", { run: g.run, token: g.token }, n.j.key);
   assert.strictEqual(c.j.streak, 2);
   assert.strictEqual(c.j.recorded, true);
   const b = await call("/api/board/wumpus", undefined, n.j.key);
   assert.strictEqual(b.j.me.s, 2);
-  const other = await call("/api/name", { name: "Thief_01" });
+  const other = await call("/api/name", { name: "Thief_01", pass: PW });
   const c2 = await call("/api/wumpus/claim", { run: g.run, token: g.token }, other.j.key);
   assert.strictEqual(c2.code, 409);
   // a streak still going: it counts for the name when it ends
   const { g: g2 } = await startUntilWin("normal");
-  const n2 = await call("/api/name", { name: "MidStreak" });
+  const n2 = await call("/api/name", { name: "MidStreak", pass: PW });
   const c3 = await call("/api/wumpus/claim", { run: g2.run, token: g2.token }, n2.j.key);
   assert.strictEqual(c3.j.recorded, false);
   assert.ok(!(await call("/api/board/wumpus", undefined, n2.j.key)).j.me);
@@ -318,7 +330,7 @@ test("a new name keeps the scores", async () => {
   const b = await call("/api/board/wumpus");
   assert.ok(b.j.rows.some((x) => x.name === "Deep_Diver"));
   assert.ok(!b.j.rows.some((x) => x.name === "Cave_Diver"));
-  const free = await call("/api/name", { name: "Cave_Diver" });
+  const free = await call("/api/name", { name: "Cave_Diver", pass: PW });
   assert.strictEqual(free.code, 200); // (the old name is free again)
 });
 test("the admin port: token, hide, rename, remove", async () => {
@@ -343,7 +355,7 @@ test("it all survives a restart (saved to disk)", () => {
   const names = Object.values(players.list).map((p) => p.name);
   assert.ok(names.includes("Deep_Diver") && names.includes("Kineto"));
   assert.ok(!JSON.stringify(players).includes(kKey), "device keys are stored hashed");
-  assert.ok(!JSON.stringify(players).includes("hunter22"), "passcodes are stored hashed");
+  assert.ok(!JSON.stringify(players).includes("hunter22"), "passwords are stored hashed");
   const boards = JSON.parse(fs.readFileSync(path.join(process.env.DATA_DIR, "boards.json"), "utf8"));
   assert.ok(Object.keys(boards.wumpus).length >= 1);
 });
@@ -477,7 +489,7 @@ test("a Maze Man 2 level played by the rules checks out; cheats don't", () => {
   }
 });
 test("Maze Man 2 through the server: levels count once they check out", async () => {
-  const n = await call("/api/name", { name: "Maze_Runner" });
+  const n = await call("/api/name", { name: "Maze_Runner", pass: PW });
   const key = n.j.key;
   // (play until the bot gets through a level 1 the server made)
   let s, b;
@@ -520,7 +532,7 @@ test("Maze Man 2 through the server: levels count once they check out", async ()
 });
 test("a Maze Man 2 game played before setting a name can be claimed after", async () => {
   const s = await call("/api/maze/start", {});
-  const n = await call("/api/name", { name: "Late_Mazer" });
+  const n = await call("/api/name", { name: "Late_Mazer", pass: PW });
   const c = await call("/api/maze/claim", { run: s.j.run, token: s.j.token }, n.j.key);
   assert.strictEqual(c.j.level, 1);
   assert.strictEqual((await call("/api/board/maze", undefined, n.j.key)).j.me.s, 1);
@@ -574,7 +586,7 @@ test("the timed games' goals and minimum times", () => {
 test("Generic Platformer: the server times a level, without pauses, from the last respawn", async () => {
   clockOn();
   try {
-    const n = await call("/api/name", { name: "Plat_Hopper" });
+    const n = await call("/api/name", { name: "Plat_Hopper", pass: PW });
     const key = n.j.key;
     const s = await call("/api/timed/start", { game: "gp" }, key);
     assert.strictEqual(s.code, 200, JSON.stringify(s.j));
@@ -614,7 +626,7 @@ test("Generic Platformer: the server times a level, without pauses, from the las
 test("Generic Platformer: cheats are denied, and only that player sees it", async () => {
   clockOn();
   try {
-    const n = await call("/api/name", { name: "Warp_Zone" });
+    const n = await call("/api/name", { name: "Warp_Zone", pass: PW });
     const key = n.j.key;
     const s = await call("/api/timed/start", { game: "gp" }, key);
     const P = timedPlayer(s, key);
@@ -674,14 +686,14 @@ test("Generic Platformer: the total is the sum of every level's best", async () 
       sum += g.j.ms;
     }
     // a name afterwards puts every level on the board, and the total
-    const n = await call("/api/name", { name: "All_Nine" });
+    const n = await call("/api/name", { name: "All_Nine", pass: PW });
     const c = await call("/api/timed/claim", { run: s.j.run, token: s.j.token }, n.j.key);
     assert.strictEqual(c.j.recorded.length, 9);
     assert.strictEqual(c.j.total, sum);
     assert.ok(c.j.totalRecorded);
     assert.strictEqual((await call("/api/board/gp-total", undefined, n.j.key)).j.me.s, sum);
     // the same run can't count for another name
-    const other = await call("/api/name", { name: "Copy_Cat" });
+    const other = await call("/api/name", { name: "Copy_Cat", pass: PW });
     assert.strictEqual((await call("/api/timed/claim", { run: s.j.run, token: s.j.token }, other.j.key)).code, 409);
     // taking a level's time away takes the total too
     assert.strictEqual((await adm("/remove", { board: "gp-3", name: "All_Nine" })).code, 200);
@@ -692,7 +704,7 @@ test("Generic Platformer: the total is the sum of every level's best", async () 
 test("Path of Light: one go, deaths included, every level and the total", async () => {
   clockOn();
   try {
-    const n = await call("/api/name", { name: "Light_Walker" });
+    const n = await call("/api/name", { name: "Light_Walker", pass: PW });
     const key = n.j.key;
     const s = await call("/api/timed/start", { game: "pol" }, key);
     assert.ok(Number.isInteger(s.j.seed));
@@ -786,7 +798,7 @@ test("DASH playtime: only real time, kept for a device until it has a name", asy
     assert.ok(!(await call("/api/board/dash-play")).j.rows.some((x) => x.s === r.j.all));
     // a name: the device's time comes along, and shows
     const h = { "Content-Type": "application/json", Origin: "https://digitsandkineto.com", "X-DK-Dev": dev };
-    const nm = await (await fetch(base + "/api/name", { method: "POST", headers: h, body: JSON.stringify({ name: "Dash_Timer" }) })).json();
+    const nm = await (await fetch(base + "/api/name", { method: "POST", headers: h, body: JSON.stringify({ name: "Dash_Timer", pass: PW }) })).json();
     const key = nm.key;
     assert.ok(key, JSON.stringify(nm));
     let b = await call("/api/board/dash-play", undefined, key);
@@ -861,7 +873,7 @@ function dashPlayer(s, key) {
   return { ev, run, at: () => at };
 }
 async function named(name, extra) {
-  return (await call("/api/name", { name, ...extra })).j.key;
+  return (await call("/api/name", { name, pass: PW, ...extra })).j.key;
 }
 test("DASH: a level timed by the server, without pauses or deaths; shown once the game is beaten", async () => {
   clockOn();
@@ -1046,7 +1058,7 @@ test("DASH: a time from before setting a name, its recording, and the totals", a
 });
 
 // ---------------- the admins' usernames, hidden minimums, saved progress ----------------
-test("Kineto's username exists from the start; its passcode is the admin code", async () => {
+test("Kineto's account exists from the start; its password is the admin code", async () => {
   assert.ok(Object.values(S.DB.players.list).some((p) => p.name === "Kineto" && p.adminPass));
   let r = await call("/api/name", { name: "kineto" });
   assert.strictEqual(r.code, 409);
@@ -1057,7 +1069,9 @@ test("Kineto's username exists from the start; its passcode is the admin code", 
   assert.strictEqual(r.code, 200);
   assert.deepStrictEqual(r.j.player, { name: "Kineto", pass: true });
   r = await call("/api/pass", { pass: "something" }, r.j.key);
-  assert.strictEqual(r.code, 400, "the admin code stays the passcode");
+  assert.strictEqual(r.code, 400, "the admin code stays the password");
+  r = await call("/api/forgot", { name: "Kineto" }, undefined, "10.4.4.4");
+  assert.strictEqual(r.code, 400, "no reset for the admin code");
 });
 test("DASH: a time under the level's hidden minimum waits for review, flagged; only an admin key shows the minimum", async () => {
   clockOn();
@@ -1114,4 +1128,135 @@ test("saved progress: the same on every device with the name, never overwritten 
   assert.strictEqual((await call("/api/save", { game: "maze", data: "x".repeat(600), base: 0 }, k1)).code, 400);
   assert.strictEqual((await call("/api/save", { game: "nope", data: "x", base: 0 }, k1)).code, 400);
   assert.strictEqual((await call("/api/save", { game: "maze", data: "12", base: 0 }, k1)).j.v, 1);
+});
+
+// ---------------- accounts: passwords, and a forgotten one ----------------
+async function callDev(p, body, dev, key, ip) {
+  const h = { "Content-Type": "application/json", Origin: "https://digitsandkineto.com", "X-DK-Dev": dev };
+  if (key) h["X-DK-Key"] = key;
+  if (ip) h["CF-Connecting-IP"] = ip;
+  const r = await fetch(base + p, body === undefined ? { headers: h } : { method: "POST", headers: h, body: JSON.stringify(body) });
+  return { code: r.status, j: await r.json() };
+}
+async function waitNote(pred) {
+  for (let i = 0; i < 100; i++) { const n = NOTES.find(pred); if (n) return n; await new Promise((ok) => setTimeout(ok, 20)); }
+  return null;
+}
+test("accounts: a password is required (8 to 64), and log in never makes an account", async () => {
+  const ip = "10.7.0.1";
+  let r = await call("/api/name", { name: "Pw_Person", mode: "create" }, undefined, ip);
+  assert.strictEqual(r.code, 400);
+  assert.strictEqual(r.j.needPass, true);
+  r = await call("/api/name", { name: "Pw_Person", pass: "seven77", mode: "create" }, undefined, ip);
+  assert.strictEqual(r.code, 400, "7 characters is too short");
+  r = await call("/api/name", { name: "Pw_Person", pass: "x".repeat(65), mode: "create" }, undefined, ip);
+  assert.strictEqual(r.code, 400);
+  assert.ok(!(await adm("/players?q=pw_person")).j.players.length, "nothing was made");
+  r = await call("/api/name", { name: "Pw_Person", pass: "eight888", mode: "create" }, undefined, ip);
+  assert.strictEqual(r.code, 200);
+  const k1 = r.j.key;
+  assert.deepStrictEqual(r.j.player, { name: "Pw_Person", pass: true });
+  // taken (capitals don't count), and a log-in to a name nobody has
+  r = await call("/api/name", { name: "PW_PERSON", pass: "eight888", mode: "create" }, undefined, ip);
+  assert.strictEqual(r.code, 409);
+  r = await call("/api/name", { name: "Nobody_Here", pass: "eight888", mode: "login" }, undefined, ip);
+  assert.strictEqual(r.code, 404);
+  assert.strictEqual(r.j.none, true);
+  assert.ok(!(await adm("/players?q=nobody_here")).j.players.length, "a log-in never makes an account");
+  r = await call("/api/name", { name: "pw_person", pass: "wrong-one", mode: "login" }, undefined, ip);
+  assert.strictEqual(r.code, 403);
+  r = await call("/api/name", { name: "pw_person", pass: "eight888", mode: "login" }, undefined, ip);
+  assert.strictEqual(r.code, 200);
+  // the password can change, never go
+  assert.strictEqual((await call("/api/pass", { pass: "" }, k1)).code, 400);
+  assert.strictEqual((await call("/api/pass", { pass: "short" }, k1)).code, 400);
+  assert.strictEqual((await call("/api/pass", { pass: "a-new-password" }, k1)).code, 200);
+  assert.strictEqual((await call("/api/name", { name: "Pw_Person", pass: "eight888", mode: "login" }, undefined, ip)).code, 403);
+  assert.strictEqual((await call("/api/name", { name: "Pw_Person", pass: "a-new-password", mode: "login" }, undefined, ip)).code, 200);
+  // a new name: not one that's taken; "create" on a signed-in device makes a second account
+  assert.strictEqual((await call("/api/name", { name: "Cave_Diver", mode: "rename" }, k1)).code, 409);
+  assert.strictEqual((await call("/api/name", { name: "Pw_Person", pass: "whatever1", mode: "create" }, k1)).code, 409);
+  r = await call("/api/name", { name: "Pw_Second", pass: "second-pw", mode: "create" }, k1, ip);
+  assert.strictEqual(r.code, 200);
+  assert.strictEqual((await call("/api/me", undefined, k1)).j.player.name, "Pw_Person", "the first account is still there");
+  assert.strictEqual((await call("/api/me", undefined, r.j.key)).j.player.name, "Pw_Second");
+  assert.strictEqual((await call("/api/name", { name: "Pw_Renamed", mode: "rename" }, r.j.key)).j.player.name, "Pw_Renamed");
+  assert.strictEqual((await call("/api/name", { name: "Pw_Nobody", mode: "rename" })).code, 401);
+});
+test("forgot password: a phone notice saying if the device signed in before; approved, that device sets a new one", async () => {
+  const devA = "deviceAAAAAAAAAAAAAAAA", devB = "deviceBBBBBBBBBBBBBBBB", devC = "deviceCCCCCCCCCCCCCCCC";
+  let r = await callDev("/api/name", { name: "Forgetful_1", pass: "first-password", mode: "create" }, devA, undefined, "10.8.0.1");
+  assert.strictEqual(r.code, 200);
+  await callDev("/api/signout", {}, devA, r.j.key);
+  assert.strictEqual((await callDev("/api/name", { name: "Forgetful_1", pass: "first-password", mode: "login" }, devA, undefined, "10.8.0.1")).code, 200);
+  // devA (signed in twice before) asks, devB (never) asks
+  NOTES.length = 0;
+  r = await callDev("/api/forgot", { name: "forgetful_1" }, devA, undefined, "10.8.0.2");
+  assert.strictEqual(r.code, 200);
+  assert.strictEqual(r.j.state, "open");
+  const A = r.j;
+  const day = new Date().toLocaleDateString("en-US", { month: "short", day: "numeric" });
+  let n = await waitNote((x) => x.click && x.click.endsWith(A.id));
+  assert.ok(n, "a phone notice went out");
+  assert.strictEqual(n.title, "D&K account: password reset");
+  assert.strictEqual(n.tags, "key");
+  assert.ok(n.body.startsWith("Password reset request for Forgetful_1. This device: signed in to Forgetful_1 before, 2 times, last on " + day + "."), n.body);
+  assert.strictEqual(n.click, "https://digitsandkineto.com/account/?reset=" + A.id);
+  const B = (await callDev("/api/forgot", { name: "Forgetful_1" }, devB, undefined, "10.8.0.3")).j;
+  n = await waitNote((x) => x.click && x.click.endsWith(B.id));
+  assert.ok(n.body.startsWith("Password reset request for Forgetful_1. This device: never signed in to Forgetful_1."), n.body);
+  // the same device asking again: the same request, no second notice
+  const count = NOTES.length;
+  const A2 = (await callDev("/api/forgot", { name: "Forgetful_1" }, devA, undefined, "10.8.0.2")).j;
+  assert.strictEqual(A2.id, A.id);
+  await new Promise((ok) => setTimeout(ok, 100));
+  assert.strictEqual(NOTES.length, count);
+  assert.strictEqual((await callDev("/api/forgot/state", { id: A.id, token: A.token }, devA)).code, 404, "the old token is replaced");
+  const tokA = A2.token;
+  // only that device, with its token
+  assert.strictEqual((await callDev("/api/forgot/state", { id: A.id, token: tokA }, devB)).code, 404);
+  assert.strictEqual((await callDev("/api/forgot/state", { id: A.id, token: "nope" }, devA)).code, 404);
+  assert.strictEqual((await callDev("/api/forgot/state", { id: A.id, token: tokA }, devA)).j.state, "open");
+  assert.strictEqual((await callDev("/api/forgot/finish", { id: A.id, token: tokA, pass: "brand-new-pw" }, devA)).code, 409, "not before it's approved");
+  assert.strictEqual((await callDev("/api/forgot", { name: "No_Such_One" }, devA, undefined, "10.8.0.2")).code, 404);
+  // Digits or Kineto: see it and decide (a DASH admin key)
+  assert.strictEqual((await call("/api/reset/info", { id: A.id, admin: "not-a-key-at-all" }, undefined, "10.8.0.4")).code, 403);
+  let v = (await call("/api/reset/info", { id: A.id, admin: ADMIN_KEY }, undefined, "10.8.0.4")).j;
+  assert.strictEqual(v.name, "Forgetful_1");
+  assert.strictEqual(v.state, "open");
+  assert.strictEqual(v.seen.n, 2);
+  v = (await call("/api/reset/decide", { id: A.id, ok: true, admin: ADMIN_KEY }, undefined, "10.8.0.4")).j;
+  assert.strictEqual(v.state, "approved");
+  assert.strictEqual(v.by, "kineto");
+  assert.strictEqual((await call("/api/reset/decide", { id: B.id, ok: false, admin: ADMIN_KEY }, undefined, "10.8.0.4")).j.state, "denied");
+  assert.strictEqual((await call("/api/reset/decide", { id: B.id, ok: true, admin: ADMIN_KEY }, undefined, "10.8.0.4")).j.state, "denied", "a decision stands");
+  // denied: devB can't set one
+  assert.strictEqual((await callDev("/api/forgot/state", { id: B.id, token: B.token }, devB)).j.state, "denied");
+  assert.strictEqual((await callDev("/api/forgot/finish", { id: B.id, token: B.token, pass: "hacker-pass" }, devB)).code, 409);
+  // approved: devA sets a new one and is signed in
+  assert.strictEqual((await callDev("/api/forgot/finish", { id: A.id, token: tokA, pass: "short" }, devA)).code, 400);
+  r = await callDev("/api/forgot/finish", { id: A.id, token: tokA, pass: "brand-new-pw" }, devA);
+  assert.strictEqual(r.code, 200);
+  assert.strictEqual((await call("/api/me", undefined, r.j.key)).j.player.name, "Forgetful_1");
+  assert.strictEqual((await callDev("/api/forgot/state", { id: A.id, token: tokA }, devA)).code, 404, "used up");
+  assert.strictEqual((await call("/api/name", { name: "Forgetful_1", pass: "first-password", mode: "login" }, undefined, "10.8.0.5")).code, 403);
+  assert.strictEqual((await call("/api/name", { name: "Forgetful_1", pass: "brand-new-pw", mode: "login" }, undefined, "10.8.0.5")).code, 200);
+  // dk-scores: the list, and a decision
+  const C = (await callDev("/api/forgot", { name: "Forgetful_1" }, devC, undefined, "10.8.0.6")).j;
+  let list = (await adm("/resets")).j.resets;
+  assert.ok(list.some((x) => x.id === B.id && x.state === "denied"));
+  assert.ok(list.some((x) => x.id === C.id && x.state === "open" && x.link.endsWith(C.id) && x.line.includes("never signed in")));
+  assert.strictEqual((await adm("/reset", { id: B.id, ok: true })).code, 409);
+  assert.strictEqual((await adm("/reset", { id: C.id, ok: true })).j.state, "approved");
+  // 7 days on: gone
+  S.DB.resets.list[C.id].decidedAt -= 8 * 24 * 3600000;
+  assert.strictEqual((await callDev("/api/forgot/state", { id: C.id, token: C.token }, devC)).code, 404);
+  // at most 3 requests a day for one account
+  let last = 0;
+  for (const d of ["deviceDDDDDDDDDDDDDDDD", "deviceEEEEEEEEEEEEEEEE", "deviceFFFFFFFFFFFFFFFF"]) last = (await callDev("/api/forgot", { name: "Forgetful_1" }, d, undefined, "10.8.0.7")).code;
+  assert.strictEqual(last, 429);
+  // nothing secret on disk
+  S.flush();
+  const saved = fs.readFileSync(path.join(process.env.DATA_DIR, "resets.json"), "utf8");
+  assert.ok(!saved.includes(B.token) && !saved.includes("hacker-pass"));
 });
