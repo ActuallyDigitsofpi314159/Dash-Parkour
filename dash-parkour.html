@@ -47355,8 +47355,10 @@ function program() {
     }
   };
   // "Playing as NAME" / "Leaderboard: log in": a link on the title screen and the level
-  // menu, opening the name box (the same name in every D&K game, and in multiplayer)
-  var dkNameLink = function dkNameLink(x, y, size, align) {
+  // menu, opening the name box (the same name in every D&K game, and in multiplayer).
+  // onDark: on the level menu's dark red (white letters); on the title screen black, which
+  // Dark Mode makes white (it swaps the greys)
+  var dkNameLink = function dkNameLink(x, y, size, align, onDark) {
     if (!window.DKScores) {
       return;
     }
@@ -47366,16 +47368,31 @@ function program() {
     __p.pushStyle();
     __p.textFont(mpSans, size);
     __p.textAlign(align === __p.RIGHT ? __p.RIGHT : __p.LEFT, __p.BASELINE);
-    var w = __p.textWidth(txt),
-      x0 = align === __p.RIGHT ? x - w : x;
+    var w = __p.textWidth(txt);
+    if (onDark && w > 250) {
+      // (the level menu is 300 wide: a long line is made smaller to fit)
+      size = __p.max(9, size * 250 / w);
+      __p.textFont(mpSans, size);
+      w = __p.textWidth(txt);
+    }
+    var x0 = align === __p.RIGHT ? x - w : x;
     var hov = !window.DKScores.boxOpen() && worldMouseX > x0 - 6 && worldMouseX < x0 + w + 6 && worldMouseY > y - size * 1.1 && worldMouseY < y + size * 0.5;
     __p.noStroke();
-    __p.fill(0, 0, 0, 150);
-    __p.text(txt, x + 1.5, y + 1.5);
-    __p.fill(hov ? __p.color(255, 220, 120) : 255);
-    __p.text(txt, x, y);
-    __p.strokeWeight(1.5);
-    __p.stroke(hov ? __p.color(255, 220, 120) : __p.color(255, 255, 255, 190));
+    if (onDark) {
+      __p.fill(0, 0, 0, 150);
+      __p.text(txt, x + 1.5, y + 1.5);
+      __p.fill(hov ? __p.color(255, 220, 120) : 255);
+      __p.text(txt, x, y);
+      __p.strokeWeight(1.5);
+      __p.stroke(hov ? __p.color(255, 220, 120) : __p.color(255, 255, 255, 190));
+    } else {
+      // (the hover colour: DASH red, or yellow in Dark Mode)
+      var hc = __p.lerpColor(__p.color(190, 0, 0), __p.color(255, 220, 120), darkModeRatio);
+      __p.fill(hov ? hc : 0);
+      __p.text(txt, x, y);
+      __p.strokeWeight(1.5);
+      __p.stroke(hov ? hc : __p.color(0, 0, 0, 200));
+    }
     __p.line(x0, y + 3, x0 + w, y + 3);
     __p.popStyle();
     if (hov) {
@@ -65722,7 +65739,9 @@ function program() {
                 arcSize(10);
                 arcText("PAUSED", qx + 50, 100);
               }
-              dkNameLink(qx + 30, 138, 14, __p.LEFT); // [v1.11] D&K leaderboards
+              // [v1.11] D&K leaderboards: at the bottom (where the admin tools are, when
+              // they show: then under PAUSED)
+              dkNameLink(qx + 26, admOn() ? 138 : __p.height - 22, 14, __p.LEFT, true);
 
               // back button. [v1.9] In RELAY only the host has it (leaving takes
               // everyone back to the map); a guest leaving stranded their team.
