@@ -66517,8 +66517,17 @@ window.__dashParkourBootPromise = runPJS(program);
             fail(error);
             return;
           }
-          if (webStart) waitForTap();
+          if (webStart && !reviewStart) waitForTap();
           else window.__dashBootHold = false;
+          if (reviewStart) {
+            try { // (Space and the arrow keys work the bar)
+              var cv = document.getElementById("output-canvas");
+              if (cv) {
+                if (!cv.hasAttribute("tabindex")) cv.setAttribute("tabindex", "0");
+                cv.focus({ preventScroll: true });
+              }
+            } catch (err) {}
+          }
           frame(finishBoot);
         };
         if (window.__dashParkourBootPromise && typeof window.__dashParkourBootPromise.then === "function") {
@@ -66565,11 +66574,14 @@ window.__dashParkourBootPromise = runPJS(program);
     // for a first click or key (sounds can't play before one), showing that in the game.
     // The compressed Khan Academy page keeps the screen.
     var webStart = !document.getElementById("game-payload");
+    // [v1.12] a review link (and the admin page's player) goes straight into the run:
+    // no click first (its sounds start with the first click or key, if the browser asks)
+    var reviewStart = webStart && /[?&]review=[\w-]{8,40}/.test(window.location.search || "");
     if (webStart) {
       var toolsEl = document.getElementById("save-code-tools");
       if (toolsEl) toolsEl.style.display = "none";
       startButton.style.display = "none";
-      window.__dashTapStart = true;
+      window.__dashTapStart = !reviewStart;
     }
 
     function bootNext() {
