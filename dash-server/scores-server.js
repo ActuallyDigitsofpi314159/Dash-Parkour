@@ -232,7 +232,18 @@ function playerFor(req) {
   const id = byKey.get(sha(k));
   return id ? DB.players.list[id] || null : null;
 }
-const pub = (p) => (p ? { name: p.name, pass: !!(p.pass || p.adminPass), ...(roleOf(p) ? { role: roleOf(p) } : {}) } : null);
+// (only ever sent to the account's own browser, so its email is in it)
+const pub = (p) => (p ? { name: p.name, pass: !!(p.pass || p.adminPass), email: p.email || "", ...(roleOf(p) ? { role: roleOf(p) } : {}) } : null);
+// [2026-12-07] the account's email: asked when an account is made (accounts made before
+// that add one on the Account page). For password resets by email, once the Pi can send
+// them (until then the reset request goes to Digits and Kineto, as before); never shown
+// to anyone else, and the updates subscription is separate (the news service, Mailrelay).
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+function emailProblem(e) {
+  if (!e) return "Type your email address (for resetting your password).";
+  if (e.length > 254 || !EMAIL_RE.test(e)) return "That email address doesn't look right.";
+  return "";
+}
 // the devices that signed in to an account (their hashed device ids, how often, first and
 // last time): a password reset request says whether the device asking ever did
 const SEEN_MAX = 30;
@@ -819,13 +830,16 @@ async function handle(req, res) {
       playMerge(device, me);
       return ok({ player: pub(me) });
     }
-    // a new account: a password is required
+    // a new account: a password and an email are required
     const pass = String(b.pass || "");
     if (!pass) return fail(400, "Choose a password (" + PASS_MIN + " to " + PASS_MAX + " characters).", { needPass: true });
     const badPass = passProblem(pass);
     if (badPass) return fail(400, badPass, { needPass: true });
+    const email = String(b.email || "").trim().toLowerCase();
+    const badEmail = emailProblem(email);
+    if (badEmail) return fail(400, badEmail, { needEmail: true });
     if (over("newname", ip, 60, 3600000)) return fail(429, "Too many new accounts from here. Try again later.");
-    const p = { id: DB.players.next++, name, lc, keys: [], pass: await hashPass(pass), at: now(), hide: false, dev: dev || "" };
+    const p = { id: DB.players.next++, name, lc, keys: [], pass: await hashPass(pass), email, at: now(), hide: false, dev: dev || "" };
     DB.players.list[p.id] = p;
     byName.set(lc, p.id);
     const key = newKey(p);
@@ -843,6 +857,18 @@ async function handle(req, res) {
     if (badPass) return fail(400, badPass);
     me.pass = await hashPass(pass);
     delete me.adminPass;
+    save("players");
+    return ok({ player: pub(me) });
+  }
+  // ---- your email: add or change it (your password first) ----
+  if (p0 === "/api/email") {
+    if (!me) return fail(401, "Log in first.");
+    const email = String(b.email || "").trim().toLowerCase();
+    const badEmail = emailProblem(email);
+    if (badEmail) return fail(400, badEmail);
+    if (over("pass", ip, 5, 60000) || over("email", String(me.id), 10, 3600000)) return fail(429, "Too many tries. Wait a minute.");
+    if (!(await passOk(me, String(b.pass || "")))) return fail(403, "Wrong password.");
+    me.email = email;
     save("players");
     return ok({ player: pub(me) });
   }

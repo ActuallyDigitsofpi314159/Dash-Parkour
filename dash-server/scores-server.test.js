@@ -38,6 +38,8 @@ test.before(async () => {
 test.after(() => { S.server.close(); S.admin.close(); noteServer.close(); fs.watchFile && fs.unwatchFile(process.env.ADMINS_FILE); });
 
 async function call(p, body, key, ip) {
+  // (new accounts need an email: the tests add one unless they say "email")
+  if (p === "/api/name" && body && !("email" in body)) body = { ...body, email: "tester@example.com" };
   const h = { "Content-Type": "application/json", Origin: "https://digitsandkineto.com" };
   if (key) h["X-DK-Key"] = key;
   if (ip) h["CF-Connecting-IP"] = ip;
@@ -172,7 +174,7 @@ test("accounts: make, taken, password log-in, rules", async () => {
   kKey = r.j.key;
   assert.strictEqual(r.cors, "https://digitsandkineto.com");
   r = await call("/api/me", undefined, kKey);
-  assert.deepStrictEqual(r.j.player, { name: "Cave_Diver", pass: true });
+  assert.deepStrictEqual(r.j.player, { name: "Cave_Diver", pass: true, email: "tester@example.com" });
   r = await call("/api/name", { name: "cave_diver" });
   assert.strictEqual(r.code, 409);
   r = await call("/api/name", { name: "CAVE_DIVER", pass: "wrong" });
@@ -804,7 +806,7 @@ test("DASH playtime: only real time, kept for a device until it has a name", asy
     assert.ok(!(await call("/api/board/dash-play")).j.rows.some((x) => x.s === r.j.all));
     // a name: the device's time comes along, and shows
     const h = { "Content-Type": "application/json", Origin: "https://digitsandkineto.com", "X-DK-Dev": dev };
-    const nm = await (await fetch(base + "/api/name", { method: "POST", headers: h, body: JSON.stringify({ name: "Dash_Timer", pass: PW }) })).json();
+    const nm = await (await fetch(base + "/api/name", { method: "POST", headers: h, body: JSON.stringify({ name: "Dash_Timer", pass: PW, email: "tester@example.com" }) })).json();
     const key = nm.key;
     assert.ok(key, JSON.stringify(nm));
     let b = await call("/api/board/dash-play", undefined, key);
@@ -1073,7 +1075,7 @@ test("Kineto's account: the admin code is the first password, then an ordinary o
   assert.strictEqual(r.code, 403);
   r = await call("/api/name", { name: "Kineto", pass: ADMIN_KEY });
   assert.strictEqual(r.code, 200);
-  assert.deepStrictEqual(r.j.player, { name: "Kineto", pass: true, role: "dev" });
+  assert.deepStrictEqual(r.j.player, { name: "Kineto", pass: true, email: "", role: "dev" });
   assert.ok(K.pass && !K.adminPass, "now an ordinary password");
   const key = r.j.key;
   r = await call("/api/pass", { pass: "kineto-new-pass-9" }, key);
@@ -1096,7 +1098,7 @@ test("the admin page: roles, helpers, the runs waiting by game", async () => {
   assert.strictEqual((await call("/api/admin/helper", { name: "Help_Er", on: true }, h.j.key)).code, 403, "only Digits and Kineto appoint");
   r = await call("/api/admin/helper", { name: "help_er", on: true }, k);
   assert.strictEqual(r.code, 200);
-  assert.deepStrictEqual((await call("/api/me", undefined, h.j.key)).j.player, { name: "Help_Er", pass: true, role: "helper" });
+  assert.deepStrictEqual((await call("/api/me", undefined, h.j.key)).j.player, { name: "Help_Er", pass: true, email: "tester@example.com", role: "helper" });
   assert.deepStrictEqual((await call("/api/admin/helpers", {}, k)).j.helpers.map((x) => x.name), ["Help_Er"]);
   // a helper reviews, and nothing else
   r = await call("/api/admin/pending", {}, h.j.key);
@@ -1225,6 +1227,7 @@ test("DASH: no times from before the leaderboards; dk-scores erase takes all DAS
 
 // ---------------- accounts: passwords, and a forgotten one ----------------
 async function callDev(p, body, dev, key, ip) {
+  if (p === "/api/name" && body && !("email" in body)) body = { ...body, email: "tester@example.com" };
   const h = { "Content-Type": "application/json", Origin: "https://digitsandkineto.com", "X-DK-Dev": dev };
   if (key) h["X-DK-Key"] = key;
   if (ip) h["CF-Connecting-IP"] = ip;
@@ -1235,6 +1238,32 @@ async function waitNote(pred) {
   for (let i = 0; i < 100; i++) { const n = NOTES.find(pred); if (n) return n; await new Promise((ok) => setTimeout(ok, 20)); }
   return null;
 }
+test("accounts: an email is required for a new account, and can be added or changed with the password", async () => {
+  const ip = "10.7.0.9";
+  let r = await call("/api/name", { name: "Mail_Less", pass: "eight888", mode: "create", email: "" }, undefined, ip);
+  assert.strictEqual(r.code, 400);
+  assert.strictEqual(r.j.needEmail, true);
+  r = await call("/api/name", { name: "Mail_Less", pass: "eight888", mode: "create", email: "not-an-email" }, undefined, ip);
+  assert.strictEqual(r.code, 400);
+  assert.ok(!(await adm("/players?q=mail_less")).j.players.length, "nothing was made");
+  r = await call("/api/name", { name: "Mail_Less", pass: "eight888", mode: "create", email: " Me@Example.COM " }, undefined, ip);
+  assert.strictEqual(r.code, 200);
+  assert.strictEqual(r.j.player.email, "me@example.com");
+  const k = r.j.key;
+  assert.strictEqual((await call("/api/me", undefined, k)).j.player.email, "me@example.com");
+  r = await call("/api/email", { email: "new@example.com", pass: "wrong-pass" }, k, ip);
+  assert.strictEqual(r.code, 403, "needs the password");
+  r = await call("/api/email", { email: "nope", pass: "eight888" }, k, ip);
+  assert.strictEqual(r.code, 400);
+  r = await call("/api/email", { email: "new@example.com", pass: "eight888" }, k, ip);
+  assert.strictEqual(r.code, 200);
+  assert.strictEqual(r.j.player.email, "new@example.com");
+  assert.strictEqual((await call("/api/email", { email: "x@example.com", pass: "eight888" }, undefined, ip)).code, 401);
+  // logging in on another device doesn't need (or change) it
+  r = await call("/api/name", { name: "mail_less", pass: "eight888", mode: "login", email: "" }, undefined, "10.7.0.10");
+  assert.strictEqual(r.code, 200);
+  assert.strictEqual(r.j.player.email, "new@example.com");
+});
 test("accounts: a password is required (8 to 64), and log in never makes an account", async () => {
   const ip = "10.7.0.1";
   let r = await call("/api/name", { name: "Pw_Person", mode: "create" }, undefined, ip);
@@ -1248,7 +1277,7 @@ test("accounts: a password is required (8 to 64), and log in never makes an acco
   r = await call("/api/name", { name: "Pw_Person", pass: "eight888", mode: "create" }, undefined, ip);
   assert.strictEqual(r.code, 200);
   const k1 = r.j.key;
-  assert.deepStrictEqual(r.j.player, { name: "Pw_Person", pass: true });
+  assert.deepStrictEqual(r.j.player, { name: "Pw_Person", pass: true, email: "tester@example.com" });
   // taken (capitals don't count), and a log-in to a name nobody has
   r = await call("/api/name", { name: "PW_PERSON", pass: "eight888", mode: "create" }, undefined, ip);
   assert.strictEqual(r.code, 409);
