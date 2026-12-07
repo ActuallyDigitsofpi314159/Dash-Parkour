@@ -37962,16 +37962,19 @@ function program() {
     if (this.spawning && !this.dead) {
       // [v1.6] your skin's own way of appearing (see skinFxSpawn)
       if (this === p && this.spawningTimer === 0) {
-        // [v1.6] wait until your death has played out and the camera has reached
-        // the spawn point, so you see yourself appear (with a limit, in case the
-        // camera is held somewhere else)
+        // [v1.6] wait until the camera has reached the spawn point, so you see yourself
+        // appear (with a limit, in case the camera is held somewhere else). [v1.13] After
+        // a death: SKIN_DEATH_LEN from the death, the same for every skin (it waited
+        // for each skin's own death animation, so some skins came back later)
         this.spawnWait = (this.spawnWait || 0) + DT;
-        if (this.spawnWait < 150 && !skinFxSpawnReady(this.x, this.y)) {
+        var deathWait = this.afterDeath && !settings.instantRespawn ? SKIN_DEATH_LEN - this.deathTimer : 0;
+        if (this.spawnWait < 150 && (this.spawnWait < deathWait || !skinFxSpawnReady(this.x, this.y))) {
           this.spawnWaiting = true;
           return;
         }
         this.spawnWaiting = false;
         this.spawnWait = 0;
+        this.afterDeath = false;
         mpLocalTint();
         this.spawnFx = skinFxSpawn(currentSkin, this.x, this.y, dashTint, typeof MP !== "undefined" && MP.active ? mpMyColor() : 0, true);
         mpSendFx("s", this.spawnFx); // [v1.6] (other players see it exactly)
@@ -37984,8 +37987,8 @@ function program() {
       if (this !== p && this.spawningTimer < 10) {
         spawnParticles(this.x, this.y, dtCount(20), "spawn", 1.5);
       }
-      if (this.spawningTimer >= (this === p ? skinSpawnLen(currentSkin) : 28)) {
-        // (same frame as "> 27" at 60 fps, without starting early at high fps)
+      if (this.spawningTimer >= SKIN_SPAWN_LEN) {
+        // ([v1.13] the same for every skin: its animation plays faster or slower to fit)
         this.spawning = false;
         if (this === p && this.spawnFx && this.spawnFx.sk === 13) {
           // [v1.6] the Ninja keeps facing the way he slid in (his headband swung
@@ -39887,15 +39890,20 @@ function program() {
   // [v1.6] Skin spawn and death animations, and the trails some skins leave.
   // skinFxSpawn / skinFxDeath start a one-off animation at a Dash's centre (x, y)
   // for skin sk (your own Dash, or another player's in multiplayer). While a spawn
-  // animation runs the Dash itself is hidden (p.spawning lasts skinSpawnLen(sk)),
+  // animation runs the Dash itself is hidden (p.spawning lasts SKIN_SPAWN_LEN),
   // and the animation draws him; a death animation plays where he died. They
   // carry on by themselves (a dropped hat can still be rolling after he is back).
+  // [v1.13] Every skin takes the same time: SKIN_DEATH_LEN from dying to starting to
+  // appear, then SKIN_SPAWN_LEN appearing (a skin's own spawn animation, skinSpawnLen,
+  // plays faster or slower to fit it: a.rate).
   // ===================================================================
   var skinAnims = [];
   var fxParts = [];
   var skinNoProp = false; // (draw a costume without its hat / crown / ball / glasses)
   var SKIN_PROP = { 2: "chef", 8: "helmet", 20: "crown", 25: "tophat" };
   var SKIN_CARRIER = { 5: 1, 10: 2, 15: 3, 21: 4 }; // the guard (or the master) who carries them
+  var SKIN_SPAWN_LEN = 40,
+    SKIN_DEATH_LEN = 60; // (frames at 60 fps)
   var skinSpawnLen = function skinSpawnLen(sk) {
     if (SKIN_PROP[sk]) {
       return 50;
@@ -40428,6 +40436,7 @@ function program() {
   };
   var skinFxSpawn = function skinFxSpawn(sk, x, y, tint, mpIdx, local) {
     var a = { kind: "spawn", sk: sk, x: x, y: y, t: 0, tint: tint === undefined ? null : tint, mp: mpIdx || 0, local: !!local, len: skinSpawnLen(sk) };
+    a.rate = a.len / SKIN_SPAWN_LEN; // [v1.13] (its own length, played in SKIN_SPAWN_LEN)
     a.col = fxTintOf(sk, a.mp);
     // [v1.6] always land exactly where the Dash appears (landing on the ground under
     // a spawn point in the air made him drop, stop, then drop again)
@@ -40445,15 +40454,9 @@ function program() {
     a.props = [];
     skinAnims.push(a);
     skinFxDeathStart(a);
-    // [v1.6] how long the death is the thing to watch (a dropped hat rolling on
-    // afterwards doesn't count): your spawn waits for it
-    a.hold = a.hold || __p.min(a.len || 1, 70);
-    if (local) {
-      fxLocalDeath = a;
-    }
+    // ([v1.13] your spawn no longer waits for it: SKIN_DEATH_LEN, the same for every skin)
     return a;
   };
-  var fxLocalDeath = null;
   // [v1.6] where the camera looks while you are about to appear and appearing: the
   // spot you'll stand on (the ground, for the skins dropped in from the sky; the
   // spawn point itself for the rest, even in the air)
@@ -40464,13 +40467,8 @@ function program() {
     var feet = p.spawnFx ? p.spawnFx.gy : skinSpawnFeet(currentSkin, p.x, p.y);
     return feet - p.h / 2;
   };
-  // [v1.6] can your spawn start yet? (your death is over and the camera can see the spot)
+  // [v1.6] can your spawn start yet? (the camera can see the spot)
   var skinFxSpawnReady = function skinFxSpawnReady(x, y) {
-    var d = fxLocalDeath;
-    if (d && skinAnims.indexOf(d) >= 0 && d.t < d.hold) {
-      return false;
-    }
-    fxLocalDeath = null;
     if (__p.round(zoomScale) !== 1) {
       return true; // (a zoomed camera in a cutscene: don't hold him back)
     }
@@ -40515,7 +40513,6 @@ function program() {
         fxAddProp(a, "glasses", 0, SKIN_PROP_AT.glasses, bump() * 1.4, -4.2, __p.random(-12, 12));
       }
       a.len = 150;
-      a.hold = 30;
       return;
     }
     switch (sk) {
@@ -40524,7 +40521,6 @@ function program() {
         return;
       case 4:
         a.len = 120; // pops like a balloon and melts into a puddle
-        a.hold = 50;
         return;
       case 6:
       case 22:
@@ -40655,8 +40651,9 @@ function program() {
           continue;
         }
       }
+      a.step = DT * (a.rate || 1); // ([v1.13] a spawn: faster or slower to fit SKIN_SPAWN_LEN)
       var keep = a.kind === "spawn" ? skinFxSpawnStep(a) : skinFxDeathStep(a);
-      a.t += DT;
+      a.t += a.step;
       if (!keep && a.t > (a.len || 1)) {
         skinAnims.splice(i, 1);
       }
@@ -40673,7 +40670,7 @@ function program() {
   };
   // true on the one frame an animation passes time T
   var fxAt = function fxAt(a, T) {
-    return a.t <= T && a.t + DT > T;
+    return a.t <= T && a.t + (a.step || DT) > T;
   };
   var fxSpawnSound = function fxSpawnSound(a) {
     var sk = a.sk;
@@ -41104,7 +41101,7 @@ function program() {
         var sq = lt < 8 ? Math.sin(lt / 8 * Math.PI) * 0.22 : 0;
         o.sx = 1 + sq;
         o.sy = 1 - sq;
-        if (lt >= 0 && lt < DT + 0.01) {
+        if (lt >= 0 && lt < (a.step || DT) + 0.01) {
           fxSnd(a, "skinThud", 0.8);
           for (var dd = 0; dd < 6; dd++) {
             fxPart({ kind: "dot", x: a.x + __p.random(-16, 16), y: feet - 2, vx: __p.random(-2, 2), vy: __p.random(-1.8, -0.5), g: 0.12, size: 5, life: 20, col: [170, 170, 170] });
@@ -41700,6 +41697,7 @@ function program() {
     this.spawningTimer = 0;
     this.spawnWait = 0;
     this.spawnWaiting = false;
+    this.afterDeath = false; // (set after this by a death: see Player.update)
     this.spawnFx = null;
     this.brR = 0; // [v1.6] Dash Brainrot lands square (a spin left from before he died tilted him into the floor)
     this.brAir = false;
@@ -46541,42 +46539,6 @@ function program() {
       }
     });
   }
-  // the level-clear screen's line (in the banner, under NEW BEST)
-  var dkResultText = function dkResultText() {
-    var R = DKR.result;
-    if (!R || R.lv !== currentLevel && !(R.lv === 15 && currentLevel === 16)) {
-      return "";
-    }
-    if (R.state === "wait") {
-      return "Leaderboard: checking your time...";
-    }
-    if (R.state === "off") {
-      return "";
-    }
-    var j = R.j || {};
-    var tx = window.DKScores.time;
-    if (R.state === "denied") {
-      return "Leaderboard: this time didn't check out\n(" + j.why + ")";
-    }
-    if (!j.counted && !R.claimed) {
-      return tx(j.ms) + ". Log in from the level menu\nto put your times on the leaderboard";
-    }
-    var c = R.claimed;
-    var pending = j.pending || c && c.pending && c.pending.indexOf("dash-" + (R.lv + 1)) >= 0;
-    var shown = c ? c.shown : j.shown;
-    var line = "Leaderboard: " + tx(j.ms);
-    if (pending) {
-      line += ", waiting for review:\nit shows once Digits or Kineto watch it";
-    } else if (j.recorded || c && c.recorded && c.recorded.indexOf("dash-" + (R.lv + 1)) >= 0) {
-      line += ", your best!";
-    } else if (j.best) {
-      line += " (your best " + tx(j.best) + ")";
-    }
-    if (!shown) {
-      line += "\nYour times show once you beat the game";
-    }
-    return line;
-  };
   // [v1.11] D&K leaderboards: watching a run to review it (?review=ID, the link in the
   // phone notice Digits and Kineto get for a top-20 time, or one under its level's hidden
   // minimum). The recording plays in its
@@ -47229,9 +47191,6 @@ function program() {
       bits.push("multiplayer " + V.mode);
     }
     var t2 = bits.join(" · ");
-    if (!V.won) {
-      t2 += "\nThey haven't beaten the game yet: their times show once they do.";
-    }
     if (DKV.minLine) {
       t2 += "\n" + DKV.minLine;
     }
@@ -47250,9 +47209,7 @@ function program() {
     window.DKScores.call("/dash/review-info", {
       id: DKV.id
     }).then(function (j) {
-      var tx = window.DKScores.time;
-      // (helpers aren't told the minimum itself)
-      DKV.minLine = j.under ? "FASTER THAN THE LEVEL'S MINIMUM" + (j.min ? " (" + tx(j.min) + ")" : "") + "!" : !j.first ? "" : j.min ? "The level's minimum: " + tx(j.min) : dkStaff() && dkStaff().role === "dev" ? "The level has no minimum yet." : "";
+      DKV.minLine = j.first ? "Would be #1." : ""; // [v1.13] no hidden minimums any more
       if (DKV.view && !DKV.done) {
         dkvInfo();
       }
@@ -47499,6 +47456,20 @@ function program() {
       return;
     }
     window.DKScores.openNameBox({ color: "#ff9a00", name: String(MP.fields.name || ""), note: "Your D&K account's username is your name in DASH Parkour's multiplayer too.", onDone: onDone });
+  };
+  // [v1.13] multiplayer needs a D&K account (on the website, where there are accounts):
+  // making a party, joining one or using an invite code first asks you to log in
+  var dkMpOk = function dkMpOk() {
+    if (!dkNameOn() || window.DKScores.player) {
+      return true;
+    }
+    mpToast("Log in to your D&K account to play multiplayer.");
+    dkOpenName(function (pl) {
+      if (pl) {
+        dkSyncName();
+      }
+    });
+    return false;
   };
   // (not in the middle of a party: once it's over)
   var dkSyncName = function dkSyncName() {
@@ -50200,6 +50171,7 @@ function program() {
                 p.deathTriggered = false;
                 p.dead = false;
                 p.reset(lastCheckpoint.x, lastCheckpoint.y);
+                p.afterDeath = true; // ([v1.13] its spawn starts SKIN_DEATH_LEN after the death)
                 // ([v1.6] the sound comes with your skin's spawn animation, see fxSpawnSound)
 
                 // Reset the boss fight if going ([BUGFIX] also mid-intro, and clear leftover attacks)
@@ -51673,23 +51645,7 @@ function program() {
                 arcText("Admin tools were on\nso this time does not count", 0, 0);
                 __p.popMatrix();
               }
-              // [v1.11] D&K leaderboards: what the scores server made of this time
-              var dkLine = dkResultText();
-              if (dkLine) {
-                var dkNoted = typeof MP !== "undefined" && MP.active && mpCount() > 1 && (MP.specRun || lvlUnlock < currentLevel + 1) || levelTainted === "admin";
-                __p.pushMatrix();
-                __p.translate(6, 112 + (levelNewBest ? 34 : 0) + (dkNoted ? 40 : 0));
-                __p.rotate(-3);
-                arcSize(10);
-                var dkKeepAlign = arcDashAlign;
-                arcAlign(__p.LEFT);
-                __p.stroke(0, 0, 0, 190);
-                arcText(dkLine, 2, 2);
-                __p.stroke(DKR.result && DKR.result.state === "denied" ? __p.color(255, 90, 90) : __p.color(255, 165, 0));
-                arcText(dkLine, 0, 0);
-                arcAlign(dkKeepAlign);
-                __p.popMatrix();
-              }
+              // ([v1.13] the leaderboard line that showed here is gone: it was too long)
               __p.popMatrix();
               __p.pushMatrix();
               __p.translate(140, 380);
@@ -56463,11 +56419,12 @@ function program() {
     if (scene === "Multiplayer" && !MP.active && !MP.join && !mpRulesOk() && !(MP.modal && MP.modal.rules)) {
       // [v1.9] the rules first (once), then the name
       mpShowRules(function () {
-        if (!String(MP.fields.name || "").replace(/\s+/g, "")) {
+        if (!String(MP.fields.name || "").replace(/\s+/g, "") || dkNameOn() && !window.DKScores.player) {
           mpAskName();
         }
       });
-    } else if (scene === "Multiplayer" && !MP.active && !MP.join && !String(MP.fields.name || "").replace(/\s+/g, "") && !(MP.modal && MP.modal.nameAsk)) {
+    } else if (scene === "Multiplayer" && !MP.active && !MP.join && (!String(MP.fields.name || "").replace(/\s+/g, "") || dkNameOn() && !window.DKScores.player) && !(MP.modal && MP.modal.nameAsk)) {
+      // ([v1.13] on the website: no D&K account, no multiplayer)
       mpAskName();
     }
     if (!MP.active) {
@@ -59068,6 +59025,9 @@ function program() {
     }
   };
   var mpStartJoin = function mpStartJoin() {
+    if (!dkMpOk()) {
+      return;
+    }
     MP.screen = "join";
     MP.join = {
       status: "idle",
@@ -59075,6 +59035,9 @@ function program() {
     };
   };
   var mpUseInvite = function mpUseInvite() {
+    if (!dkMpOk()) {
+      return;
+    }
     if (!window.DashNet || !window.DashNet.supported) {
       mpToast("This browser can't make peer-to-peer connections (WebRTC is unavailable).");
       return;
@@ -60931,7 +60894,7 @@ function program() {
       mpField("name", 40, y + 24, 300, 42, "Type a name...");
       y += 86;
       y += mpParagraph("Play together, no server needed. One player hosts and gets an invite code. The other types or pastes it in and sends back a reply code. Typos in codes are fixed automatically.", 40, y, 520, 16) + 16;
-      if (mpButton(40, y, 250, 64, "HOST", __p.color(255, 0, 0))) {
+      if (mpButton(40, y, 250, 64, "HOST", __p.color(255, 0, 0)) && dkMpOk()) {
         mpStartHosting();
       }
       if (mpButton(310, y, 250, 64, "JOIN", __p.color(0, 120, 255))) {
@@ -64552,6 +64515,9 @@ function program() {
     });
   };
   var srvJoinParty = function srvJoinParty(party) {
+    if (!dkMpOk()) {
+      return; // [v1.13]
+    }
     MP.joinPriv = !!(party && party.priv); // [v1.7] (SHARE says a private party needs its passcode)
     // [v1.3] Digitsofpi and Kineto can join any party (private, full, banned...) at any
     // time. The server checks their admin key, so nobody else can do it.
@@ -64703,6 +64669,9 @@ function program() {
   };
   // ---------------- parties (hosts) ----------------
   var srvCreateParty = function srvCreateParty() {
+    if (!dkMpOk()) {
+      return; // [v1.13]
+    }
     var name = String(MP.fields.pname || "").replace(/^\s+|\s+$/g, "").slice(0, 24);
     if (!name) {
       mpToast("Give your party a name.");

@@ -60,7 +60,7 @@ const rnd = () => crypto.randomBytes(6).readUIntBE(0, 6) / 2 ** 48; // [0, 1), u
 const now = () => Date.now();
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
-const FILES = { players: path.join(DATA_DIR, "players.json"), boards: path.join(DATA_DIR, "boards.json"), denied: path.join(DATA_DIR, "denied.json"), play: path.join(DATA_DIR, "play.json"), review: path.join(DATA_DIR, "review.json"), saves: path.join(DATA_DIR, "saves.json"), min: path.join(DATA_DIR, "dash-min.json"), resets: path.join(DATA_DIR, "resets.json"), banned: path.join(DATA_DIR, "banned.json") };
+const FILES = { players: path.join(DATA_DIR, "players.json"), boards: path.join(DATA_DIR, "boards.json"), denied: path.join(DATA_DIR, "denied.json"), play: path.join(DATA_DIR, "play.json"), review: path.join(DATA_DIR, "review.json"), saves: path.join(DATA_DIR, "saves.json"), resets: path.join(DATA_DIR, "resets.json"), banned: path.join(DATA_DIR, "banned.json") };
 const RECS_DIR = path.join(DATA_DIR, "recs");
 function readJson(f, fallback) { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch (e) { return fallback; } }
 function writeJson(f, data) {
@@ -79,12 +79,10 @@ function writeJson(f, data) {
 // boards: { boardId: { id: [score, at] } }   (each player's best)
 // denied: { boardId: { id: [score, at, why] } }   (shown to that player for 24 hours)
 // play: { dash: { p: { id: rec }, dev: { deviceHash: rec } } }, rec = { all, d: { day: ms }, at }
-// review: { list: { id: { id, board, pid, ms, at, run, rec, z, gt, mode, notified, under } } }   (DASH runs to watch)
+// review: { list: { id: { id, board, pid, ms, at, run, rec, z, gt, mode, notified } } }   (DASH runs to watch)
 // saves: { playerId: { game: { d, v, at } } }   (each player's game progress: the same on every
 //   device signed in to the name; v counts up with each change)
-// min: { boardId: ms }   (DASH Parkour's real minimum per level: on this Pi only, never in the
-//   code, which is public; set with `dk-scores min`)
-const DB = { players: readJson(FILES.players, { next: 1, list: {} }), boards: readJson(FILES.boards, {}), denied: readJson(FILES.denied, {}), play: readJson(FILES.play, {}), review: readJson(FILES.review, { list: {} }), saves: readJson(FILES.saves, {}), min: readJson(FILES.min, {}), resets: readJson(FILES.resets, { list: {} }), banned: readJson(FILES.banned, { names: {} }) };
+const DB = { players: readJson(FILES.players, { next: 1, list: {} }), boards: readJson(FILES.boards, {}), denied: readJson(FILES.denied, {}), play: readJson(FILES.play, {}), review: readJson(FILES.review, { list: {} }), saves: readJson(FILES.saves, {}), resets: readJson(FILES.resets, { list: {} }), banned: readJson(FILES.banned, { names: {} }) };
 const dirty = new Set();
 function save(which) { dirty.add(which); }
 function flush() {
@@ -303,8 +301,7 @@ function ranked(board, viewer, all) {
   for (const id of Object.keys(b)) {
     const p = DB.players.list[id];
     if (!p || (p.hide && !all && (!viewer || viewer.id !== p.id))) continue;
-    if (BOARDS[board].dash && !p.dashWon && !all && (!viewer || viewer.id !== p.id)) continue; // (not beaten the game yet)
-    rows.push({ id: p.id, name: p.name, s: b[id][0], at: b[id][1], dev: p.dev || undefined, hide: p.hide || undefined });
+    rows.push({ id: p.id, name: p.name, s: b[id][0], at: b[id][1], dev: p.dev || undefined, role: roleOf(p) || undefined, hide: p.hide || undefined });
   }
   const sign = BOARDS[board].better === "low" ? 1 : -1;
   rows.sort((x, y) => sign * (x.s - y.s) || x.at - y.at);
@@ -313,7 +310,7 @@ function ranked(board, viewer, all) {
 function boardView(board, viewer, n) {
   const rows = ranked(board, viewer);
   const out = { board, ...BOARDS[board], players: rows.length, rows: [] };
-  rows.slice(0, n).forEach((r, i) => out.rows.push({ r: i + 1, name: r.name, s: r.s, at: r.at, dev: r.dev, me: viewer && viewer.id === r.id ? true : undefined }));
+  rows.slice(0, n).forEach((r, i) => out.rows.push({ r: i + 1, name: r.name, s: r.s, at: r.at, dev: r.dev, role: r.role, me: viewer && viewer.id === r.id ? true : undefined }));
   if (viewer) {
     const i = rows.findIndex((r) => r.id === viewer.id);
     if (i >= 0) {
@@ -325,7 +322,6 @@ function boardView(board, viewer, n) {
     if (BOARDS[board].dash) {
       const pe = pendingOf(board, viewer.id);
       if (pe) out.pending = { s: pe.ms, at: pe.at };
-      if (!viewer.dashWon) out.notWon = true; // (their times show once they beat the game)
     }
   }
   return out;
@@ -345,9 +341,6 @@ function dashSum(from, to) {
   }
   return out;
 }
-// the level's real minimum (0: none set). A time under it goes to review, flagged.
-const hiddenMin = (board) => (Number(DB.min[board]) > 0 ? Number(DB.min[board]) : 0);
-const underMin = (board, ms) => !!hiddenMin(board) && ms < hiddenMin(board);
 // would this time make the board's top 20 (among the players shown, not counting p)?
 function dashTop20(board, ms, p) {
   const rows = ranked(board, null).filter((r) => !p || r.id !== p.id);
@@ -370,14 +363,12 @@ function dropReview(e) {
 function dashTime(board, p, ms, held, info) {
   const cur = DB.boards[board] && DB.boards[board][p.id];
   if (cur && ms >= cur[0]) { if (held) dropReview(held); return { recorded: false, pending: false }; }
-  const under = underMin(board, ms);
-  if (!under && !dashTop20(board, ms, p)) { if (held) dropReview(held); return { recorded: record(board, p, ms), pending: false }; }
+  if (!dashTop20(board, ms, p)) { if (held) dropReview(held); return { recorded: record(board, p, ms), pending: false }; }
   const old = pendingOf(board, p.id);
   if (old && old !== held && old.ms <= ms) { if (held) dropReview(held); return { recorded: false, pending: true, entry: old }; }
   if (old && old !== held) dropReview(old);
   const e = held || { id: crypto.randomBytes(12).toString("base64url"), board, ms, at: now(), run: "", rec: false, z: false, ...info };
   e.pid = p.id;
-  if (under) e.under = true;
   DB.review.list[e.id] = e;
   save("review");
   if (e.rec) reviewNotice(e);
@@ -403,17 +394,15 @@ function notifySend(title, body, click, tags) {
 }
 const reviewLink = (e) => SITE.replace(/\/$/, "") + "/admin/?run=" + e.id;
 const secs = (ms) => (Math.round(ms / 10) / 100).toFixed(2) + "s";
-// (a player who hasn't beaten the game yet: once they do, as their times only show then)
 function reviewNotice(e) {
   if (e.notified || !e.pid || !e.rec) return;
   const p = DB.players.list[e.pid];
-  if (!p || !p.dashWon) return;
+  if (!p) return;
   e.notified = now();
   save("review");
   const what = BOARDS[e.board] ? BOARDS[e.board].what : e.board;
   log("DASH run to review:", p && p.name, e.board, e.ms + "ms", e.id);
-  // (the minimum itself never goes in a notice)
-  notifySend("DASH run to review: " + what + (e.under ? " (under its minimum!)" : ""), p.name + " ran " + what + " in " + secs(e.ms) + (e.under ? ", faster than the level's minimum" : "") + ". Tap to watch it and approve or deny it.", reviewLink(e));
+  notifySend("DASH run to review: " + what, p.name + " ran " + what + " in " + secs(e.ms) + ". Tap to watch it and approve or deny it.", reviewLink(e));
 }
 // approve (on the board, if it's still their best) or deny (they see "Denied" for a day)
 function reviewDecide(e, okay, by) {
@@ -1205,21 +1194,20 @@ async function handle(req, res) {
       const e = DB.review.list[String(b.id || "")];
       if (!e || !e.pid) return fail(404, GONE, { gone: true });
       if (c === "/review") return ok(reviewDecide(e, !!b.ok, me.name));
-      const v = { ...reviewView(e, !!b.nodata), ...reviewInfo(e, role) };
+      const v = { ...reviewView(e, !!b.nodata), ...reviewInfo(e) };
       return ok(v);
     }
     // the rest: the same commands as dk-scores on the Pi (Digits and Kineto only)
     const [code, obj] = adminCmd(c, b, (k) => (b[k] === undefined ? null : String(b[k])), b.board !== undefined, me.name);
     return code === 200 ? ok(obj) : fail(code, obj.error || "That didn't work.", obj);
   }
-  // DASH's review page: the level's minimum (Digits and Kineto) and whether the run is
-  // under it, or would be #1
+  // DASH's review page: would the run be #1
   if (p0 === "/api/dash/review-info") {
     const no = staffCheck("");
     if (no !== null) return no;
     const e = DB.review.list[String(b.id || "")];
     if (!e || !e.pid) return fail(404, GONE, { gone: true });
-    return ok(reviewInfo(e, role));
+    return ok(reviewInfo(e));
   }
   // /ban and /unban in DASH (Digits and Kineto)
   if (p0 === "/api/ban" || p0 === "/api/unban") {
@@ -1256,12 +1244,11 @@ const REC_MAX = 3 * 1024 * 1024;
 // the games whose progress is kept with the name, and how long a save may be
 const SAVE_GAMES = { dash: 65536, dash2: 65536, dash3: 65536, maze: 512, pol: 512 }; // (dash, dash2, dash3: DASH's 3 save files)
 const SAVE_MAX = 65536;
-// what a reviewer sees beside a run: is it under the level's minimum, would it be #1, and
-// (Digits and Kineto only: helpers don't see it) the minimum itself
-function reviewInfo(e, role) {
+// what a reviewer sees beside a run: would it be #1
+function reviewInfo(e) {
   const p = DB.players.list[e.pid];
   const first = ranked(e.board, null).filter((r) => !p || r.id !== p.id)[0];
-  return { min: role === "dev" ? hiddenMin(e.board) || null : null, under: !!e.under || underMin(e.board, e.ms), first: !first || e.ms < first.s };
+  return { first: !first || e.ms < first.s };
 }
 // the runs waiting for review, by game: the game with the most first, each game's oldest
 // run first (only runs whose recording arrived: there's nothing to watch before)
@@ -1271,7 +1258,7 @@ function pendingGroups() {
     if (!e.pid || !e.rec) continue;
     const game = (BOARDS[e.board] && BOARDS[e.board].game) || "Other";
     const p = DB.players.list[e.pid] || {};
-    (g[game] = g[game] || []).push({ id: e.id, board: e.board, what: BOARDS[e.board] ? BOARDS[e.board].what : e.board, name: p.name || "?", won: !!p.dashWon, ms: e.ms, at: e.at, under: !!e.under });
+    (g[game] = g[game] || []).push({ id: e.id, board: e.board, what: BOARDS[e.board] ? BOARDS[e.board].what : e.board, name: p.name || "?", ms: e.ms, at: e.at });
   }
   return Object.entries(g).map(([game, list]) => ({ game, runs: list.sort((x, y) => x.at - y.at) })).sort((x, y) => y.runs.length - x.runs.length || x.runs[0].at - y.runs[0].at);
 }
@@ -1342,20 +1329,19 @@ function dashEvent(r, b, e, t, a, ok, fail) {
     return ok(r.lastOut);
   }
   r.results[board] = Math.min(r.results[board] || Infinity, ms);
-  const out = { ok: true, level: lv, ms, counted: !!p, shown: !!(p && p.dashWon) };
+  const out = { ok: true, level: lv, ms, counted: !!p };
   const info = { run: r.id, gt, mode: r.mode };
   if (p) {
     const res = dashTime(board, p, ms, null, info);
     out.recorded = res.recorded;
     if (res.pending) { out.pending = true; out.pendingMs = res.entry.ms; if (res.entry.run === r.id && !res.entry.rec) out.rec = res.entry.id; }
     if (DB.boards[board] && DB.boards[board][p.id]) out.best = DB.boards[board][p.id][0];
-  } else if (dashTop20(board, ms, null) || underMin(board, ms)) {
+  } else if (dashTop20(board, ms, null)) {
     // (a top-20 time before a name is set: its recording is kept until the go is claimed)
     const held = r.held && r.held[board] && DB.review.list[r.held[board]];
     if (!held || ms < held.ms) {
       if (held) dropReview(held);
       const ent = { id: crypto.randomBytes(12).toString("base64url"), board, ms, at: now(), pid: 0, rec: false, z: false, ...info };
-      if (underMin(board, ms)) ent.under = true;
       DB.review.list[ent.id] = ent;
       save("review");
       (r.held = r.held || {})[board] = ent.id;
@@ -1376,7 +1362,7 @@ function dashClaim(r, me) {
     if (res.pending) pending.push(board);
   }
   for (const [board, ms, why] of r.denials) deny(board, me, ms, why);
-  return { recorded, pending, shown: !!me.dashWon };
+  return { recorded, pending };
 }
 
 const server = http.createServer((req, res) => {
@@ -1407,20 +1393,7 @@ function adminCmd(a, b, q, post, by) {
     return R(200, { time: !!BOARDS[board].time, dur: !!BOARDS[board].dur, rows: ranked(board, null, true).slice(0, 100).map((r) => ({ name: r.name, s: r.s, at: r.at, hide: !!r.hide })) });
   }
   if (a === "/pending") {
-    return R(200, { runs: Object.values(DB.review.list).filter((e) => e.pid).sort((x, y) => x.at - y.at).map((e) => ({ id: e.id, board: e.board, what: BOARDS[e.board] && BOARDS[e.board].what, name: (DB.players.list[e.pid] || {}).name, won: !!(DB.players.list[e.pid] || {}).dashWon, ms: e.ms, at: e.at, rec: !!e.rec, under: !!e.under, link: reviewLink(e) })) });
-  }
-  // DASH Parkour's real minimums: list (GET), or set one (POST { board, ms }; 0 clears it)
-  if (a === "/min") {
-    if (post) {
-      const board = String(b.board || "");
-      if (!/^dash-([1-9]|1[0-6])$/.test(board)) return R(400, { error: "Which level? 1-1 to X-4." });
-      const ms = Math.round(Number(b.ms) || 0);
-      if (ms < 0 || ms > 3600000) return R(400, { error: "That isn't a time." });
-      if (ms) DB.min[board] = ms; else delete DB.min[board];
-      save("min");
-      log("ADMIN set the minimum of", BOARDS[board].what, ms ? ms + "ms" : "(none)");
-    }
-    return R(200, { ok: true, min: Object.fromEntries(Object.keys(BOARDS).filter((k) => /^dash-\d+$/.test(k)).map((k) => [BOARDS[k].what, DB.min[k] || 0])) });
+    return R(200, { runs: Object.values(DB.review.list).filter((e) => e.pid).sort((x, y) => x.at - y.at).map((e) => ({ id: e.id, board: e.board, what: BOARDS[e.board] && BOARDS[e.board].what, name: (DB.players.list[e.pid] || {}).name, won: !!(DB.players.list[e.pid] || {}).dashWon, ms: e.ms, at: e.at, rec: !!e.rec, link: reviewLink(e) })) });
   }
   if (a === "/review") {
     const e = DB.review.list[String(b.id || "")];

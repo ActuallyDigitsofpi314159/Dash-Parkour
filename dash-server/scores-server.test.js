@@ -883,7 +883,7 @@ function dashPlayer(s, key) {
 async function named(name, extra) {
   return (await call("/api/name", { name, pass: PW, ...extra })).j.key;
 }
-test("DASH: a level timed by the server, without pauses or deaths; shown once the game is beaten", async () => {
+test("DASH: a level timed by the server, without pauses or deaths; shown before the game is beaten", async () => {
   clockOn();
   try {
     const key = await named("Dash_Runner");
@@ -912,23 +912,19 @@ test("DASH: a level timed by the server, without pauses or deaths; shown once th
     const g = await P.ev("goal", P.at(), { level: 0, gt: 1234, w: 0 });
     assert.ok(g.j.ok, JSON.stringify(g.j));
     near(g.j.ms, ms);
-    assert.strictEqual(g.j.shown, false, "not beaten the game");
     // (the first times on an empty board are all top 20: they wait for review)
     assert.strictEqual(g.j.pending, true);
     assert.ok(g.j.rec, "the server wants the recording");
     let b = await call("/api/board/dash-1", undefined, key);
-    assert.strictEqual(b.j.notWon, true);
+    assert.ok(!("notWon" in b.j), "times show before the game is beaten");
     near(b.j.pending.s, ms);
     assert.ok(!b.j.me, "not on the board while pending");
     const e = S.DB.review.list[g.j.rec];
     assert.ok(e && !e.notified);
-    // the recording: kept, but no notice until they beat the game
+    // the recording: kept, and the notice goes (beaten the game or not)
     const data = Buffer.from(JSON.stringify({ v: 1, s: [[0, 0, 301]] })).toString("base64");
     assert.strictEqual((await call("/api/dash/rec", { run: s.j.run, token: s.j.token, id: g.j.rec, data }, key)).code, 200);
-    assert.ok(e.rec && !e.notified);
-    // they beat the game (their save says so): the notice goes
-    await P.ev("go", null, { level: 1, w: 1 });
-    assert.ok(e.notified, "notice once the game is beaten");
+    assert.ok(e.rec && e.notified);
     // the review link: anyone can watch; approving needs a DASH admin key
     const v = await call("/api/dash/rec/" + e.id);
     assert.strictEqual(v.j.name, "Dash_Runner");
@@ -939,8 +935,10 @@ test("DASH: a level timed by the server, without pauses or deaths; shown once th
     assert.ok(!fs.existsSync(path.join(process.env.DATA_DIR, "recs", e.id + ".bin")), "the recording goes once reviewed");
     b = await call("/api/board/dash-1", undefined, key);
     near(b.j.me.s, ms);
-    assert.ok(!b.j.pending && !b.j.notWon);
-    assert.strictEqual((await call("/api/board/dash-1")).j.rows[0].name, "Dash_Runner");
+    assert.ok(!b.j.pending);
+    const row = (await call("/api/board/dash-1")).j.rows[0];
+    assert.strictEqual(row.name, "Dash_Runner", "on the board without beating the game");
+    assert.ok(!row.role);
     assert.strictEqual((await call("/api/dash/review", { id: e.id, ok: true }, await kin())).code, 404, "only once");
   } finally { clockOff(); }
 });
@@ -1075,7 +1073,6 @@ test("DASH: a time from before setting a name, its recording, and the totals", a
     const key = await named("Dash_Later");
     const c = await call("/api/timed/claim", { run: s.j.run, token: s.j.token }, key);
     assert.deepStrictEqual(c.j.pending, ["dash-2"]);
-    assert.strictEqual(c.j.shown, true);
     const e = S.DB.review.list[g.j.rec];
     assert.ok(e && e.pid && e.rec && e.notified);
     // the admin port lists it, and can approve it too
@@ -1146,7 +1143,7 @@ test("the admin page: roles, helpers, the runs waiting by game", async () => {
   assert.strictEqual(r.code, 200);
   assert.ok(Array.isArray(r.j.games));
   assert.strictEqual(r.j.role, "helper");
-  for (const c of ["/ban", "/players", "/resets", "/helper", "/wipe", "/min"]) assert.strictEqual((await call("/api/admin" + c, { name: "Cave_Diver" }, h.j.key)).code, 403, c);
+  for (const c of ["/ban", "/players", "/resets", "/helper", "/wipe"]) assert.strictEqual((await call("/api/admin" + c, { name: "Cave_Diver" }, h.j.key)).code, 403, c);
   assert.strictEqual((await call("/api/ban", { name: "Cave_Diver" }, h.j.key)).code, 403, "helpers can't ban");
   // the players list, for Digits and Kineto
   r = await call("/api/admin/players", { q: "help" }, k);
@@ -1161,40 +1158,25 @@ test("the admin page: roles, helpers, the runs waiting by game", async () => {
   assert.strictEqual(r.code, 200);
   assert.strictEqual((await call("/api/admin/pending", {}, h.j.key)).code, 403);
 });
-test("DASH: a time under the level's hidden minimum waits for review, flagged; only an admin key shows the minimum", async () => {
-  clockOn();
-  const fake = [];
+test("every level's minimum is 1 second; the boards tag developers and helpers", async () => {
+  for (let lv = 0; lv < 16; lv++) assert.strictEqual(DS.minMs(lv), 1000);
+  for (const lv of T.GAMES.gp.levels) assert.strictEqual(T.minMs("gp", lv), 1000);
+  assert.strictEqual(T.minMs("pol", 3, 7), 1000);
+  const K = Object.values(S.DB.players.list).find((p) => p.name === "Kineto");
+  const h = await call("/api/name", { name: "Tag_Helper", pass: PW, mode: "create" });
+  const H = Object.values(S.DB.players.list).find((p) => p.name === "Tag_Helper");
+  assert.strictEqual((await call("/api/admin/helper", { name: "Tag_Helper", on: true }, await kin())).code, 200);
+  const b = (S.DB.boards["dash-5"] = S.DB.boards["dash-5"] || {});
+  b[K.id] = [20000, 1];
+  b[H.id] = [21000, 2];
   try {
-    // 20 faster players: this time isn't top 20, but it's under the minimum
-    for (let i = 0; i < 20; i++) {
-      const id = 90000 + i;
-      S.DB.players.list[id] = { id, name: "Fast_" + i, lc: "fast_" + i, keys: [], at: 1, dashWon: 1 };
-      (S.DB.boards["dash-3"] = S.DB.boards["dash-3"] || {})[id] = [1000 + i, 1];
-      fake.push(id);
-    }
-    assert.strictEqual((await adm("/min", { board: "dash-3", ms: 600000 })).j.min["1-3"], 600000);
-    const key = await named("Under_Min");
-    const s = await call("/api/timed/start", { game: "dash" }, key);
-    const P = dashPlayer(s, key);
-    await P.ev("go", null, { level: 2, w: 1 });
-    const L = require("./scores-dash").LEVELS[2];
-    await P.run([L.portal[0], L.portal[1] - 30], 380);
-    const g = await P.ev("goal", P.at(), { level: 2, w: 1 });
-    assert.ok(g.j.pending && g.j.rec, JSON.stringify(g.j));
-    const e = S.DB.review.list[g.j.rec];
-    assert.strictEqual(e.under, true);
-    assert.ok(!("under" in (await call("/api/dash/rec/" + e.id)).j), "the public view doesn't say");
-    assert.strictEqual((await call("/api/dash/review-info", { id: e.id }, kKey)).code, 403);
-    const info = (await call("/api/dash/review-info", { id: e.id }, await kin())).j;
-    assert.deepStrictEqual(info, { min: 600000, under: true, first: false });
-    assert.ok((await adm("/pending")).j.runs.some((x) => x.id === e.id && x.under));
-    // approved anyway: on the board
-    assert.strictEqual((await call("/api/dash/review", { id: e.id, ok: true }, await kin())).j.recorded, true);
-    await adm("/min", { board: "dash-3", ms: 0 });
-    assert.strictEqual((await adm("/min")).j.min["1-3"], 0);
+    const rows = (await call("/api/board/dash-5")).j.rows;
+    assert.deepStrictEqual(rows.slice(0, 2).map((r) => [r.name, r.role]), [["Kineto", "dev"], ["Tag_Helper", "helper"]]);
   } finally {
-    clockOff();
-    for (const id of fake) { delete S.DB.players.list[id]; delete S.DB.boards["dash-3"][id]; }
+    delete b[K.id];
+    delete b[H.id];
+    await call("/api/admin/helper", { name: "Tag_Helper", on: false }, await kin());
+    assert.ok(h.j.key);
   }
 });
 test("saved progress: the same on every device with the name, never overwritten by an older copy", async () => {

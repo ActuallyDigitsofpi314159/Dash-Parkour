@@ -105,16 +105,10 @@ function reachable(lv, P, q, p) {
   if (q[2] - p[2] > V_UP * dt + RISE_D) return "went up too fast"; // (y is down in DASH)
   return "";
 }
-// the shortest time a level can take: from the start to the finish at top speed. Set a
-// level's own minimum in MIN_MS (milliseconds, by board: "dash-1" is 1-1) to make it stricter.
-const MIN_MS = {};
-function minMs(lv) {
-  const board = "dash-" + (lv + 1);
-  if (MIN_MS[board]) return MIN_MS[board];
-  const P = partOf(lv, 0);
-  const end = P.portal || P.boss;
-  if (!end) return 0;
-  return Math.max(0, Math.floor((Math.abs(end[0] - P.spawn[0]) / vH(P, lv)) * 1000));
+// the shortest time a level may take: 1 second, every level (a faster time is refused)
+const MIN_MS = 1000;
+function minMs() {
+  return MIN_MS;
 }
 const near = (a, x, y, d) => Math.abs(a[0] - x) <= (d || NEAR) && Math.abs(a[1] - y) <= (d || NEAR);
 // at the finish? Normal levels: on the portal; 1-4, 2-4, 3-4: on the boss arena (it rises

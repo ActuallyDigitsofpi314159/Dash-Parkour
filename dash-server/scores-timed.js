@@ -120,16 +120,10 @@ const GAMES = {
   }
 };
 
-// the shortest time a level can take: from the start to the goal at top speed (along
-// the ground and upwards). Set a level's own minimum in MIN_MS to make it stricter.
-const MIN_MS = { gp: {}, pol: {} };
-function minMs(game, lv, seed) {
-  const G = GAMES[game];
-  if (MIN_MS[game][lv]) return MIN_MS[game][lv];
-  const s = G.spawn(), g = G.goalOf(lv, seed);
-  const h = Math.hypot(g[0] - s[0], g[2] - s[2]);
-  const rise = Math.max(0, G.up * (g[1] - s[1]));
-  return Math.max(0, Math.floor(Math.max(h / G.vH, (rise - G.riseD) / G.vUp) * 1000));
+// the shortest time a level may take: 1 second, every level (a faster time is refused)
+const MIN_MS = 1000;
+function minMs() {
+  return MIN_MS;
 }
 
 // can the player get from q to p ([activeMs, x, y, z]) in the time between them?
