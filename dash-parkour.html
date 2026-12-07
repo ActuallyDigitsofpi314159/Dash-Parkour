@@ -46244,7 +46244,7 @@ function program() {
   // [v1.11] watching a run to review it (?review=ID): see dkvTick. Nothing counts or is
   // saved on that visit.
   var DKV = {
-    id: "", on: false, view: null, R: null, t: 0, total: 0, playing: false, speed: 1, last: 0,
+    id: "", on: false, view: null, R: null, t: 0, total: 0, playing: false, speed: 2, last: 0, embed: false,
     ghost: null, shown: false, st: null, flipAt: 0, wasDead: false, wasSpn: false, seeked: true,
     el: null, drag: false, done: false, busy: false, arm: null, shownText: {}, minKey: "", minLine: ""
   };
@@ -46562,12 +46562,15 @@ function program() {
   // after it. Only Dash (where, how big, which way, dead or not) is recorded, 20 times a
   // second: the enemies and the boss's attacks here are this game's own. The bar at the
   // bottom scrubs through the run, with marks for deaths, menus, checkpoints, launchers
-  // and X-4's parts. Approve / Deny take a DASH admin key. Nothing done on this visit
-  // counts or is saved.
+  // and X-4's parts. Approve / Deny need Digitsofpi's, Kineto's or a helper's D&K account
+  // signed in ([v1.12]; it was an admin key). Nothing done on this visit counts or is saved.
+  // [v1.12] &embed=1: inside the admin page (digitsandkineto.com/admin), which shows who,
+  // what and Approve / Deny itself: here, only the run and its bar.
   try {
     var dkvM = /[?&]review=([\w-]{8,40})/.exec(window.location.search || "");
     if (dkvM && window.DKScores && window.DKScores.call) {
       DKV.id = dkvM[1];
+      DKV.embed = /[?&]embed=1\b/.test(window.location.search || "");
     }
   } catch (e) {}
   // the recording: base64, gzipped unless the browser couldn't
@@ -46592,7 +46595,7 @@ function program() {
     window.DKScores.call("/dash/rec/" + encodeURIComponent(DKV.id), undefined, 30000).then(function (v) {
       DKV.view = v;
       dkvInfo();
-      dkvMinInfo(""); // (an admin key this device keeps for the game, if there is one)
+      dkvMinInfo(); // (signed in as Digitsofpi, Kineto or a helper)
       if (!v.data) {
         dkvMsg("Its recording hasn't arrived (yet). You can still approve or deny it.");
         return;
@@ -46694,6 +46697,8 @@ function program() {
     DKV.on = true;
     DKV.playing = true;
     DKV.seeked = true;
+    DKV.camSnap = true;
+    DKV.wasSpn = false; // (so the level's first spawn animation plays)
     if (DKV.t >= DKV.total) {
       DKV.t = 0;
     }
@@ -46809,6 +46814,27 @@ function program() {
       cam.targetX = S.x - 300;
       cam.targetY = S.y + dkvArena(S) - 300;
     }
+    // [v1.12] a boss's intro: your hidden Dash stands where the recorded one does (it fell
+    // off the bottom of the level, and the intro's camera follows your Dash)
+    if (bossIntro && S.bf && S.lv === currentLevel) {
+      p.y = S.y + dkvArena(S);
+      p.vy = 0;
+    }
+    // [v1.12] a jump in the run (the bar moved, a new part, a long flight): the camera is
+    // there at once, instead of gliding across the level
+    if (DKV.camSnap || __p.abs(cam.x - cam.targetX) > 1500 || __p.abs(cam.y - cam.targetY) > 1100) {
+      cam.x = cam.targetX;
+      cam.y = cam.targetY;
+      DKV.camSnap = false;
+    }
+  };
+  // [v1.12] Dash starts appearing at this moment of the run (not one jumped into half-way)
+  var dkvSpawnFresh = function dkvSpawnFresh(t) {
+    if (t < 250) {
+      return true;
+    }
+    var b = dkvAt(t - 250);
+    return !!b && !(b.f & 2);
   };
   // the recorded Dash (mpDrawGhosts)
   var dkvDraw = function dkvDraw() {
@@ -46831,6 +46857,9 @@ function program() {
       } else if (spn && !DKV.wasSpn && !dead) {
         skinFxSpawn(sk, S.x, S.y + ay, null, 0, false);
       }
+    } else if (spn && !dead && !DKV.wasSpn && !gamePaused && dkvSpawnFresh(DKV.t)) {
+      // [v1.12] the level's start (or the bar moved to the start of a spawn): it plays too
+      skinFxSpawn(sk, S.x, S.y + ay, null, 0, false);
     }
     DKV.wasDead = dead;
     DKV.wasSpn = spn;
@@ -46874,7 +46903,13 @@ function program() {
     } else {
       mpGhostDraw(g, {}, 1);
     }
-    // their name above
+    // their name above ([v1.12] not while a boss intro zooms in on the boss's name)
+    if (zoomScale > 1.3) {
+      currentSkin = keepSkin;
+      activeSprite = keepSprite;
+      marioDir = keepDir;
+      return;
+    }
     __p.pushStyle();
     __p.fill(255, 154, 0);
     __p.stroke(0, 0, 0, 160);
@@ -46924,7 +46959,7 @@ function program() {
       return;
     }
     var css = document.createElement("style");
-    css.textContent = "#dkv-top,#dkv-bar{position:fixed;z-index:9000;background:rgba(12,12,24,.86);color:#fff;font:14px/1.35 system-ui,-apple-system,sans-serif;border:2px solid #ff9a00;border-radius:12px;box-sizing:border-box}" + "#dkv-top{left:50%;top:6px;transform:translateX(-50%);padding:6px 12px 8px;width:max-content;max-width:96vw;text-align:center}" + "#dkv-top .t1{font-weight:700;font-size:15px}#dkv-top .t1 b{color:#ff9a00;letter-spacing:.06em}#dkv-top .t2{color:#ddd;font-size:13px}" + "#dkv-top .msg{color:#ffd27a;font-size:13px;margin-top:3px}#dkv-top .act{margin-top:6px;display:flex;gap:8px;justify-content:center;flex-wrap:wrap;align-items:center}" + "#dkv-top button,#dkv-bar button{font:700 14px system-ui,-apple-system,sans-serif;border:0;border-radius:9px;padding:7px 14px;cursor:pointer;color:#fff}" + "#dkv-top .ok{background:#2a9d3a}#dkv-top .no{background:#c62828}#dkv-top button:disabled{opacity:.4;cursor:default}" + "#dkv-top input{font:14px system-ui,sans-serif;padding:6px 8px;border-radius:8px;border:1px solid #888;width:12em}" + "#dkv-top a{color:#ffb24a;font-size:13px}" + "#dkv-bar{left:50%;transform:translateX(-50%);bottom:6px;width:min(900px,96vw);padding:6px 10px;display:flex;gap:8px;align-items:center}" + "#dkv-bar button{background:#ff9a00;color:#111;min-width:44px;padding:7px 8px}#dkv-bar .spd{background:#444;color:#fff}" + "#dkv-bar .trk{flex:1;position:relative;padding-top:12px}#dkv-bar .mks{position:absolute;left:8px;right:8px;top:0;height:12px}" + "#dkv-bar .mk{position:absolute;top:-4px;width:4px;height:14px;margin-left:-6px;border:solid transparent;border-width:2px 4px;background-clip:padding-box;border-radius:2px;cursor:pointer;padding:0;min-width:0}" + "#dkv-bar input{width:100%;margin:0;accent-color:#ff9a00}#dkv-bar .tm{font:12px/1.25 ui-monospace,Menlo,monospace;text-align:right;white-space:nowrap}" + "#dkv-bar .tm i{font-style:normal;color:#ffd27a}" + "#dkv-leg{position:fixed;z-index:9000;left:50%;transform:translateX(-50%);bottom:60px;font:11px system-ui,sans-serif;color:#fff;background:rgba(12,12,24,.7);border-radius:8px;padding:2px 6px;white-space:nowrap}" + "#dkv-leg span{margin:0 5px}#dkv-leg span:before{content:'';display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:4px;background:var(--c)}" +
+    css.textContent = "#dkv-top,#dkv-bar{position:fixed;z-index:9000;background:rgba(12,12,24,.86);color:#fff;font:14px/1.35 system-ui,-apple-system,sans-serif;border:2px solid #ff9a00;border-radius:12px;box-sizing:border-box}" + "#dkv-top{left:50%;top:6px;transform:translateX(-50%);padding:6px 12px 8px;width:max-content;max-width:96vw;text-align:center}" + "#dkv-top .t1{font-weight:700;font-size:15px}#dkv-top .t1 b{color:#ff9a00;letter-spacing:.06em}#dkv-top .t2{color:#ddd;font-size:13px}" + "#dkv-top .msg{color:#ffd27a;font-size:13px;margin-top:3px}#dkv-top .act{margin-top:6px;display:flex;gap:8px;justify-content:center;flex-wrap:wrap;align-items:center}" + "#dkv-top button,#dkv-bar button{font:700 14px system-ui,-apple-system,sans-serif;border:0;border-radius:9px;padding:7px 14px;cursor:pointer;color:#fff}" + "#dkv-top .ok{background:#2a9d3a}#dkv-top .no{background:#c62828}#dkv-top button:disabled{opacity:.4;cursor:default}" + "#dkv-top input{font:14px system-ui,sans-serif;padding:6px 8px;border-radius:8px;border:1px solid #888;width:12em}" + "#dkv-top a{color:#ffb24a;font-size:13px}" + "#dkv-bar{left:50%;transform:translateX(-50%);bottom:6px;width:min(900px,96vw);padding:6px 10px;display:flex;gap:8px;align-items:center}" + "#dkv-bar button{background:#ff9a00;color:#111;min-width:44px;padding:7px 8px}#dkv-bar .spw{display:flex;flex-direction:column;align-items:center;gap:1px;width:84px;flex:none}#dkv-bar .spd{font:700 12px system-ui,sans-serif;color:#ffd27a}#dkv-bar .spw input{width:84px;accent-color:#ffd27a}" + "#dkv-bar .trk{flex:1;position:relative;padding-top:12px}#dkv-bar .mks{position:absolute;left:8px;right:8px;top:0;height:12px}" + "#dkv-bar .mk{position:absolute;top:-4px;width:4px;height:14px;margin-left:-6px;border:solid transparent;border-width:2px 4px;background-clip:padding-box;border-radius:2px;cursor:pointer;padding:0;min-width:0}" + "#dkv-bar input{width:100%;margin:0;accent-color:#ff9a00}#dkv-bar .tm{font:12px/1.25 ui-monospace,Menlo,monospace;text-align:right;white-space:nowrap}" + "#dkv-bar .tm i{font-style:normal;color:#ffd27a}" + "#dkv-leg{position:fixed;z-index:9000;left:50%;transform:translateX(-50%);bottom:60px;font:11px system-ui,sans-serif;color:#fff;background:rgba(12,12,24,.7);border-radius:8px;padding:2px 6px;white-space:nowrap}" + "#dkv-leg span{margin:0 5px}#dkv-leg span:before{content:'';display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:4px;background:var(--c)}" +
     // (a phone on its side: smaller, so more of the level shows)
     "@media (max-height:520px){#dkv-top{top:3px;padding:3px 10px 5px;font-size:12px}#dkv-top .t1{font-size:13px}#dkv-top .t2,#dkv-top .msg{font-size:11px}#dkv-top .act{margin-top:3px}" +
     "#dkv-top button{padding:4px 12px;font-size:13px}#dkv-bar{bottom:3px;padding:3px 8px}#dkv-bar button{padding:4px 6px;min-width:38px}#dkv-leg{bottom:50px}}";
@@ -46938,13 +46973,9 @@ function program() {
     E.t2 = dkvMk("div", "t2", "", top);
     E.msg = dkvMk("div", "msg", "", top);
     var act = dkvMk("div", "act", undefined, top);
-    E.key = dkvMk("input", "", undefined, act);
-    E.key.type = "password";
-    E.key.placeholder = "DASH admin key";
-    E.key.autocomplete = "off";
-    E.key.onchange = function () {
-      dkvMinInfo(E.key.value.trim());
-    };
+    if (DKV.embed) {
+      top.style.display = "none"; // (the admin page shows all that)
+    }
     E.ok = dkvMk("button", "ok", "Approve", act);
     E.no = dkvMk("button", "no", "Deny", act);
     E.leave = dkvMk("a", "", "Play DASH Parkour", act);
@@ -46956,16 +46987,6 @@ function program() {
     E.no.onclick = function () {
       dkvDecide(false);
     };
-    E.key.onkeydown = function (e) {
-      e.stopPropagation();
-      if (e.key === "Enter") {
-        if (DKV.arm !== null) {
-          dkvDecide(DKV.arm);
-        } else {
-          dkvMinInfo(E.key.value.trim());
-        }
-      }
-    };
     var bar = dkvMk("div", "", undefined, document.body);
     bar.id = "dkv-bar";
     bar.style.display = "none";
@@ -46974,12 +46995,22 @@ function program() {
     E.play.onclick = function () {
       dkvPlay(!DKV.playing);
     };
-    E.spd = dkvMk("button", "spd", "1x", bar);
-    E.spd.title = "Speed";
-    E.spd.onclick = function () {
-      var o = [1, 2, 0.5, 0.25];
-      DKV.speed = o[(o.indexOf(DKV.speed) + 1) % o.length];
+    // [v1.12] the speed: a slider, 0.25x to 6x (2x to start)
+    var sp = dkvMk("label", "spw", undefined, bar);
+    E.spd = dkvMk("span", "spd", "2x", sp);
+    E.spdIn = dkvMk("input", "", undefined, sp);
+    E.spdIn.type = "range";
+    E.spdIn.min = 0.25;
+    E.spdIn.max = 6;
+    E.spdIn.step = 0.25;
+    E.spdIn.value = DKV.speed;
+    E.spdIn.title = "Speed";
+    E.spdIn.oninput = function () {
+      DKV.speed = __p.constrain(Number(E.spdIn.value) || 2, 0.25, 6);
     };
+    E.spdIn.addEventListener("keydown", function (e) {
+      e.stopPropagation(); // (its arrow keys move it, not the run)
+    });
     var trk = dkvMk("div", "trk", undefined, bar);
     E.marks = dkvMk("div", "mks", undefined, trk);
     E.seek = dkvMk("input", "", undefined, trk);
@@ -47035,6 +47066,7 @@ function program() {
   var dkvSeek = function dkvSeek(t) {
     DKV.t = __p.constrain(t, 0, DKV.total);
     DKV.seeked = true;
+    DKV.camSnap = true;
   };
   var dkvButtons = function dkvButtons() {
     var E = DKV.el;
@@ -47088,29 +47120,24 @@ function program() {
   // [v1.11] each level's minimum time is kept on the server only (never shown to
   // players): with an admin key, a run that would be #1, or one faster than its level's
   // minimum, shows the minimum here
-  var dkvMinInfo = function dkvMinInfo(key) {
-    if (!key) {
-      try {
-        key = window.localStorage.getItem("dashparkour-mod-key") || "";
-      } catch (e) {}
-    }
-    if (!key || !DKV.view || DKV.done || DKV.minKey === key) {
+  var dkvMinInfo = function dkvMinInfo() {
+    if (!dkStaff() || !DKV.view || DKV.done || DKV.minKey) {
       return;
     }
-    DKV.minKey = key;
+    DKV.minKey = "asked";
     window.DKScores.call("/dash/review-info", {
-      id: DKV.id,
-      admin: key
+      id: DKV.id
     }).then(function (j) {
       var tx = window.DKScores.time;
-      DKV.minLine = j.under ? "FASTER THAN THE LEVEL'S MINIMUM (" + tx(j.min) + ")!" : !j.first ? "" : j.min ? "The level's minimum: " + tx(j.min) : "The level has no minimum yet.";
+      // (helpers aren't told the minimum itself)
+      DKV.minLine = j.under ? "FASTER THAN THE LEVEL'S MINIMUM" + (j.min ? " (" + tx(j.min) + ")" : "") + "!" : !j.first ? "" : j.min ? "The level's minimum: " + tx(j.min) : dkStaff() && dkStaff().role === "dev" ? "The level has no minimum yet." : "";
       if (DKV.view && !DKV.done) {
         dkvInfo();
       }
     }, function (e) {
       DKV.minKey = "";
-      if (e && e.code === 403) {
-        dkvMsg(e.error || "That isn't a DASH admin key.");
+      if (e && (e.code === 401 || e.code === 403)) {
+        dkvMsg(e.error || "Sign in to your D&K account first.");
       }
     });
   };
@@ -47172,6 +47199,10 @@ function program() {
     E.leg.style.display = watching && E.leg.childNodes.length ? "" : "none";
     if (!watching) {
       // (left the level from its menu: back to it)
+      if (!transitionActive && DKV.embed) {
+        dkvStart(); // (in the admin page: straight back into the run)
+        return;
+      }
       if (!transitionActive && !DKV.el.again) {
         DKV.el.again = dkvMk("button", "ok", "Watch the run again", E.top.querySelector(".act"));
         DKV.el.again.onclick = function () {
@@ -47188,6 +47219,9 @@ function program() {
     dkvSet(E.play, DKV.playing ? "❚❚" : "▶︎");
     E.play.title = DKV.playing ? "Pause (Space)" : "Play (Space)";
     dkvSet(E.spd, DKV.speed + "x");
+    if (document.activeElement !== E.spdIn && Number(E.spdIn.value) !== DKV.speed) {
+      E.spdIn.value = DKV.speed;
+    }
     var S = DKV.st,
       why = S && S.f & 64 ? "" : dkvWhyAt(DKV.t) || "other"; // (64: the run clock ran)
     dkvSet(E.tm, "");
@@ -47195,8 +47229,7 @@ function program() {
     E.tm.appendChild(document.createElement("br"));
     dkvMk("i", "", why ? "clock stopped: " + DKV_WHY[why] : "run clock " + (S ? framesToTime(S.clock) : ""), E.tm);
   };
-  // Approve / Deny (a second tap makes sure), with the DASH admin key this device has
-  // (or one typed in)
+  // Approve / Deny (a second tap makes sure), signed in as Digitsofpi, Kineto or a helper
   var dkvDecide = function dkvDecide(ok) {
     var E = DKV.el;
     if (DKV.busy || DKV.done || !DKV.view) {
@@ -47207,15 +47240,8 @@ function program() {
       dkvButtons();
       return;
     }
-    var key = E.key.value.trim();
-    if (!key) {
-      try {
-        key = window.localStorage.getItem("dashparkour-mod-key") || "";
-      } catch (e) {}
-    }
-    if (!key) {
-      E.key.focus();
-      dkvMsg("Type your DASH admin key, then " + (ok ? "Approve" : "Deny") + " again.");
+    if (!dkStaff()) {
+      dkvMsg("Sign in to Digitsofpi's, Kineto's or a helper's D&K account (the account button), then " + (ok ? "Approve" : "Deny") + " again.");
       return;
     }
     DKV.busy = true;
@@ -47223,12 +47249,10 @@ function program() {
     dkvMsg("Sending...");
     window.DKScores.call("/dash/review", {
       id: DKV.id,
-      ok: !!ok,
-      admin: key
+      ok: !!ok
     }).then(function (j) {
       DKV.busy = false;
       DKV.done = true;
-      E.key.style.display = "none";
       dkvButtons();
       dkvLeave(true);
       dkvMsg(j.done === "approved" ? j.recorded ? "Approved: it's on the board now." : "Approved (they already have a better time on the board)." : j.done === "denied" ? "Denied: they'll see this time was denied (for a day)." : "That player isn't there any more.");
@@ -47237,9 +47261,6 @@ function program() {
       if (e && e.data && e.data.gone) {
         DKV.done = true;
         dkvLeave(true);
-      } else if (e && e.code === 403) {
-        E.key.value = "";
-        E.key.focus();
       }
       dkvButtons();
       dkvMsg(e && e.error || "Couldn't send that.");
@@ -52185,12 +52206,15 @@ function program() {
 
             // [BUGFIX] HUD: same player HUD as every other level (lives top-left,
             // HEALTH top-right); the Master's bar and vortex stability sit at the bottom.
-            hudRight();
-            drawHealthBox(440, 20, visualHealth, p.health);
-            __p.popMatrix();
-            hudLeft();
-            drawLeftHUD(20, 40, currentLevel + 1, 4, p.lives);
-            __p.popMatrix();
+            // ([v1.12] not on a review: those are the watcher's, who isn't playing)
+            if (!DKV.on) {
+              hudRight();
+              drawHealthBox(440, 20, visualHealth, p.health);
+              __p.popMatrix();
+              hudLeft();
+              drawLeftHUD(20, 40, currentLevel + 1, 4, p.lives);
+              __p.popMatrix();
+            }
             // [v1.5] the run's clock keeps going through stage 2 (it stopped in the vortex)
             if (speedrun && !p.gameOver) {
               // ([v1.6] not over the game-over screen)
@@ -55100,6 +55124,7 @@ function program() {
       t: "st",
       ts: __p.round(mpNow() * 10) / 10,
       adm: admOn() ? ADM.who : "",
+      hl: !admOn() && helperOn() ? 1 : undefined, // [v1.12] a helper ("ADMIN" by the name)
       dm: p.admDoom !== undefined && p.admDoom !== null ? 1 : 0,
       id: MP.myId,
       in: inLevel && !MP.spectating ? 1 : 0,
@@ -57956,7 +57981,7 @@ function program() {
         if (!mpChatOn()) {
           return; // Multiplayer Chat is off in the settings
         }
-        mpChatLine(pl ? pl.name : "?", m.x, pl ? pl.color : 0, pl && pl.st && pl.st.ch, mpAdmOf(pl));
+        mpChatLine(pl ? pl.name : "?", m.x, pl ? pl.color : 0, pl && pl.st && pl.st.ch, mpTagOf(pl));
         sfx("chat"); // [v1.1] sound
         return;
       case "gate":
@@ -58173,6 +58198,18 @@ function program() {
     var a = pl && pl.st && pl.st.adm;
     return a && mpProtName(pl.name) === a ? a : "";
   };
+  // [v1.12] the tag by a name: a developer's DEV, or "helper" (a helper Digits and Kineto
+  // appointed: shown as ADMIN). Only a tag: what a helper can do is checked by the server.
+  var mpTagOf = function mpTagOf(pl) {
+    var a = mpAdmOf(pl);
+    return a || (pl && pl.st && pl.st.hl && !mpProtName(pl.name) ? "helper" : "");
+  };
+  var mpMyTag = function mpMyTag() {
+    return admOn() ? ADM.who : helperOn() ? "helper" : "";
+  };
+  var mpTagW = function mpTagW(t) {
+    return t === "helper" ? 44 : 36;
+  };
   var mpAssignColors = function mpAssignColors() {
     var ids = [],
       taken = {},
@@ -58276,8 +58313,9 @@ function program() {
     if (!m) {
       return false;
     }
-    if (!admOn()) {
-      mpChatLine("", "Unknown command.", -1);
+    // [v1.12] helpers: /kick only
+    if (!admOn() && !(helperOn() && m[1].toLowerCase() === "kick")) {
+      mpChatLine("", helperOn() ? "Helpers can /kick, nothing else." : "Unknown command.", -1);
       return true;
     }
     var cmd = m[1].toLowerCase(),
@@ -59697,13 +59735,14 @@ function program() {
         __p.strokeWeight(3);
         __p.fill(dashTint);
       }
-      if (st.ch || gAdm) {
+      var gTag = mpTagOf(pl);
+      if (st.ch || gTag) {
         var nw = __p.textWidth(shown);
         if (st.ch) {
           drawIdleCrown(g.x - nw / 2 - 12, tagY - 4, 15);
         }
-        if (gAdm) {
-          mpDevTag(g.x + nw / 2 + 5, tagY - 15, gAdm);
+        if (gTag) {
+          mpDevTag(g.x + nw / 2 + 5, tagY - 15, gTag);
         }
       }
       __p.popStyle();
@@ -59721,19 +59760,21 @@ function program() {
       });
     });
   };
-  // a small "DEV" pill in the admin's colour
+  // a small "DEV" pill in the admin's colour ([v1.12] "ADMIN" for a helper)
   var mpDevTag = function mpDevTag(x, y, who) {
-    var c = ADM_NAMES[who] ? ADM_NAMES[who].glow : [255, 40, 40];
+    var hl = who === "helper",
+      w = hl ? 39 : 31;
+    var c = ADM_NAMES[who] ? ADM_NAMES[who].glow : hl ? [46, 160, 90] : [255, 40, 40];
     __p.pushStyle();
     __p.stroke(0, 0, 0, 170);
     __p.strokeWeight(2);
     __p.fill(c[0], c[1], c[2]);
-    __p.rect(x, y, 31, 15, 5);
+    __p.rect(x, y, w, 15, 5);
     __p.noStroke();
     __p.fill(255);
     __p.textFont(mpSans, 10.5);
     __p.textAlign(__p.CENTER, __p.CENTER);
-    __p.text("DEV", x + 15.5, y + 7.5);
+    __p.text(hl ? "ADMIN" : "DEV", x + w / 2, y + 7.5);
     __p.popStyle();
   };
   var mpLocalTint = function mpLocalTint() {
@@ -60064,10 +60105,10 @@ function program() {
       var label = mpArcSafe(mpShownName(pl)) + (pl.id === MP.myId ? " - you" : "") + (pl.id === 0 ? " - host" : "");
       var mine = pl.id === MP.myId;
       var champ = mine ? achievementStates.parkourChampion : pl.st && pl.st.ch;
-      var dev = mine ? admOn() ? ADM.who : "" : mpAdmOf(pl);
+      var dev = mine ? mpMyTag() : mpTagOf(pl);
       // [v1.1] the name, its tags and the badges all fit in the column
       var kickable = MP.isHost && !mine && !pl.kicked && !mpIsAdminPl(pl); // [v1.7] (not a developer)
-      var room = 218 - (champ ? 22 : 0) - (dev ? 36 : 0) - (kickable ? 56 + 22 : 44); // ([v1.9] and the device icon)
+      var room = 218 - (champ ? 22 : 0) - (dev ? mpTagW(dev) : 0) - (kickable ? 56 + 22 : 44); // ([v1.9] and the device icon)
       var s = 9;
       while (s > 4.5 && mpArcW(label, s) > room) {
         s -= 0.5;
@@ -60080,7 +60121,7 @@ function program() {
       }
       if (dev) {
         mpDevTag(bx, y + i * rh + 7, dev);
-        bx += 36;
+        bx += mpTagW(dev);
       }
       // [v1.9] what they're playing on: a phone (or tablet) or a computer
       mpDeviceIcon(bx + 8, y + i * rh + 14, __p.min(18, rh * 0.62), mine ? mpMyPhone() : !!pl.ph);
@@ -60355,8 +60396,8 @@ function program() {
       to: pl.id,
       from: srvTxt(mpMyName("Player"))
     };
-    if (admOn() && SRV.modKey) {
-      body.key = SRV.modKey; // (a developer's invite gets through Receive Invites: off)
+    if (admOn() && srvModKey()) {
+      body.key = srvModKey(); // (a developer's invite gets through Receive Invites: off)
     }
     srvFetch("POST", "/api/pinvite", body).then(function (r) {
       mpToast(r.text || "Invited " + cleanText(pl.name) + "!");
@@ -61104,10 +61145,10 @@ function program() {
       __p.text(nm, x + 44, ry + rh / 2 - 2);
       var nx = x + 48 + __p.textWidth(nm);
       var mine = pl.id === MP.myId;
-      var dev = mine ? admOn() ? ADM.who : "" : mpAdmOf(pl);
+      var dev = mine ? mpMyTag() : mpTagOf(pl);
       if (dev) {
         mpDevTag(nx, ry + rh / 2 - 12, dev);
-        nx += 38;
+        nx += mpTagW(dev) + 2;
       }
       __p.fill(170);
       __p.textSize(12);
@@ -61202,7 +61243,7 @@ function program() {
       }
       var pre = L.n ? "<" + L.n + "> " : "";
       // room for a crown before the name and a DEV tag after it
-      var badgeW = pre ? (L.ch ? 18 : 0) + (L.dv ? 36 : 0) : 0;
+      var badgeW = pre ? (L.ch ? 18 : 0) + (L.dv ? mpTagW(L.dv) : 0) : 0;
       var prew = pre ? __p.textWidth(pre) + badgeW : 0;
       var wr = mpTextWrap(L.x, boxW - 12, prew);
       for (var q = wr.length - 1; q >= 0 && rows.length < wantRows; q--) {
@@ -61289,7 +61330,7 @@ function program() {
           bctx.globalAlpha = bga * R.a / 255;
           mpDevTag(nx, ly - 17, R.L.dv);
           bctx.globalAlpha = bga;
-          nx += 36;
+          nx += mpTagW(R.L.dv);
         }
       }
       if (R.L.n) {
@@ -61561,7 +61602,7 @@ function program() {
             mpChatLine("", "Links and personal info (phone numbers, emails, addresses, other apps) can't be shared in chat.", -1);
           }
           if (msg) {
-            mpChatLine(mpMyName(MP.players[MP.myId] ? MP.players[MP.myId].name : "me"), msg, mpMyColor(), achievementStates.parkourChampion, admOn() ? ADM.who : "");
+            mpChatLine(mpMyName(MP.players[MP.myId] ? MP.players[MP.myId].name : "me"), msg, mpMyColor(), achievementStates.parkourChampion, mpMyTag());
             mpBroadcast({
               t: "chat",
               id: MP.myId,
@@ -61839,8 +61880,8 @@ function program() {
   // ===================================================================
   // [ADMIN] Secret tools for Digitsofpi and Kineto.
   // [v1.7] Typing one of the two names (or a look-alike, see mpProtName) on the
-  // multiplayer screen asks for a server admin key (dash-party keys), which the
-  // party server checks: there's no passcode in this code. Once unlocked, the
+  // multiplayer screen needs their D&K account signed in ([v1.12]; it was an admin key),
+  // which the party server checks: there's no passcode in this code. Once unlocked, the
   // Q menu gets a list of toggles (each also on a number key) and the player's
   // Dash glows red or blue.
   // ===================================================================
@@ -61909,8 +61950,9 @@ function program() {
   var admDT = function admDT() {
     return gamePaused ? gameRealDT : DT;
   };
-  // Called while the multiplayer screen is open: a developer's name asks for the
-  // server admin key (a key this device remembers is tried first, quietly).
+  // Called while the multiplayer screen is open: a developer's name is only for their
+  // D&K account. [v1.12] Signed in to it (the website's account box), the party server
+  // checks the account and the admin tools unlock; otherwise the name can't be used.
   var admCheckName = function admCheckName() {
     var n = mpProtName(MP.fields.name);
     if (!n || ADM.who === n || ADM.asked === n || ADM.checking || MP.modal || MP.focus === "name") {
@@ -61920,65 +61962,40 @@ function program() {
       return;
     }
     ADM.asked = n;
-    var saved = srvModKey();
-    if (saved) {
-      admVerify(n, saved);
+    var p = dkStaff();
+    if (!p || p.role !== "dev" || String(p.name).toLowerCase() !== n) {
+      ADM.asked = "";
+      MP.fields.name = ""; // (the name can't be used without it)
+      mpToast("That name belongs to the game's makers. Sign in to their D&K account to use it.");
       return;
     }
-    MP.fields.pass = "";
-    MP.modal = {
-      title: "ADMIN KEY",
-      text: "This name belongs to the game's makers. Type your server admin key (from dash-party keys) to use it.",
-      field: "pass",
-      yes: "UNLOCK",
-      no: "CANCEL",
-      keep: true,
-      onYes: function onYes() {
-        var key = String(MP.fields.pass || "").replace(/\s+/g, "");
-        MP.modal = null;
-        MP.fields.pass = "";
-        admVerify(n, key);
-      },
-      onNo: function onNo() {
-        MP.modal = null;
-        MP.fields.pass = "";
-        MP.fields.name = "";
-        ADM.asked = "";
-      }
-    };
+    admVerify(n, srvModKey());
   };
   var admVerify = function admVerify(n, key) {
     ADM.checking = n;
-    var fail = function (msg, badKey) {
+    var fail = function (msg) {
       ADM.checking = "";
       ADM.asked = "";
-      if (badKey) {
-        SRV.modKey = "";
-        try {
-          window.localStorage.removeItem("dashparkour-mod-key");
-        } catch (e) {}
-      }
       if (mpProtName(MP.fields.name) === n) {
         MP.fields.name = ""; // (the name can't be used without it)
       }
       mpToast(msg);
     };
-    if (!key || key.length < 8) {
-      fail("That admin key isn't right.", true);
+    if (!key) {
+      fail("Sign in to your D&K account first.");
       return;
     }
     srvFetch("POST", "/api/admcheck", {
       key: key
     }).then(function (r) {
-      if (!r || !r.ok) {
-        fail("That admin key isn't right.", true);
+      if (!r || !r.ok || r.role !== "dev" || r.who !== n) {
+        fail("That name belongs to the game's makers. Sign in to their D&K account to use it.");
         return;
       }
       ADM.checking = "";
-      SRV.modKey = key;
       try {
-        window.localStorage.setItem("dashparkour-mod-key", key);
         window.localStorage.setItem("dashparkour-admin", n);
+        window.localStorage.removeItem("dashparkour-mod-key"); // (the old admin key isn't used)
       } catch (e) {}
       if (mpProtName(MP.fields.name) !== n) {
         return; // (the name was changed meanwhile)
@@ -61988,8 +62005,7 @@ function program() {
       ADM.wasOn = true;
       mpChatLine("", "Welcome back, " + (n === "kineto" ? "Kineto" : "Digitsofpi") + "! Admin tools are in the Q menu (or keys 1 to 0 in a level).", -1);
     }, function (e) {
-      var bad = /admin key/i.test(e.message || "");
-      fail(bad ? "That admin key isn't right." : "Couldn't check the admin key (" + (e.message || "no connection") + "). Try again in a moment.", bad);
+      fail(/sign in|staff|admin/i.test(e.message || "") ? "That name belongs to the game's makers. Sign in to their D&K account to use it." : "Couldn't check your account (" + (e.message || "no connection") + "). Try again in a moment.");
     });
   };
   // ---- glow behind an admin's Dash ----
@@ -64381,6 +64397,9 @@ function program() {
     j.party = party.name;
     j.partyRef = party; // [v1.4] (to ask again if the link doesn't open)
     j.pass = pass || "";
+    if (!key && helperOn()) {
+      key = srvModKey(); // [v1.12] (a helper: marked as one)
+    }
     j.key = key || "";
     j.invite = inviteTok || ""; // [v1.5] a developer's invite lets you into a private party
     j.status = "asking";
@@ -64408,12 +64427,6 @@ function program() {
       }
       j.status = "refused";
       j.error = e.message;
-      if (key && /admin key/i.test(e.message)) {
-        SRV.modKey = "";
-        try {
-          window.localStorage.removeItem("dashparkour-mod-key");
-        } catch (err) {}
-      }
     });
   };
   var srvJoinParty = function srvJoinParty(party) {
@@ -64880,42 +64893,35 @@ function program() {
     return out;
   };
   // ---------------- moderators: /kick, /ban, /unban ----------------
-  // Needs the admin key made on the Pi (setup.sh / dash-party keys). It's asked
-  // for once and remembered on this device only.
-  var srvModKey = function srvModKey() {
-    var key = "";
-    try {
-      key = window.localStorage.getItem("dashparkour-mod-key") || "";
-    } catch (e) {}
-    return key || SRV.modKey || "";
+  // [v1.12] No admin keys: Digitsofpi and Kineto ("dev") and the helpers they appoint
+  // (on digitsandkineto.com/admin) are signed in to their D&K accounts (the website's
+  // account box, dk-scores.js). The game sends the account's key; the party server and
+  // the scores server check who it is, so nothing here is trusted by itself.
+  var dkStaff = function dkStaff() {
+    var p = window.DKScores && window.DKScores.player;
+    return p && (p.role === "dev" || p.role === "helper") ? p : null;
   };
-  // asks for the key once (remembered on this device), then calls done
+  // a helper (kicks players; "ADMIN" by their name)
+  var helperOn = function helperOn() {
+    var p = dkStaff();
+    return !!p && p.role === "helper";
+  };
+  var srvModKey = function srvModKey() {
+    if (!dkStaff()) {
+      return "";
+    }
+    try {
+      return window.localStorage.getItem("dk.scores.key") || "";
+    } catch (e) {
+      return "";
+    }
+  };
+  // not signed in to a staff account: says so (there's nothing to type here any more)
   var srvAskModKey = function srvAskModKey(why, done, cancelled) {
-    MP.fields.pass = "";
-    MP.modal = {
-      title: "ADMIN KEY",
-      text: "Type your server admin key (from dash-party keys) " + why + ". It's remembered on this device.",
-      field: "pass",
-      yes: "OK",
-      no: "CANCEL",
-      keep: true,
-      onYes: function () {
-        SRV.modKey = String(MP.fields.pass || "").replace(/\s+/g, "");
-        try {
-          window.localStorage.setItem("dashparkour-mod-key", SRV.modKey);
-        } catch (e) {}
-        MP.modal = null;
-        MP.fields.pass = "";
-        done();
-      },
-      onNo: function () {
-        MP.modal = null;
-        MP.fields.pass = "";
-        if (cancelled) {
-          cancelled();
-        }
-      }
-    };
+    mpToast("Sign in to your D&K account first (Digitsofpi, Kineto or a helper) " + why + ".");
+    if (cancelled) {
+      cancelled();
+    }
   };
   // [v1.11] the website's D&K accounts: /ban deletes one (and blocks its username), /unban
   // lets the username be used again
@@ -64930,15 +64936,9 @@ function program() {
       });
       return;
     }
-    window.DKScores.call("/" + action, { admin: key, name: srvTxt(name) }).then(function (j) {
+    window.DKScores.call("/" + action, { name: srvTxt(name) }).then(function (j) {
       mpChatLine("", j.text || "Done.", -1);
     }, function (e) {
-      if (e && e.code === 403 && /admin key/i.test(e.error || "")) {
-        SRV.modKey = "";
-        try {
-          window.localStorage.removeItem("dashparkour-mod-key");
-        } catch (err) {}
-      }
       mpChatLine("", e && e.error || "That didn't work.", -1);
     });
   };
@@ -64959,12 +64959,6 @@ function program() {
     }).then(function (r) {
       mpChatLine("", r.text || "Done.", -1);
     }, function (e) {
-      if (/admin key/i.test(e.message)) {
-        SRV.modKey = "";
-        try {
-          window.localStorage.removeItem("dashparkour-mod-key");
-        } catch (err) {}
-      }
       mpChatLine("", e.message, -1);
     });
   };
@@ -65070,12 +65064,6 @@ function program() {
       mpChatLine("", r.text || "Invited everyone.", -1);
     }, function (e) {
       SRV.inviting = false;
-      if (/admin key/i.test(e.message)) {
-        SRV.modKey = "";
-        try {
-          window.localStorage.removeItem("dashparkour-mod-key");
-        } catch (err) {}
-      }
       mpToast(e.message);
     });
   };
@@ -66437,7 +66425,7 @@ window.__dashParkourBootPromise = runPJS(program);
   // otherwise press the game's keys).
   window.__dashBootHold = true;
   function holdKeys(e) {
-    if (e.target && e.target.closest && e.target.closest("#dash-load-box, #dkv-top")) return; // (the save code panel's Enter and Esc, and the review page's admin key)
+    if (e.target && e.target.closest && e.target.closest("#dash-load-box, #dkv-top")) return; // (the save code panel's Enter and Esc, and the review page's buttons)
     if (window.__dashBootHold) e.stopImmediatePropagation(); // (the letters still go into the box)
   }
   ["keydown", "keyup", "keypress"].forEach(function (n) { window.addEventListener(n, holdKeys, true); });

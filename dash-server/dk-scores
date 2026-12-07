@@ -26,12 +26,17 @@
 #                                Their Wi-Fi and device aren't blocked. (/ban in DASH too)
 #   dk-scores unban NAME         the username can be used again
 #   dk-scores banned             the usernames nobody can use
+#   dk-scores helper NAME        appoint a helper (reviews runs on digitsandkineto.com/admin,
+#                                kicks players; "ADMIN" by their name in DASH)
+#   dk-scores helper NAME off    take it away
+#   dk-scores helpers            the helpers
 #   dk-scores wipe               every board starts from nothing (asks you to type WIPE;
 #                                accounts and saved progress stay)
 #   dk-scores min                DASH's real minimum per level (kept on this Pi only)
 #   dk-scores min LEVEL TIME     set one (LEVEL 1-1 to X-4, TIME 12.34 or 1:02.34, 0 clears
 #                                it): a faster time waits for review, flagged
 #   dk-scores log                what the server is doing (Ctrl+C to leave)
+#   (All of this is on digitsandkineto.com/admin too, signed in as Digitsofpi or Kineto.)
 set -u
 PORT="${DK_SCORES_ADMIN_PORT:-8793}"
 TOKEN_FILE="${DK_SCORES_DIR:-/var/lib/dk-scores}/admin.token"
@@ -87,6 +92,11 @@ case "${1:-}" in
   unban) [ $# -ge 2 ] || { echo "Use: dk-scores unban NAME"; exit 1; }
     out="$(curl -sS -m 10 -H "X-Admin-Token: $TOKEN" -d "$(js "$2" "" "" '{name: $a}')" "http://127.0.0.1:$PORT/unban")" || exit 1
     printf '%s' "$out" | jq -e '.was' >/dev/null && echo "${G}$2 can be used as a username again.${N}" || echo "$2 isn't a banned username." ;;
+  helper) [ $# -ge 2 ] || { echo "Use: dk-scores helper NAME [off]"; exit 1; }
+    on=true; [ "${3:-}" = off ] && on=false
+    post /helper "$(jq -n --arg a "$2" --argjson on "$on" '{name: $a, on: $on}')" && { [ "$on" = true ] && echo "${G}$2 is a helper now.${N}" || echo "${G}$2 isn't a helper any more.${N}"; } ;;
+  helpers)
+    get /helpers | jq -r "$when"' if (.helpers | length) == 0 then "  No helpers." else .helpers[] | "  \(.name)  since \(.since | when)" end' ;;
   banned)
     get /banned | jq -r "$when"' if (.banned | length) == 0 then "  No banned usernames." else .banned[] | "  \(.name)  banned \(.at | when) by \(.by)" end' ;;
   wipe)
@@ -111,5 +121,5 @@ case "${1:-}" in
     case "$3" in *:*) shown="$3" ;; *) shown="${3}s" ;; esac
     post /min "$(js "dash-$n" "$ms" "" '{board: $a, ms: ($b | tonumber)}')" && { [ "$ms" = 0 ] && echo "${G}$lv has no minimum now.${N}" || echo "${G}$lv's minimum is $shown.${N} (It's kept on this Pi only.)"; } ;;
   log) journalctl -u dk-scores -f -n 40 --no-pager ;;
-  *) sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *) sed -n '2,39p' "$0" | sed 's/^# \{0,1\}//' ;;
 esac

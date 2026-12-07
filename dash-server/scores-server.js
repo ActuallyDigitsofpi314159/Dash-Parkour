@@ -70,9 +70,11 @@ function writeJson(f, data) {
 }
 
 // ---------------- data ----------------
-// players: { next, list: { id: { id, name, lc, keys: [sha], pass, at, hide, dev, adminPass, seen } } }
-//   (room for later: email, news; adminPass: Digitsofpi's and Kineto's password is their
-//   DASH admin code; seen: the devices that signed in, see sawDevice)
+// players: { next, list: { id: { id, name, lc, keys: [sha], pass, at, hide, dev, adminPass, helper, seen } } }
+//   (room for later: email, news; adminPass: Digitsofpi's and Kineto's first password is
+//   their DASH admin code, until they sign in once: from then on it's an ordinary password;
+//   helper: a helper Digits and Kineto appointed (reviews runs, kicks); seen: the devices
+//   that signed in, see sawDevice)
 // resets: { list: { id: { id, pid, dev, tok, at, state, by, decidedAt, seen, nowIn } } }
 // boards: { boardId: { id: [score, at] } }   (each player's best)
 // denied: { boardId: { id: [score, at, why] } }   (shown to that player for 24 hours)
@@ -160,7 +162,8 @@ function adminFor(key) {
   return admins.find((a) => a && a.hash && sameText(a.hash, h)) || null;
 }
 // Digitsofpi's and Kineto's usernames are made at the start, with their DASH admin code
-// as the password: they sign in with it on any device (a new admin code works at once).
+// as the first password. Signing in with it once makes it an ordinary password (kept
+// hashed, changed on the Account page): from then on the admin keys aren't needed.
 const DEV_SHOWN = { digitsofpi: "Digitsofpi", kineto: "Kineto" };
 function seedAdmins() {
   for (const a of admins) {
@@ -168,7 +171,7 @@ function seedAdmins() {
     const id = byName.get(a.name);
     if (id) {
       const p = DB.players.list[id];
-      if (!p.adminPass || p.dev !== a.name) { p.adminPass = true; p.dev = a.name; save("players"); }
+      if (p.dev !== a.name || (!p.pass && !p.adminPass)) { p.dev = a.name; if (!p.pass) p.adminPass = true; save("players"); }
       continue;
     }
     const p = { id: DB.players.next++, name: DEV_SHOWN[a.name], lc: a.name, keys: [], pass: "", adminPass: true, at: now(), hide: false, dev: a.name };
@@ -179,12 +182,24 @@ function seedAdmins() {
   }
 }
 seedAdmins();
-// a password that signs in to p: theirs, or (Digitsofpi, Kineto) their admin code
+// a password that signs in to p: theirs, or (Digitsofpi, Kineto, the first time) their
+// admin code, which then becomes their password
 async function passOk(p, pass) {
   if (!pass) return false;
-  if (p.adminPass) { const a = adminFor(pass); if (a && a.name === p.dev) return true; }
+  if (p.adminPass && !p.pass) {
+    const a = adminFor(pass);
+    if (!a || a.name !== p.dev) return false;
+    p.pass = await hashPass(pass);
+    delete p.adminPass;
+    save("players");
+    log("admin code is now the password of", p.name);
+    return true;
+  }
   return !!p.pass && (await checkPass(pass, p.pass));
 }
+// who runs things: "dev" (Digitsofpi and Kineto: everything), "helper" (appointed by them:
+// review runs, kick players in DASH) or ""
+const roleOf = (p) => (!p ? "" : p.dev && DEV_SHOWN[p.dev] ? "dev" : p.helper ? "helper" : "");
 
 // passwords (every account has one): 8 to 64 characters, scrypt, salted. (Older passcodes
 // of 4 to 7 characters still sign in; changing one needs 8.)
@@ -217,7 +232,7 @@ function playerFor(req) {
   const id = byKey.get(sha(k));
   return id ? DB.players.list[id] || null : null;
 }
-const pub = (p) => (p ? { name: p.name, pass: !!(p.pass || p.adminPass) } : null);
+const pub = (p) => (p ? { name: p.name, pass: !!(p.pass || p.adminPass), ...(roleOf(p) ? { role: roleOf(p) } : {}) } : null);
 // the devices that signed in to an account (their hashed device ids, how often, first and
 // last time): a password reset request says whether the device asking ever did
 const SEEN_MAX = 30;
@@ -375,7 +390,7 @@ function notifySend(title, body, click, tags) {
   req.on("error", (e) => log("notify: couldn't reach ntfy:", e.message));
   req.end(body);
 }
-const reviewLink = (e) => SITE.replace(/\/$/, "") + "/dash-parkour/?review=" + e.id;
+const reviewLink = (e) => SITE.replace(/\/$/, "") + "/admin/?run=" + e.id;
 const secs = (ms) => (Math.round(ms / 10) / 100).toFixed(2) + "s";
 // (a player who hasn't beaten the game yet: once they do, as their times only show then)
 function reviewNotice(e) {
@@ -412,7 +427,7 @@ function reviewDecide(e, okay, by) {
 // A request is kept 7 days (an approved or denied one: 7 days after the decision).
 const RESET_KEEP = 7 * 24 * 3600000;
 const resetOld = (e, t = now()) => t - (e.decidedAt || e.at) > RESET_KEEP;
-const resetLink = (e) => SITE.replace(/\/$/, "") + "/account/?reset=" + e.id;
+const resetLink = (e) => SITE.replace(/\/$/, "") + "/admin/?reset=" + e.id;
 const shortDay = (t) => new Date(t).toLocaleDateString("en-US", { month: "short", day: "numeric" });
 function resetLine(e, p) {
   const s = e.seen;
@@ -782,7 +797,6 @@ async function handle(req, res) {
       // someone's account: its password signs this device in
       const p = DB.players.list[owner];
       const hasPass = !!(p.pass || p.adminPass);
-      if (!b.pass && p.adminPass && b.admin) b.pass = b.admin; // (the admin code DASH keeps)
       if (!b.pass) return fail(409, hasPass ? "That username is taken. If it's yours, type its password." : "That username is taken. Pick another one.", { taken: true, pass: hasPass });
       if (over("pass", ip, 5, 60000) || over("passname", lc, 10, 60000)) return fail(429, "Too many tries. Wait a minute.");
       if (!(await passOk(p, b.pass))) return fail(403, "Wrong password.", { taken: true, pass: hasPass });
@@ -793,7 +807,7 @@ async function handle(req, res) {
       log("signed in:", p.name);
       return ok({ key, player: pub(p) });
     }
-    if (dev && !(adminFor(b.admin) && adminFor(b.admin).name === dev)) return fail(403, "That name belongs to the game's makers. Pick another one.", { dev: true });
+    if (dev && !(me && me.dev === dev)) return fail(403, "That name belongs to the game's makers. Pick another one.", { dev: true });
     if (mode === "rename" && !me) return fail(401, "Log in first.");
     if (me && mode !== "create") {
       // a new name for the same player (the scores stay)
@@ -824,11 +838,11 @@ async function handle(req, res) {
   // ---- your password: set or change (never removed: every account has one) ----
   if (p0 === "/api/pass") {
     if (!me) return fail(401, "Log in first.");
-    if (me.adminPass) return fail(400, "Your password is your DASH admin code.");
     const pass = String(b.pass || "");
     const badPass = passProblem(pass);
     if (badPass) return fail(400, badPass);
     me.pass = await hashPass(pass);
+    delete me.adminPass;
     save("players");
     return ok({ player: pub(me) });
   }
@@ -1143,48 +1157,72 @@ async function handle(req, res) {
     reviewNotice(e);
     return ok({ ok: true });
   }
-  // what only Digits and Kineto see on a run to review: the level's minimum (on a
-  // possible #1, or a time under it), with a DASH admin key
-  if (p0 === "/api/dash/review-info") {
-    if (tooMany("reviewbad", ip, 5, 60000)) return fail(429, "Too many wrong keys. Wait a minute.");
-    if (!adminFor(b.admin)) { over("reviewbad", ip, 5, 60000); return fail(403, "That isn't a DASH admin key."); }
-    const e = DB.review.list[String(b.id || "")];
-    if (!e || !e.pid) return fail(404, "That run has been dealt with already (or is too old).", { gone: true });
-    const p = DB.players.list[e.pid];
-    const first = ranked(e.board, null).filter((r) => !p || r.id !== p.id)[0];
-    return ok({ min: hiddenMin(e.board) || null, under: !!e.under || underMin(e.board, e.ms), first: !first || e.ms < first.s });
+  // ---- Digits and Kineto ("dev") and the helpers they appoint, signed in to their D&K
+  // accounts (no admin keys): the website's /admin page, and DASH ----
+  const role = roleOf(me);
+  const GONE = "That run has been dealt with already (or is too old).";
+  const staffNo = (need) => (!me ? "Sign in to your D&K account first." : !role || (need === "dev" && role !== "dev") ? (need === "dev" ? "Only Digits and Kineto can do that." : "Only Digits, Kineto and their helpers can do that.") : "");
+  const staffCheck = (need) => {
+    const no = staffNo(need);
+    if (no) return fail(me ? 403 : 401, no, { staff: false });
+    if (over("staff", "p" + me.id, 240, 60000)) return fail(429, "Too fast. Wait a moment.");
+    return null;
+  };
+  if (p0.startsWith("/api/admin/")) {
+    const c = p0.slice(10); // "/me", "/pending"...
+    if (c === "/me") return ok({ player: pub(me), role });
+    const forHelpers = c === "/pending" || c === "/run" || c === "/review";
+    const no = staffCheck(forHelpers ? "" : "dev");
+    if (no !== null) return no;
+    if (c === "/pending") return ok({ games: pendingGroups(), role });
+    if (c === "/run" || c === "/review") {
+      const e = DB.review.list[String(b.id || "")];
+      if (!e || !e.pid) return fail(404, GONE, { gone: true });
+      if (c === "/review") return ok(reviewDecide(e, !!b.ok, me.name));
+      const v = { ...reviewView(e, !!b.nodata), ...reviewInfo(e, role) };
+      return ok(v);
+    }
+    // the rest: the same commands as dk-scores on the Pi (Digits and Kineto only)
+    const [code, obj] = adminCmd(c, b, (k) => (b[k] === undefined ? null : String(b[k])), b.board !== undefined, me.name);
+    return code === 200 ? ok(obj) : fail(code, obj.error || "That didn't work.", obj);
   }
-  // /ban and /unban in DASH (a DASH admin key)
+  // DASH's review page: the level's minimum (Digits and Kineto) and whether the run is
+  // under it, or would be #1
+  if (p0 === "/api/dash/review-info") {
+    const no = staffCheck("");
+    if (no !== null) return no;
+    const e = DB.review.list[String(b.id || "")];
+    if (!e || !e.pid) return fail(404, GONE, { gone: true });
+    return ok(reviewInfo(e, role));
+  }
+  // /ban and /unban in DASH (Digits and Kineto)
   if (p0 === "/api/ban" || p0 === "/api/unban") {
-    if (tooMany("reviewbad", ip, 5, 60000)) return fail(429, "Too many wrong keys. Wait a minute.");
-    const a = adminFor(b.admin);
-    if (!a) { over("reviewbad", ip, 5, 60000); return fail(403, "That isn't a DASH admin key."); }
+    const no = staffCheck("dev");
+    if (no !== null) return no;
     const name = String(b.name || "").trim();
-    if (p0 === "/api/unban") return ok({ ok: true, text: unbanName(name, a.name) ? name + " can be used as a username again." : name + " isn't a banned username." });
+    if (p0 === "/api/unban") return ok({ ok: true, text: unbanName(name, me.name) ? name + " can be used as a username again." : name + " isn't a banned username." });
     const p = findPlayer(name);
     if (!p) return fail(404, "There's no D&K account called " + name + ".");
-    const bad = banPlayer(p, a.name);
+    const bad = banPlayer(p, me.name);
     if (bad) return fail(403, bad);
     return ok({ ok: true, text: "Banned " + p.name + ": their account and all its times are gone, and nobody can use that username again." });
   }
-  // a password reset request: see it, or approve or deny it (a DASH admin key)
+  // a password reset request: see it, or approve or deny it (Digits and Kineto)
   if (p0 === "/api/reset/info" || p0 === "/api/reset/decide") {
-    if (tooMany("reviewbad", ip, 5, 60000)) return fail(429, "Too many wrong keys. Wait a minute.");
-    const a = adminFor(b.admin);
-    if (!a) { over("reviewbad", ip, 5, 60000); return fail(403, "That isn't a DASH admin key."); }
+    const no = staffCheck("dev");
+    if (no !== null) return no;
     const e = DB.resets.list[String(b.id || "")];
     if (!e || resetOld(e) || !DB.players.list[e.pid]) return fail(404, "That reset request is gone (too old, or the new password is already set).", { gone: true });
-    if (p0 === "/api/reset/decide") resetDecide(e, !!b.ok, a.name);
+    if (p0 === "/api/reset/decide") resetDecide(e, !!b.ok, me.name);
     return ok(resetView(e));
   }
-  // approve or deny a run (a DASH admin key)
+  // approve or deny a run (Digits, Kineto and the helpers)
   if (p0 === "/api/dash/review") {
-    if (tooMany("reviewbad", ip, 5, 60000)) return fail(429, "Too many wrong keys. Wait a minute.");
-    const a = adminFor(b.admin);
-    if (!a) { over("reviewbad", ip, 5, 60000); return fail(403, "That isn't a DASH admin key."); }
+    const no = staffCheck("");
+    if (no !== null) return no;
     const e = DB.review.list[String(b.id || "")];
-    if (!e || !e.pid) return fail(404, "That run has been dealt with already (or is too old).", { gone: true });
-    return ok(reviewDecide(e, !!b.ok, a.name));
+    if (!e || !e.pid) return fail(404, GONE, { gone: true });
+    return ok(reviewDecide(e, !!b.ok, me.name));
   }
   return fail(404, "Not found.");
 }
@@ -1192,12 +1230,31 @@ const REC_MAX = 3 * 1024 * 1024;
 // the games whose progress is kept with the name, and how long a save may be
 const SAVE_GAMES = { dash: 65536, dash2: 65536, dash3: 65536, maze: 512, pol: 512 }; // (dash, dash2, dash3: DASH's 3 save files)
 const SAVE_MAX = 65536;
+// what a reviewer sees beside a run: is it under the level's minimum, would it be #1, and
+// (Digits and Kineto only: helpers don't see it) the minimum itself
+function reviewInfo(e, role) {
+  const p = DB.players.list[e.pid];
+  const first = ranked(e.board, null).filter((r) => !p || r.id !== p.id)[0];
+  return { min: role === "dev" ? hiddenMin(e.board) || null : null, under: !!e.under || underMin(e.board, e.ms), first: !first || e.ms < first.s };
+}
+// the runs waiting for review, by game: the game with the most first, each game's oldest
+// run first (only runs whose recording arrived: there's nothing to watch before)
+function pendingGroups() {
+  const g = {};
+  for (const e of Object.values(DB.review.list)) {
+    if (!e.pid || !e.rec) continue;
+    const game = (BOARDS[e.board] && BOARDS[e.board].game) || "Other";
+    const p = DB.players.list[e.pid] || {};
+    (g[game] = g[game] || []).push({ id: e.id, board: e.board, what: BOARDS[e.board] ? BOARDS[e.board].what : e.board, name: p.name || "?", won: !!p.dashWon, ms: e.ms, at: e.at, under: !!e.under });
+  }
+  return Object.entries(g).map(([game, list]) => ({ game, runs: list.sort((x, y) => x.at - y.at) })).sort((x, y) => y.runs.length - x.runs.length || x.runs[0].at - y.runs[0].at);
+}
 // a run to watch (the review link): who, what, and the recording
-function reviewView(e) {
+function reviewView(e, nodata) {
   const p = DB.players.list[e.pid];
   const cur = p && DB.boards[e.board] && DB.boards[e.board][p.id];
   let data = null;
-  if (e.rec) { try { data = fs.readFileSync(recFile(e.id)).toString("base64"); } catch (er) {} }
+  if (e.rec && !nodata) { try { data = fs.readFileSync(recFile(e.id)).toString("base64"); } catch (er) {} }
   const top = ranked(e.board, null).slice(0, 20).map((x) => ({ name: x.name, s: x.s }));
   return { id: e.id, board: e.board, what: BOARDS[e.board] && BOARDS[e.board].what, level: Number(e.board.slice(5)) - 1, name: p ? p.name : null, won: !!(p && p.dashWon), ms: e.ms, gt: e.gt, mode: e.mode, at: e.at, best: cur ? cur[0] : null, top, data, z: !!e.z };
 }
@@ -1310,78 +1367,88 @@ const TOKEN_FILE = path.join(DATA_DIR, "admin.token");
 if (!fs.existsSync(TOKEN_FILE)) fs.writeFileSync(TOKEN_FILE, crypto.randomBytes(24).toString("hex") + "\n", { mode: 0o600 });
 const ADMIN_TOKEN = fs.readFileSync(TOKEN_FILE, "utf8").trim();
 function findPlayer(name) { const id = byName.get(String(name || "").toLowerCase()); return id ? DB.players.list[id] : null; }
-const admin = http.createServer(async (req, res) => {
-  const reply = (code, obj) => send(res, code, obj);
-  if (!sameText(String(req.headers["x-admin-token"] || ""), ADMIN_TOKEN)) return reply(403, { error: "no" });
-  const url = new URL(req.url, "http://x");
-  const b = req.method === "POST" ? await body(req) : {};
-  const a = url.pathname;
+// the admin commands: dk-scores on the Pi (the admin port), and Digits and Kineto on the
+// website's /admin page (signed in to their accounts). a: "/status"...; b: what was sent;
+// q(name): a search parameter; post: sent with POST; by: who, for the log. Gives [code, obj].
+function adminCmd(a, b, q, post, by) {
+  const R = (code, obj) => [code, obj];
   if (a === "/status") {
-    return reply(200, { pending: Object.values(DB.review.list).filter((e) => e.pid).length, players: Object.keys(DB.players.list).length, hidden: Object.values(DB.players.list).filter((p) => p.hide).length, runs: runs.size, mazeRuns: mazeRuns.size, timedRuns: timedRuns.size, playDevices: Object.keys(playOf("dash").dev).length, boards: Object.fromEntries(Object.keys(BOARDS).map((k) => [k, Object.keys(BOARDS[k].rows ? BOARDS[k].rows() : DB.boards[k] || {}).length])) });
+    return R(200, { pending: Object.values(DB.review.list).filter((e) => e.pid).length, players: Object.keys(DB.players.list).length, hidden: Object.values(DB.players.list).filter((p) => p.hide).length, runs: runs.size, mazeRuns: mazeRuns.size, timedRuns: timedRuns.size, playDevices: Object.keys(playOf("dash").dev).length, boards: Object.fromEntries(Object.keys(BOARDS).map((k) => [k, Object.keys(BOARDS[k].rows ? BOARDS[k].rows() : DB.boards[k] || {}).length])) });
   }
   if (a === "/board") {
-    const board = String(url.searchParams.get("b") || "wumpus");
-    if (!BOARDS[board]) return reply(404, { error: "No such board: " + Object.keys(BOARDS).join(", ") });
-    return reply(200, { time: !!BOARDS[board].time, dur: !!BOARDS[board].dur, rows: ranked(board, null, true).slice(0, 100).map((r) => ({ name: r.name, s: r.s, at: r.at, hide: !!r.hide })) });
+    const board = String(q("b") || "wumpus");
+    if (!BOARDS[board]) return R(404, { error: "No such board: " + Object.keys(BOARDS).join(", ") });
+    return R(200, { time: !!BOARDS[board].time, dur: !!BOARDS[board].dur, rows: ranked(board, null, true).slice(0, 100).map((r) => ({ name: r.name, s: r.s, at: r.at, hide: !!r.hide })) });
   }
   if (a === "/pending") {
-    return reply(200, { runs: Object.values(DB.review.list).filter((e) => e.pid).sort((x, y) => x.at - y.at).map((e) => ({ id: e.id, board: e.board, what: BOARDS[e.board] && BOARDS[e.board].what, name: (DB.players.list[e.pid] || {}).name, won: !!(DB.players.list[e.pid] || {}).dashWon, ms: e.ms, at: e.at, rec: !!e.rec, under: !!e.under, link: reviewLink(e) })) });
+    return R(200, { runs: Object.values(DB.review.list).filter((e) => e.pid).sort((x, y) => x.at - y.at).map((e) => ({ id: e.id, board: e.board, what: BOARDS[e.board] && BOARDS[e.board].what, name: (DB.players.list[e.pid] || {}).name, won: !!(DB.players.list[e.pid] || {}).dashWon, ms: e.ms, at: e.at, rec: !!e.rec, under: !!e.under, link: reviewLink(e) })) });
   }
   // DASH Parkour's real minimums: list (GET), or set one (POST { board, ms }; 0 clears it)
   if (a === "/min") {
-    if (req.method === "POST") {
+    if (post) {
       const board = String(b.board || "");
-      if (!/^dash-([1-9]|1[0-6])$/.test(board)) return reply(400, { error: "Which level? 1-1 to X-4." });
+      if (!/^dash-([1-9]|1[0-6])$/.test(board)) return R(400, { error: "Which level? 1-1 to X-4." });
       const ms = Math.round(Number(b.ms) || 0);
-      if (ms < 0 || ms > 3600000) return reply(400, { error: "That isn't a time." });
+      if (ms < 0 || ms > 3600000) return R(400, { error: "That isn't a time." });
       if (ms) DB.min[board] = ms; else delete DB.min[board];
       save("min");
       log("ADMIN set the minimum of", BOARDS[board].what, ms ? ms + "ms" : "(none)");
     }
-    return reply(200, { ok: true, min: Object.fromEntries(Object.keys(BOARDS).filter((k) => /^dash-\d+$/.test(k)).map((k) => [BOARDS[k].what, DB.min[k] || 0])) });
+    return R(200, { ok: true, min: Object.fromEntries(Object.keys(BOARDS).filter((k) => /^dash-\d+$/.test(k)).map((k) => [BOARDS[k].what, DB.min[k] || 0])) });
   }
   if (a === "/review") {
     const e = DB.review.list[String(b.id || "")];
-    if (!e || !e.pid) return reply(404, { error: "No run waiting with that id." });
-    return reply(200, { ok: true, ...reviewDecide(e, !!b.ok, "dk-scores") });
+    if (!e || !e.pid) return R(404, { error: "No run waiting with that id." });
+    return R(200, { ok: true, ...reviewDecide(e, !!b.ok, by) });
   }
   if (a === "/resets") {
-    return reply(200, { resets: Object.values(DB.resets.list).filter((e) => !resetOld(e) && DB.players.list[e.pid]).sort((x, y) => x.at - y.at).map(resetView).map((v) => ({ ...v, link: resetLink(v) })) });
+    return R(200, { resets: Object.values(DB.resets.list).filter((e) => !resetOld(e) && DB.players.list[e.pid]).sort((x, y) => x.at - y.at).map(resetView).map((v) => ({ ...v, link: resetLink(v) })) });
   }
   if (a === "/reset") {
     const e = DB.resets.list[String(b.id || "")];
-    if (!e || resetOld(e) || !DB.players.list[e.pid]) return reply(404, { error: "No reset request with that id." });
-    if (e.state !== "open") return reply(409, { error: "Already " + e.state + (e.by ? " by " + e.by : "") + "." });
-    resetDecide(e, !!b.ok, "dk-scores");
-    return reply(200, { ok: true, state: e.state, name: DB.players.list[e.pid].name });
+    if (!e || resetOld(e) || !DB.players.list[e.pid]) return R(404, { error: "No reset request with that id." });
+    if (e.state !== "open") return R(409, { error: "Already " + e.state + (e.by ? " by " + e.by : "") + "." });
+    resetDecide(e, !!b.ok, by);
+    return R(200, { ok: true, state: e.state, name: DB.players.list[e.pid].name });
   }
   if (a === "/players") {
-    const q = String(url.searchParams.get("q") || "").toLowerCase();
-    return reply(200, { players: Object.values(DB.players.list).filter((p) => !q || p.lc.includes(q)).slice(0, 200).map((p) => ({ name: p.name, at: p.at, pass: !!(p.pass || p.adminPass), hide: !!p.hide, devices: (p.keys || []).length })) });
+    const qq = String(q("q") || b.q || "").toLowerCase();
+    return R(200, { players: Object.values(DB.players.list).filter((p) => !qq || p.lc.includes(qq)).slice(0, 200).map((p) => ({ name: p.name, at: p.at, pass: !!(p.pass || p.adminPass), hide: !!p.hide, devices: (p.keys || []).length, role: roleOf(p), won: !!p.dashWon })) });
+  }
+  // the helpers: list, or appoint / remove one ({ name, on })
+  if (a === "/helpers") return R(200, { helpers: Object.values(DB.players.list).filter((p) => p.helper).map((p) => ({ name: p.name, since: p.helper })) });
+  if (a === "/helper") {
+    const p = findPlayer(b.name);
+    if (!p) return R(404, { error: "There's no D&K account called " + String(b.name || "").slice(0, 16) + "." });
+    if (roleOf(p) === "dev") return R(400, { error: p.name + " is a developer already." });
+    if (b.on) p.helper = p.helper || now(); else delete p.helper;
+    save("players");
+    log("ADMIN", by, b.on ? "made a helper:" : "took helper away from", p.name);
+    return R(200, { ok: true, text: b.on ? p.name + " is a helper now." : p.name + " isn't a helper any more." });
   }
   if (a === "/wipe") {
-    if (b.sure !== "WIPE") return reply(400, { error: "Send sure: WIPE." });
-    return reply(200, { ok: true, n: wipeBoards("dk-scores") });
+    if (b.sure !== "WIPE") return R(400, { error: "Send sure: WIPE." });
+    return R(200, { ok: true, n: wipeBoards(by) });
   }
-  if (a === "/unban") return reply(200, { ok: true, was: unbanName(b.name, "dk-scores") });
-  if (a === "/banned") return reply(200, { banned: Object.values(DB.banned.names) });
+  if (a === "/unban") return R(200, { ok: true, was: unbanName(b.name, by) });
+  if (a === "/banned") return R(200, { banned: Object.values(DB.banned.names) });
   const p = findPlayer(b.name);
-  if (!p) return reply(404, { error: "No player called " + b.name });
+  if (!p) return R(404, { error: "No player called " + b.name });
   if (a === "/ban") {
-    const bad = banPlayer(p, "dk-scores");
-    return bad ? reply(403, { error: bad }) : reply(200, { ok: true });
+    const bad = banPlayer(p, by);
+    return bad ? R(403, { error: bad }) : R(200, { ok: true });
   }
   if (a === "/rename") {
     const nn = String(b.to || "");
     const bad = nameProblem(nn);
-    if (bad) return reply(400, { error: bad });
-    if (byName.has(nn.toLowerCase()) && byName.get(nn.toLowerCase()) !== p.id) return reply(409, { error: "That name is taken." });
+    if (bad) return R(400, { error: bad });
+    if (byName.has(nn.toLowerCase()) && byName.get(nn.toLowerCase()) !== p.id) return R(409, { error: "That name is taken." });
     byName.delete(p.lc);
     p.name = nn; p.lc = nn.toLowerCase();
     byName.set(p.lc, p.id);
     save("players");
     log("ADMIN renamed to", nn);
-    return reply(200, { ok: true });
+    return R(200, { ok: true });
   }
   // all of a player's DASH Parkour runs: its boards' times, runs waiting for review, "Denied"
   // notes (playtime, progress and the account stay).
@@ -1393,34 +1460,49 @@ const admin = http.createServer(async (req, res) => {
     for (const r of timedRuns.values()) if (r.game === "dash" && r.pid === p.id) { r.results = {}; r.denials = []; r.held = {}; }
     save("boards"); save("denied");
     log("ADMIN erased the DASH runs of", p.name, "(" + n + ")");
-    return reply(200, { ok: true, n });
+    return R(200, { ok: true, n });
   }
   if (a === "/hide") {
     p.hide = !!b.on;
     save("players");
     log("ADMIN", p.hide ? "hid" : "unhid", p.name);
-    return reply(200, { ok: true });
+    return R(200, { ok: true });
   }
   if (a === "/remove") {
     const board = String(b.board || "");
     // (playtime: all of it, all time and the last 7 days)
     if (/^dash-play7?$/.test(board)) {
       const g = playOf("dash");
-      if (!g.p[p.id]) return reply(404, { error: p.name + " has no playtime" });
+      if (!g.p[p.id]) return R(404, { error: p.name + " has no playtime" });
       delete g.p[p.id];
       save("play");
       log("ADMIN removed", p.name, "from the playtime");
-      return reply(200, { ok: true });
+      return R(200, { ok: true });
     }
-    if (!DB.boards[board] || !DB.boards[board][p.id]) return reply(404, { error: p.name + " has no score on " + board });
+    if (!DB.boards[board] || !DB.boards[board][p.id]) return R(404, { error: p.name + " has no score on " + board });
     delete DB.boards[board][p.id];
     // (Generic Platformer's total is the sum of every level: without one it goes too)
     if (/^gp-\d$/.test(board) && DB.boards["gp-total"]) delete DB.boards["gp-total"][p.id];
     save("boards");
     log("ADMIN removed", p.name, "from", board);
-    return reply(200, { ok: true });
+    return R(200, { ok: true });
   }
-  return reply(404, { error: "Not found." });
+  return R(404, { error: "Not found." });
+}
+const admin = http.createServer(async (req, res) => {
+  const reply = (code, obj) => send(res, code, obj);
+  if (!sameText(String(req.headers["x-admin-token"] || ""), ADMIN_TOKEN)) return reply(403, { error: "no" });
+  const url = new URL(req.url, "http://x");
+  const b = req.method === "POST" ? await body(req) : {};
+  // the party server: who a D&K key (DASH) or a username and password (its old pages) is
+  if (url.pathname === "/who" || url.pathname === "/check") {
+    let p = null;
+    if (url.pathname === "/who") { const k = String(b.key || ""); const id = k.length >= 20 && byKey.get(sha(k)); p = id ? DB.players.list[id] || null : null; }
+    else { const p1 = findPlayer(String(b.name || "").trim()); p = p1 && (await passOk(p1, String(b.pass || ""))) ? p1 : null; }
+    return reply(200, p ? { name: p.name, dev: p.dev || "", role: roleOf(p) } : { name: "", role: "" });
+  }
+  const [code, obj] = adminCmd(url.pathname, b, (k) => url.searchParams.get(k), req.method === "POST", "dk-scores");
+  return reply(code, obj);
 });
 
 if (require.main === module) {

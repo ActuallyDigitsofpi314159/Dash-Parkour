@@ -106,13 +106,37 @@ Other commands:
 
 The full setup log is in `~/dash-setup.log`.
 
-### From anywhere: `https://party.YOURSITE/console`
+### From anywhere: the admin page, `https://YOURSITE/admin`
 
-No need to go to the Pi: open `/console` on the party address, type your admin key, and press a button (Status, Update, Restart, Fix, Errors, Log, Stats, History, Bans, Relay, Test notice) or type a command like `history 12` or `unban NAME`. The output shows as it runs; during an update the server restarts near the end, and the page waits and shows the rest when it's back.
+Digitsofpi and Kineto sign in with their D&K accounts (the website's account box) and get
+everything there: **Runs** (the DASH runs waiting for review, grouped by game, the game with
+the most first and each game's oldest run first: watch one right in the page, with a speed
+slider from 0.25x to 6x, then Approve or Deny), **Online** (the party server and every party
+with its players: Kick), **Players** (find an account: ban, helper, hide, rename, erase its
+DASH runs; unban usernames), **Helpers** (appoint a helper by username, or take it away),
+**Resets** (password reset requests), **Scores** (counts, DASH's hidden minimums, any board
+with Remove, wiping every board), **Pi** (the console's commands below) and **Relay**
+(Cloudflare's usage and setup). The phone notices for a run or a reset open it there.
+
+**Helpers** (appointed on the admin page or with `dk-scores helper NAME`) sign in the same
+way and see only Runs and Online: they approve or deny runs and kick players (also `/kick`
+in DASH, where their name shows a green **ADMIN** tag). They can't ban, and they don't get
+the developer tools in DASH.
+
+There are **no admin keys** any more ([v1.12]): the first time Digitsofpi or Kineto signs in
+with their old admin key as the password, it becomes an ordinary password (change it on the
+Account page). Every check is made on the Pi: the party server asks the scores server who an
+account is (kept a minute, so it costs nothing).
+
+### Also from anywhere: `https://party.YOURSITE/console`
+
+The older pages (`/console`, `/cloudflare`, `/relay`, the status page) still work as a
+backup. Open `/console` on the party address, sign in with Digitsofpi's or Kineto's D&K
+username and password, and press a button (Status, Update, Restart, Fix, Errors, Log, Stats, History, Bans, Relay, Test notice) or type a command like `history 12` or `unban NAME`. The output shows as it runs; during an update the server restarts near the end, and the page waits and shows the rest when it's back.
 
 - It only works after one `dash-party update` on the Pi (that installs the part that runs the commands). After that, updates work from the page.
-- Only these commands, nothing else: status, stats, errors, log, history [N], bans, unban NAME, notify [on|off|test], turn [guide|off], fix, restart, update. Admin keys (`keys`, `setkey`) and typing relay passwords (`turn set`, `turn metered`) stay on the Pi.
-- How it's safe: the server (the locked-down `dashparty` user) can only leave a request in a file. A separate small program on the Pi, `dash-cmd` (run by `dash-cmd.path`), reads it, checks it against that list itself, and runs it. So even a broken or hacked server can't run anything else. Wrong keys lock out after 5 a minute, like the other admin pages, and each command is written to the log (`CONSOLE: ... ran dash-party ...`).
+- Only these commands, nothing else: status, stats, errors, log, history [N], bans, unban NAME, notify [on|off|test], turn [guide|off], fix, restart, update. Typing relay passwords (`turn set`, `turn metered`) stay on the Pi.
+- How it's safe: the server (the locked-down `dashparty` user) can only leave a request in a file. A separate small program on the Pi, `dash-cmd` (run by `dash-cmd.path`), reads it, checks it against that list itself, and runs it. So even a broken or hacked server can't run anything else. Wrong sign-ins lock out after 5 a minute, like the other admin pages, and each command is written to the log (`CONSOLE: ... ran dash-party ...`).
 
 ### What fixes itself
 
@@ -137,12 +161,10 @@ No need to go to the Pi: open `/console` on the party address, type your admin k
   of the games.
 * Hidden files, `.git` and the `dash-server` folder are never served.
 
-## /kick and /ban (Digitsofpi and Kineto)
+## /kick and /ban (Digitsofpi and Kineto; helpers: /kick)
 
-The setup makes **two admin keys**, one for you and one for Kineto. See them
-with `dash-party keys` and give Kineto his in a private message.
-
-In a server-mode game, signed in with your admin name, type in chat:
+Sign in to your D&K account in DASH (the account button), use your name in
+multiplayer, and in a server-mode game type in chat:
 
 * `/kick NAME`: takes them out of that party (they can come back).
 * `/ban NAME`: takes them out of that party, and on the website deletes their
@@ -153,8 +175,8 @@ In a server-mode game, signed in with your admin name, type in chat:
   ends a multiplayer ban from before (those blocked a device and its internet
   address; `dash-party unban NAME` does the same on the Pi).
 
-The first time, the game asks for your admin key and remembers it on that
-device. Other players who type these commands just see "Unknown command."
+Helpers can only `/kick`. Other players who type these commands just see
+"Unknown command."
 
 ---
 
@@ -168,7 +190,7 @@ None of them contain a password, key or token.
 
 | Secret | Where it is | Why |
 |---|---|---|
-| your **admin keys** | `~/dash-admin-keys.txt`, `/etc/dash-party/admin-keys.txt` | anyone with one can kick and ban players |
+| your **D&K account passwords** (Digitsofpi, Kineto) | | they open the admin page |
 | **Cloudflare login and tunnel files** | `~/.cloudflared/` (`cert.pem`, `*.json`), `/etc/dash-party/tunnel.json` | these control your domain's tunnel |
 | your **Pi password** | | |
 
@@ -176,12 +198,13 @@ The setup never puts any of these inside the repo folder, so pushing the repo
 can't leak them. Don't copy them into it.
 
 > **Note:** the developers' names in the game (Digitsofpi and Kineto, and
-> look-alikes such as "K1neto" or "Digits of Pi") are locked behind the admin
-> keys above. Typing one asks for an admin key, which this server checks; there
-> is no passcode in the game's code. Without a key the name can't be used: the
+> look-alikes such as "K1neto" or "Digits of Pi") are locked to their D&K
+> accounts: the game sends the signed-in account, which this server checks with
+> the scores server; there is no passcode in the game's code. Without it the
+> name can't be used: the
 > server refuses to make or join a party with it, removes a player in a party who
 > uses one, and closes a party whose host does. The admin tools in the game (fly,
-> strikes...) come with the name, so they need the key too.
+> strikes...) come with the name, so they need the account too.
 
 **How the Pi is protected:**
 
@@ -193,7 +216,7 @@ can't leak them. Don't copy them into it.
   can't read your files, can only write its own data folder, and is limited to
   200 MB of memory.
 * Requests are rate-limited, sizes are capped, and passcodes and internet
-  addresses are stored only as hashes. Wrong admin keys are limited to 5 tries
+  addresses are stored only as hashes. Wrong admin sign-ins are limited to 5 tries
   a minute.
 * Security updates for the Pi install by themselves.
 * The website and `server.js` update by themselves from GitHub, but only run as
@@ -260,7 +283,7 @@ the relay: it says on screen when it did. Three free options:
 Sign up at metered.ca for the free plan **with no card** (email only). The easiest
 way to connect it: open `https://party.YOURSITE/relay` in a browser, log into Metered
 in another tab, copy the line or example from **TURN Server > Developers** (it has
-`NAME.metered.live` and `apiKey=` in it), and paste it there with your admin key. The
+`NAME.metered.live` and `apiKey=` in it), and paste it there (signed in with your D&K account). The
 server checks it with Metered and turns the relay on. Or, on the Pi: With no card
 on the account it can't charge you: past its free amount each month it just stops
 until the next month, and games link directly only. The command asks for the app
@@ -281,10 +304,10 @@ its own, so the server guards it.
 2. One **API token**: **My Profile** > **API Tokens** > **Create Token** > **Create
    Custom Token**, with two Account permissions, **Calls** (or **Realtime**): **Edit**,
    and **Account Analytics**: **Read**, for your account.
-3. Your admin key.
+3. Your D&K username and password (or use the admin page's **Relay** tab).
 
 The server checks the token, makes its own relay key with it, and turns the relay on.
-**Check usage** on the same page (with your admin key) shows the last 30 days and today.
+**Check usage** on the same page (signed in) shows the last 30 days and today.
 `dash-party turn` shows the same on the Pi. (`dash-party turn set` still works for a key
 made by hand, but without the account token there is no key-deleting hard stop.)
 
@@ -390,12 +413,12 @@ The list shows names only, by a random id, never the device id.
 | | |
 |---|---|
 | `POST /api/online` `{dev, q}` | who is online (named, taking invites), up to 60 |
-| `POST /api/pinvite` `{dev, party, to, from}` | invite one player (`key` = admin key: ignores Receive Invites) |
+| `POST /api/pinvite` `{dev, party, to, from}` | invite one player (`key` = the D&K account key of Digitsofpi or Kineto: ignores Receive Invites) |
 | `POST /api/hello` | now also sends `name` and `inv`; answers with `pinvites` |
 
 ## Developer invites
 
-Digitsofpi and Kineto (with their admin key) see an **INVITE EVERYONE** button
+Digitsofpi and Kineto (signed in to their accounts) see an **INVITE EVERYONE** button
 inside INVITE PLAYERS while they are in a party. Every player on the
 website (in multiplayer or not) gets a notice within about 15 seconds:
 "Kineto, a developer of this game, invited you to play with him!", with JOIN
@@ -478,9 +501,9 @@ The scores server (`scores-server.js`) keeps the D&K accounts (one per player, f
 
 `dash-party update` installs it (the `dk-scores` service, data in `/var/lib/dk-scores`) and has the tunnel send `https://party.YOURSITE/scores` to it. It moves with everything else (`dk-move`: the games going on wait with "Reconnecting..." for that minute and then go on), the nightly backup copies its data, and the watchdog restarts it if it stops answering and installs its updates from GitHub, like the party server's. It's on the `dash-party` screen as "Leaderboards". The games only use it once their pages (with `assets/dk-scores.js`) are on the website.
 
-- Accounts: a username (3 to 16 letters, numbers or `_`, unique, capitals don't count) and a password (8 to 64 characters, required, stored hashed, 5 wrong tries a minute at most). Developers' names need an admin key, as in DASH; some names are never allowed. Making an account or logging in gives the browser a secret key (stored hashed), shared by every game on the website: one log-in counts for all of them. "Log in" never makes an account; "Create" never logs in to one that exists. The website's Account page (`/account/`) and every game's account box do the same.
-- A forgotten password ("Forgot your password? REQUEST RESET" under the password in the account box; pressed, the button goes dark and reads REQUEST PENDING): Digits and Kineto get a phone notice like "Password reset request for NAME. This device: signed in to NAME before, 3 times, last on Dec 4." (the server remembers which devices signed in to each account, by their hashed device ids). Its link opens the Account page with Approve and Deny (a DASH admin key), or use `dk-scores resets` and `dk-scores approve ID` / `deny ID`. Once approved, the device that asked (only that one: it keeps the request's secret token) chooses a new password and is logged in: its account box asks the server every 20 seconds while it's open, and when it opens. A request lasts 7 days; an account gets at most 3 a day. Digits's and Kineto's accounts can't be reset: their password is their DASH admin key.
-- Kineto and Digitsofpi have their accounts from the start: their password is their DASH admin key (`dash-party keys`), and a new key works at once. A player with a DASH Parkour multiplayer name from before is offered it ("Keep NAME for your D&K account?"), never given it without asking: the first device to make an account with it gets it, and another device logs in to it with its password.
+- Accounts: a username (3 to 16 letters, numbers or `_`, unique, capitals don't count) and a password (8 to 64 characters, required, stored hashed, 5 wrong tries a minute at most). Developers' names belong to their accounts, as in DASH; some names are never allowed. Making an account or logging in gives the browser a secret key (stored hashed), shared by every game on the website: one log-in counts for all of them. "Log in" never makes an account; "Create" never logs in to one that exists. The website's Account page (`/account/`) and every game's account box do the same.
+- A forgotten password ("Forgot your password? REQUEST RESET" under the password in the account box; pressed, the button goes dark and reads REQUEST PENDING): Digits and Kineto get a phone notice like "Password reset request for NAME. This device: signed in to NAME before, 3 times, last on Dec 4." (the server remembers which devices signed in to each account, by their hashed device ids). Its link opens the admin page's Resets tab with Approve and Deny, or use `dk-scores resets` and `dk-scores approve ID` / `deny ID`. Once approved, the device that asked (only that one: it keeps the request's secret token) chooses a new password and is logged in: its account box asks the server every 20 seconds while it's open, and when it opens. A request lasts 7 days; an account gets at most 3 a day. Digits's and Kineto's accounts can't be reset while their password is still their old admin key.
+- Kineto and Digitsofpi have their accounts from the start: their first password is their old DASH admin key (`dash-party keys`); signing in with it once makes it an ordinary password, changed on the Account page. Their accounts (and the helpers') open the admin page, `/admin`. A player with a DASH Parkour multiplayer name from before is offered it ("Keep NAME for your D&K account?"), never given it without asking: the first device to make an account with it gets it, and another device logs in to it with its password.
 - Progress kept with the name (`POST /api/save`, `GET /api/save/GAME`, in `saves.json`): DASH Parkour's whole save, and the Maze Man 2 and Path of Light bests. Every device signed in to the name has the same: when a device signs in, or saves on top of another device's newer copy, the game combines the two as the best of both (DASH: every level, area, skin and achievement either one has, each level's faster time, the higher coin count; settings stay each device's) and sends it back. The server only stores it (it never counts toward a board). Starting fresh, or loading an older save code, on a device signed in to a name gets the name's progress combined back in.
 - DASH Parkour's 3 save files (picked in the game's save code panel: "Save files / Save code" at the start, LOAD SAVE, Settings): each is kept on its own (`dash`, `dash2`, `dash3`). ERASE FILE N (`POST /api/save/erase`) erases one on every device signed in: the server counts the erases (`ep`), and a device whose copy is from before an erase drops it instead of combining it in. A file's runs count for the account like any other.
 - Everyone's times start from zero: only runs timed by this server go on the boards (a save's times from before the leaderboards don't).
@@ -490,8 +513,8 @@ The scores server (`scores-server.js`) keeps the D&K accounts (one per player, f
 - Generic Platformer and Path of Light (`scores-timed.js`): the server times every level itself, from the game's "go" to its "goal", and stops its clock while the game is paused. About once a second the game checks in its position, and each one must be reachable from the ones before it at the game's top speed (walking plus the fastest moving platform, jumps and trampolines; a second of slack for the internet). A pause must end where it began, the last position must be on the goal (worked out from the game's own levels; Path of Light's two random levels are built from a seed the server hands out), and no level can be faster than its minimum time (`MIN_MS`, otherwise the time to walk straight there at top speed). Generic Platformer: a respawn starts the level's time again, as in the game; a board per level, and a total that is the sum of a player's best level times (once all 9 have one). Path of Light: one go from the first level to the end, deaths included; a board per level and one for the whole go. Times are in milliseconds. The games send what happens one event at a time, in order (`dk-scores.js` on the website): the server drops an event that arrives after a later one, so two sent at once could lose the "resume" that starts its clock.
 - A score that fails a check is denied at once, and that player alone sees it ("Denied" and why) on that board for 24 hours.
 - DASH Parkour speedruns (`scores-dash.js`): timed like the other two, from the game's "go" to its finish, with the server's clock stopped whenever the game's run clock stops (the menu, dying and appearing again, a red light, the start line in multiplayer, a cutscene, the page out of view). Each position must be reachable at the level's top speed (running plus its belts; trampolines and rising arenas upwards) and inside the level; a launcher only sends you to its own target from on top of it, a respawn only puts you on the start or a checkpoint you touched, and X-4 goes part by part, then the vortex and the chase. The finish must be on the level's portal (1-4, 2-4, 3-4: on the boss arena; X-4: in the chase), no faster than the level's minimum (`MIN_MS` in `scores-dash.js`). The levels come from the game's own level data: if they change, `node scores-dash.js --levels ../dash-parkour.html` prints the new table (the tests fail until it's updated). Multiplayer race, linked and freeze times count; relay, a run you watched part of, or admin tools don't (the game doesn't send them). Boards: `dash-1` (1-1) to `dash-16` (X-4, the final chase included), each area's total (`dash-a1`, `dash-a2`, `dash-a3`, `dash-ax`) and the full game (`dash-total`): the sum of a player's best level times, once each level has one. Only players whose save says they've beaten the game show on these boards; their times are checked and kept from the start all the same.
-- DASH review: a time that would make its board's top 20 waits ("Pending", to that player only) and the game sends its recording. A phone notice (the party server's ntfy topic, `dash-party notify on`) links to the run in DASH (`/dash-parkour/?review=ID`): watch it, with a bar to go back to anything suspicious (marks for deaths, menus, checkpoints, launchers and X-4's parts), and Approve or Deny it with a DASH admin key (the one DASH keeps on that device, or typed in). Only Dash is recorded (20 times a second): the enemies and the boss's attacks you see are the game's own. `dk-scores pending` lists them too (`approve` / `deny ID`). A player who hasn't beaten the game yet: their runs wait too, and the notice comes once they beat it. The recording is deleted once the run is reviewed. Note: while a board has fewer than 20 players, every new best on it is a top-20 time.
-- DASH minimum times: each level can have a real minimum, kept on the Pi only (`dash-min.json`; both GitHub repos are public). `dk-scores min 1-3 12.34` sets one (`1:02.34` works too, `0` clears it; `dk-scores min` lists them). A time faster than its level's minimum isn't put on the board: it waits for review like a top-20 time, flagged ("UNDER ITS MINIMUM" in `dk-scores pending`, and in the phone notice, without the time). On the review page, typing a DASH admin key shows the minimum on a run that would be #1 or one under it; nobody else ever sees it.
+- DASH review: a time that would make its board's top 20 waits ("Pending", to that player only) and the game sends its recording. A phone notice (the party server's ntfy topic, `dash-party notify on`) links to the run on the admin page (`/admin/?run=ID`): watch it (DASH plays it in the page, `/dash-parkour/?review=ID&embed=1`), with a bar to go back to anything suspicious (marks for deaths, menus, checkpoints, launchers and X-4's parts) and a speed slider (0.25x to 6x, 2x to start), and Approve or Deny it, signed in as Digitsofpi, Kineto or a helper. (`/dash-parkour/?review=ID` alone still works, with its own Approve and Deny.) Only Dash is recorded (20 times a second): the enemies and the boss's attacks you see are the game's own. `dk-scores pending` lists them too (`approve` / `deny ID`). A player who hasn't beaten the game yet: their runs wait too, and the notice comes once they beat it. The recording is deleted once the run is reviewed. Note: while a board has fewer than 20 players, every new best on it is a top-20 time.
+- DASH minimum times: each level can have a real minimum, kept on the Pi only (`dash-min.json`; both GitHub repos are public). `dk-scores min 1-3 12.34` sets one (`1:02.34` works too, `0` clears it; `dk-scores min` lists them). A time faster than its level's minimum isn't put on the board: it waits for review like a top-20 time, flagged ("UNDER ITS MINIMUM" in `dk-scores pending`, and in the phone notice, without the time). On the admin page, Digitsofpi and Kineto see the minimum on a run that would be #1 or one under it (helpers only see that it's under it); nobody else ever sees it.
 - DASH Parkour playtime: the time spent playing levels (solo, multiplayer, runs, old levels again), not menus, pauses or watching someone else, and only with a key pressed (or the screen touched) in the last 2 minutes. The game checks in about every 10 seconds with the time it played; the server never adds more than the real time since that player's last check-in, nor more than 15 seconds at once, so a second tab adds nothing. No daily limit. Every browser counts it, under a device id until it has a username (kept a year after it last played); setting a name adds the device's time to it. Boards: `dash-play` (all time) and `dash-play7` (the last 7 days), in `play.json`.
 - Tests: `node --test scores-server.test.js`
 

@@ -50,6 +50,12 @@ async function adm(p, body) {
 }
 const rnd = () => Math.random();
 const PW = "test-pass-1234"; // (every account has a password)
+// Kineto, signed in (the first time with the admin code, which then is the password)
+let kinKey = null;
+async function kin() {
+  for (const pass of [ADMIN_KEY, "kineto-new-pass-9"]) if (!kinKey) kinKey = (await call("/api/name", { name: "Kineto", pass })).j.key; // (the test below changes it)
+  return kinKey;
+}
 
 // ---------------- the judge ----------------
 test("caves follow the game's rules", () => {
@@ -160,7 +166,7 @@ test("accounts: make, taken, password log-in, rules", async () => {
   r = await call("/api/name", { name: "K1neto" });
   assert.strictEqual(r.code, 403);
   r = await call("/api/name", { name: "Kineto", admin: ADMIN_KEY });
-  assert.strictEqual(r.code, 200);
+  assert.strictEqual(r.code, 409, "an admin key alone doesn't sign in any more");
   r = await call("/api/name", { name: "Cave_Diver", pass: "hunter22" });
   assert.strictEqual(r.code, 200);
   kKey = r.j.key;
@@ -925,15 +931,15 @@ test("DASH: a level timed by the server, without pauses or deaths; shown once th
     const v = await call("/api/dash/rec/" + e.id);
     assert.strictEqual(v.j.name, "Dash_Runner");
     assert.strictEqual(Buffer.from(v.j.data, "base64").toString(), JSON.stringify({ v: 1, s: [[0, 0, 301]] }));
-    assert.strictEqual((await call("/api/dash/review", { id: e.id, ok: true, admin: "wrong-key-1234" })).code, 403);
-    const ap = await call("/api/dash/review", { id: e.id, ok: true, admin: ADMIN_KEY });
+    assert.strictEqual((await call("/api/dash/review", { id: e.id, ok: true }, kKey)).code, 403);
+    const ap = await call("/api/dash/review", { id: e.id, ok: true }, await kin());
     assert.strictEqual(ap.j.done, "approved");
     assert.ok(!fs.existsSync(path.join(process.env.DATA_DIR, "recs", e.id + ".bin")), "the recording goes once reviewed");
     b = await call("/api/board/dash-1", undefined, key);
     near(b.j.me.s, ms);
     assert.ok(!b.j.pending && !b.j.notWon);
     assert.strictEqual((await call("/api/board/dash-1")).j.rows[0].name, "Dash_Runner");
-    assert.strictEqual((await call("/api/dash/review", { id: e.id, ok: true, admin: ADMIN_KEY })).code, 404, "only once");
+    assert.strictEqual((await call("/api/dash/review", { id: e.id, ok: true }, await kin())).code, 404, "only once");
   } finally { clockOff(); }
 });
 test("DASH: cheats are denied", async () => {
@@ -1031,7 +1037,7 @@ test("DASH: a time from before setting a name, its recording, and the totals", a
     assert.ok(e && e.pid && e.rec && e.notified);
     // the admin port lists it, and can approve it too
     const pend = await adm("/pending");
-    assert.ok(pend.j.runs.some((x) => x.id === e.id && x.name === "Dash_Later" && x.link.endsWith("/dash-parkour/?review=" + e.id)));
+    assert.ok(pend.j.runs.some((x) => x.id === e.id && x.name === "Dash_Later" && x.link.endsWith("/admin/?run=" + e.id)));
     assert.strictEqual((await adm("/review", { id: e.id, ok: true })).j.done, "approved");
     near((await call("/api/board/dash-2", undefined, key)).j.me.s, ms);
     // a denied review: that player sees it
@@ -1041,7 +1047,7 @@ test("DASH: a time from before setting a name, its recording, and the totals", a
     await Q.run([10100, 400], 400);
     const g2 = await Q.ev("goal", Q.at(), { level: 1, w: 1 });
     assert.ok(g2.j.pending);
-    assert.strictEqual((await call("/api/dash/review", { id: g2.j.rec, ok: false, admin: ADMIN_KEY })).j.done, "denied");
+    assert.strictEqual((await call("/api/dash/review", { id: g2.j.rec, ok: false }, await kin())).j.done, "denied");
     const b = await call("/api/board/dash-2", undefined, key);
     assert.strictEqual(b.j.denied.why, "didn't pass the review");
     near(b.j.me.s, ms, "the approved time stays");
@@ -1058,8 +1064,8 @@ test("DASH: a time from before setting a name, its recording, and the totals", a
 });
 
 // ---------------- the admins' usernames, hidden minimums, saved progress ----------------
-test("Kineto's account exists from the start; its password is the admin code", async () => {
-  assert.ok(Object.values(S.DB.players.list).some((p) => p.name === "Kineto" && p.adminPass));
+test("Kineto's account: the admin code is the first password, then an ordinary one", async () => {
+  const K = Object.values(S.DB.players.list).find((p) => p.name === "Kineto");
   let r = await call("/api/name", { name: "kineto" });
   assert.strictEqual(r.code, 409);
   assert.strictEqual(r.j.pass, true);
@@ -1067,11 +1073,50 @@ test("Kineto's account exists from the start; its password is the admin code", a
   assert.strictEqual(r.code, 403);
   r = await call("/api/name", { name: "Kineto", pass: ADMIN_KEY });
   assert.strictEqual(r.code, 200);
-  assert.deepStrictEqual(r.j.player, { name: "Kineto", pass: true });
-  r = await call("/api/pass", { pass: "something" }, r.j.key);
-  assert.strictEqual(r.code, 400, "the admin code stays the password");
-  r = await call("/api/forgot", { name: "Kineto" }, undefined, "10.4.4.4");
-  assert.strictEqual(r.code, 400, "no reset for the admin code");
+  assert.deepStrictEqual(r.j.player, { name: "Kineto", pass: true, role: "dev" });
+  assert.ok(K.pass && !K.adminPass, "now an ordinary password");
+  const key = r.j.key;
+  r = await call("/api/pass", { pass: "kineto-new-pass-9" }, key);
+  assert.strictEqual(r.code, 200, "Kineto can change it");
+  assert.strictEqual((await call("/api/name", { name: "Kineto", pass: ADMIN_KEY })).code, 403, "the admin code doesn't sign in any more");
+  assert.strictEqual((await call("/api/name", { name: "Kineto", pass: "kineto-new-pass-9" })).code, 200);
+  // (a new admin code in admins.json gives nothing back)
+  assert.ok(K.pass && !K.adminPass);
+});
+test("the admin page: roles, helpers, the runs waiting by game", async () => {
+  const k = await kin();
+  let r = await call("/api/admin/me", {}, k);
+  assert.strictEqual(r.j.role, "dev");
+  r = await call("/api/admin/pending", {}, kKey);
+  assert.strictEqual(r.code, 403, "a player isn't staff");
+  assert.strictEqual((await call("/api/admin/pending", {})).code, 401);
+  // appoint a helper
+  const h = await call("/api/name", { name: "Help_Er", pass: PW, mode: "create" });
+  assert.strictEqual(h.code, 200);
+  assert.strictEqual((await call("/api/admin/helper", { name: "Help_Er", on: true }, h.j.key)).code, 403, "only Digits and Kineto appoint");
+  r = await call("/api/admin/helper", { name: "help_er", on: true }, k);
+  assert.strictEqual(r.code, 200);
+  assert.deepStrictEqual((await call("/api/me", undefined, h.j.key)).j.player, { name: "Help_Er", pass: true, role: "helper" });
+  assert.deepStrictEqual((await call("/api/admin/helpers", {}, k)).j.helpers.map((x) => x.name), ["Help_Er"]);
+  // a helper reviews, and nothing else
+  r = await call("/api/admin/pending", {}, h.j.key);
+  assert.strictEqual(r.code, 200);
+  assert.ok(Array.isArray(r.j.games));
+  assert.strictEqual(r.j.role, "helper");
+  for (const c of ["/ban", "/players", "/resets", "/helper", "/wipe", "/min"]) assert.strictEqual((await call("/api/admin" + c, { name: "Cave_Diver" }, h.j.key)).code, 403, c);
+  assert.strictEqual((await call("/api/ban", { name: "Cave_Diver" }, h.j.key)).code, 403, "helpers can't ban");
+  // the players list, for Digits and Kineto
+  r = await call("/api/admin/players", { q: "help" }, k);
+  assert.deepStrictEqual(r.j.players.map((p) => [p.name, p.role]), [["Help_Er", "helper"]]);
+  // the party server asks who a key or a password is (the admin port)
+  assert.deepStrictEqual((await adm("/who", { key: h.j.key })).j, { name: "Help_Er", dev: "", role: "helper" });
+  assert.strictEqual((await adm("/who", { key: "x".repeat(30) })).j.role, "");
+  assert.strictEqual((await adm("/check", { name: "Help_Er", pass: PW })).j.role, "helper");
+  assert.strictEqual((await adm("/check", { name: "Help_Er", pass: "nope-nope" })).j.role, "");
+  // and taken away
+  r = await call("/api/admin/helper", { name: "Help_Er", on: false }, k);
+  assert.strictEqual(r.code, 200);
+  assert.strictEqual((await call("/api/admin/pending", {}, h.j.key)).code, 403);
 });
 test("DASH: a time under the level's hidden minimum waits for review, flagged; only an admin key shows the minimum", async () => {
   clockOn();
@@ -1096,12 +1141,12 @@ test("DASH: a time under the level's hidden minimum waits for review, flagged; o
     const e = S.DB.review.list[g.j.rec];
     assert.strictEqual(e.under, true);
     assert.ok(!("under" in (await call("/api/dash/rec/" + e.id)).j), "the public view doesn't say");
-    assert.strictEqual((await call("/api/dash/review-info", { id: e.id, admin: "nope-nope-nope" })).code, 403);
-    const info = (await call("/api/dash/review-info", { id: e.id, admin: ADMIN_KEY })).j;
+    assert.strictEqual((await call("/api/dash/review-info", { id: e.id }, kKey)).code, 403);
+    const info = (await call("/api/dash/review-info", { id: e.id }, await kin())).j;
     assert.deepStrictEqual(info, { min: 600000, under: true, first: false });
     assert.ok((await adm("/pending")).j.runs.some((x) => x.id === e.id && x.under));
     // approved anyway: on the board
-    assert.strictEqual((await call("/api/dash/review", { id: e.id, ok: true, admin: ADMIN_KEY })).j.recorded, true);
+    assert.strictEqual((await call("/api/dash/review", { id: e.id, ok: true }, await kin())).j.recorded, true);
     await adm("/min", { board: "dash-3", ms: 0 });
     assert.strictEqual((await adm("/min")).j.min["1-3"], 0);
   } finally {
@@ -1249,7 +1294,7 @@ test("forgot password: a phone notice saying if the device signed in before; app
   assert.strictEqual(n.title, "D&K account: password reset");
   assert.strictEqual(n.tags, "key");
   assert.ok(n.body.startsWith("Password reset request for Forgetful_1. This device: signed in to Forgetful_1 before, 2 times, last on " + day + "."), n.body);
-  assert.strictEqual(n.click, "https://digitsandkineto.com/account/?reset=" + A.id);
+  assert.strictEqual(n.click, "https://digitsandkineto.com/admin/?reset=" + A.id);
   const B = (await callDev("/api/forgot", { name: "Forgetful_1" }, devB, undefined, "10.8.0.3")).j;
   n = await waitNote((x) => x.click && x.click.endsWith(B.id));
   assert.ok(n.body.startsWith("Password reset request for Forgetful_1. This device: never signed in to Forgetful_1."), n.body);
@@ -1268,16 +1313,16 @@ test("forgot password: a phone notice saying if the device signed in before; app
   assert.strictEqual((await callDev("/api/forgot/finish", { id: A.id, token: tokA, pass: "brand-new-pw" }, devA)).code, 409, "not before it's approved");
   assert.strictEqual((await callDev("/api/forgot", { name: "No_Such_One" }, devA, undefined, "10.8.0.2")).code, 404);
   // Digits or Kineto: see it and decide (a DASH admin key)
-  assert.strictEqual((await call("/api/reset/info", { id: A.id, admin: "not-a-key-at-all" }, undefined, "10.8.0.4")).code, 403);
-  let v = (await call("/api/reset/info", { id: A.id, admin: ADMIN_KEY }, undefined, "10.8.0.4")).j;
+  assert.strictEqual((await call("/api/reset/info", { id: A.id }, kKey, "10.8.0.4")).code, 403);
+  let v = (await call("/api/reset/info", { id: A.id }, await kin(), "10.8.0.4")).j;
   assert.strictEqual(v.name, "Forgetful_1");
   assert.strictEqual(v.state, "open");
   assert.strictEqual(v.seen.n, 2);
-  v = (await call("/api/reset/decide", { id: A.id, ok: true, admin: ADMIN_KEY }, undefined, "10.8.0.4")).j;
+  v = (await call("/api/reset/decide", { id: A.id, ok: true }, await kin(), "10.8.0.4")).j;
   assert.strictEqual(v.state, "approved");
-  assert.strictEqual(v.by, "kineto");
-  assert.strictEqual((await call("/api/reset/decide", { id: B.id, ok: false, admin: ADMIN_KEY }, undefined, "10.8.0.4")).j.state, "denied");
-  assert.strictEqual((await call("/api/reset/decide", { id: B.id, ok: true, admin: ADMIN_KEY }, undefined, "10.8.0.4")).j.state, "denied", "a decision stands");
+  assert.strictEqual(v.by, "Kineto");
+  assert.strictEqual((await call("/api/reset/decide", { id: B.id, ok: false }, await kin(), "10.8.0.4")).j.state, "denied");
+  assert.strictEqual((await call("/api/reset/decide", { id: B.id, ok: true }, await kin(), "10.8.0.4")).j.state, "denied", "a decision stands");
   // denied: devB can't set one
   assert.strictEqual((await callDev("/api/forgot/state", { id: B.id, token: B.token }, devB)).j.state, "denied");
   assert.strictEqual((await callDev("/api/forgot/finish", { id: B.id, token: B.token, pass: "hacker-pass" }, devB)).code, 409);
@@ -1315,9 +1360,9 @@ test("/ban deletes the account and blocks its username (not the Wi-Fi); /unban; 
   S.DB.boards.wumpus = S.DB.boards.wumpus || {}; S.DB.boards.wumpus[p.id] = [9, Date.now()];
   S.DB.boards["gp-1"] = S.DB.boards["gp-1"] || {}; S.DB.boards["gp-1"][p.id] = [9000, Date.now()];
   await call("/api/save", { game: "maze", data: "x", v: 0 }, k);
-  assert.strictEqual((await call("/api/ban", { admin: "wrong-key-1234", name: "Bad_Player" })).code, 403);
-  assert.strictEqual((await call("/api/ban", { admin: ADMIN_KEY, name: "Kineto" })).code, 403, "a developer can't be banned");
-  let r = await call("/api/ban", { admin: ADMIN_KEY, name: "bad_player" });
+  assert.strictEqual((await call("/api/ban", { name: "Bad_Player" }, kKey)).code, 403);
+  assert.strictEqual((await call("/api/ban", { name: "Kineto" }, await kin())).code, 403, "a developer can't be banned");
+  let r = await call("/api/ban", { name: "bad_player" }, await kin());
   assert.strictEqual(r.code, 200);
   assert.ok(/Banned Bad_Player/.test(r.j.text));
   assert.ok(!S.DB.players.list[p.id] && !S.DB.boards.wumpus[p.id] && !S.DB.boards["gp-1"][p.id] && !S.DB.saves[p.id]);
@@ -1325,8 +1370,8 @@ test("/ban deletes the account and blocks its username (not the Wi-Fi); /unban; 
   // the username can't be made again; the same device (and Wi-Fi) can make another account
   assert.strictEqual((await call("/api/name", { name: "Bad_Player", pass: PW, mode: "create" })).code, 400);
   assert.strictEqual((await call("/api/name", { name: "Good_Player", pass: PW, mode: "create" })).code, 200);
-  assert.strictEqual((await call("/api/ban", { admin: ADMIN_KEY, name: "Bad_Player" })).code, 404);
-  r = await call("/api/unban", { admin: ADMIN_KEY, name: "Bad_Player" });
+  assert.strictEqual((await call("/api/ban", { name: "Bad_Player" }, await kin())).code, 404);
+  r = await call("/api/unban", { name: "Bad_Player" }, await kin());
   assert.ok(/again/.test(r.j.text));
   assert.strictEqual((await call("/api/name", { name: "Bad_Player", pass: PW, mode: "create" })).code, 200);
   // dk-scores ban / wipe

@@ -148,10 +148,66 @@ function blockedName(n) {
   return hit ? hit[0] : BLOCKED_E.includes(t) || BLOCKED_E.includes(q) ? t : "";
 }
 const BLOCKED_NAME_MSG = "That name isn't allowed in DASH Parkour. Pick another name to play.";
-function adminFor(key) {
-  if (!key || String(key).length < 8) return null; // [v1.4] keys can be chosen (dash-party setkey): 8+ characters
-  const h = sha(String(key));
-  for (const a of admins) if (a && a.hash && sameText(a.hash, h)) return a;
+// [v1.12] Admin keys aren't used any more: Digitsofpi and Kineto ("dev") and the helpers
+// they appoint are signed in to their D&K accounts. The scores server (on this Pi, the same
+// user) says who a D&K key is (the game sends it as key) or a username and password (this
+// server's own pages: user, pass). Answers are kept a minute, so a check costs nothing.
+// Gives { name: "kineto" / "digitsofpi" (dev) or the helper's username, shown, role } or null.
+const SCORES_ADMIN = process.env.SCORES_ADMIN || "http://127.0.0.1:8793";
+const SCORES_TOKEN_FILE = process.env.SCORES_TOKEN_FILE || "/var/lib/dk-scores/admin.token";
+const staffCache = new Map(); // sha(key) -> { at, who }
+function scoresAsk(p, data) {
+  let tok = "";
+  try { tok = fs.readFileSync(SCORES_TOKEN_FILE, "utf8").trim(); } catch (e) {}
+  return new Promise((ok) => {
+    const s = JSON.stringify(data);
+    let u;
+    try { u = new URL(p, SCORES_ADMIN); } catch (e) { return ok(null); }
+    const req = http.request(u, { method: "POST", timeout: 4000, headers: { "X-Admin-Token": tok, "Content-Type": "application/json", "Content-Length": Buffer.byteLength(s) } }, (res) => {
+      let t = "";
+      res.on("data", (c) => { if (t.length < 4096) t += c; });
+      res.on("end", () => { try { ok(res.statusCode === 200 ? JSON.parse(t) : null); } catch (e) { ok(null); } });
+    });
+    req.on("timeout", () => req.destroy(new Error("timed out")));
+    req.on("error", () => ok(null));
+    req.end(s);
+  });
+}
+async function staffOf(body) {
+  let j = null;
+  const key = String((body && body.key) || "");
+  if (key.length >= 20 && key.length <= 100) {
+    const h = sha(key);
+    const c = staffCache.get(h);
+    if (c && Date.now() - c.at < 60000) return c.who;
+    j = await scoresAsk("/who", { key });
+    if (!j) return null; // (the scores server didn't answer: not kept)
+    const who = j.role ? { name: j.role === "dev" ? j.dev : j.name, shown: j.name, role: j.role } : null;
+    if (staffCache.size > 500) staffCache.clear();
+    staffCache.set(h, { at: Date.now(), who });
+    return who;
+  }
+  if (body && body.user && body.pass) {
+    j = await scoresAsk("/check", { name: String(body.user).slice(0, 16), pass: String(body.pass).slice(0, 64) });
+    return j && j.role ? { name: j.role === "dev" ? j.dev : j.name, shown: j.name, role: j.role } : null;
+  }
+  return null;
+}
+// the check on a request that needs Digits or Kineto (need "dev") or a helper too (need
+// ""): who, or null (and the answer is sent). 5 wrong tries a minute from one address.
+const NOT_STAFF = "Sign in to the D&K account of Digitsofpi, Kineto or a helper first.";
+async function staffGate(res, ip, body, need, what) {
+  const t = adminTries.get(ip) || { t: Date.now(), n: 0 };
+  if (t.n >= 5) { fail(res, 429, "Too many wrong tries. Wait a minute."); return null; }
+  const who = await staffOf(body);
+  if (who && (need !== "dev" || who.role === "dev")) return who;
+  if (!who) {
+    t.n++;
+    adminTries.set(ip, t);
+    if (t.n === 5) notifyOnce("admguess:" + ipKey(ip), 3600 * 1000, "Admin guessing", "Someone got 5 admin sign-ins wrong in a minute and is locked out for now (address " + ipKey(ip).slice(0, 8) + "). Check dash-party errors.", { tags: "lock", priority: "high", click: null });
+    log("ADMIN: not staff (" + (what || "?") + ") from", ipKey(ip).slice(0, 8));
+  }
+  fail(res, 403, who ? "Only Digitsofpi and Kineto can do that." : NOT_STAFF, { badKey: !who, staff: false });
   return null;
 }
 // [v1.3] Same Wi-Fi: two players behind the same home connection share a public
@@ -286,7 +342,7 @@ function limited(ip, cost, cap) {
   hits.set(ip, h);
   return h.n > (cap || 150);
 }
-const adminTries = new Map(); // wrong admin keys: at most 5 a minute per address
+const adminTries = new Map(); // wrong admin sign-ins: at most 5 a minute per address
 
 // ---------------- [v1.6] bot protection ----------------
 // 1. A small puzzle (proof of work) before making or joining a party: the game asks
@@ -1206,12 +1262,12 @@ function relayPage(res) {
 <li>Open <b>TURN Server</b>, then <b>Developers</b> (or <b>Credentials</b>; add a credential if there isn't one).</li>
 <li>Copy the line or code example that has <code>.metered.live</code> and <code>apiKey=</code> in it (copying the whole example is fine), and paste it below.</li></ol>
 <form id="f"><label for="t">Paste from Metered</label><textarea id="t" autocomplete="off" spellcheck="false" placeholder="https://YOURAPP.metered.live/api/v1/turn/credentials?apiKey=..."></textarea>
-<label for="k">Your admin key <small>(from dash-party keys / setkey)</small></label><input id="k" type="password" autocomplete="off">
+<label for="u">Your D&amp;K username <small>(Digitsofpi or Kineto)</small></label><input id="u" autocomplete="username" autocapitalize="off" spellcheck="false"><label for="k">Its password</label><input id="k" type="password" autocomplete="current-password">
 <button id="b" type="submit">Turn the relay on</button></form><div id="out"></div>
 <script>
 var f=document.getElementById("f"),o=document.getElementById("out"),b=document.getElementById("b");
 f.onsubmit=function(e){e.preventDefault();b.disabled=true;o.style.display="none";
-fetch("/api/turnset",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({text:document.getElementById("t").value,key:document.getElementById("k").value.replace(/\\s+/g,"")})})
+fetch("/api/turnset",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({text:document.getElementById("t").value,user:document.getElementById("u").value.trim(),pass:document.getElementById("k").value})})
 .then(function(r){return r.json().then(function(j){return{ok:r.ok,j:j}})}).then(function(x){o.className=x.ok?"good":"bad";o.textContent=x.ok?x.j.text:(x.j.error||"That didn't work.");o.style.display="block";b.disabled=false})
 .catch(function(){o.className="bad";o.textContent="Couldn't reach the party server. Try again.";o.style.display="block";b.disabled=false})};
 </script></body></html>`;
@@ -1228,14 +1284,14 @@ function cloudflarePage(res) {
 <h2 style="font-size:20px;margin:22px 0 4px">Set it up</h2>
 <ol><li>Open <a href="https://dash.cloudflare.com/profile/api-tokens" target="_blank" rel="noopener">Cloudflare: My Profile, API Tokens</a>.</li>
 <li>Next to <b>Global API Key</b>, press <b>View</b>, type your password, and copy the key.</li>
-<li>Paste it below with the email you log into Cloudflare with, and your admin key. That's all.</li></ol>
+<li>Paste it below with the email you log into Cloudflare with, and sign in with your D&amp;K account. That's all.</li></ol>
 <p><small>The server uses the Global API Key once, to make its own token that can only make relay keys and read the usage meter, and then forgets it. It is never saved.</small></p>
 <form id="f"><label for="e">Cloudflare email</label><input id="e" type="email" autocomplete="off" spellcheck="false">
 <label for="gk">Global API Key</label><input id="gk" type="password" autocomplete="off" spellcheck="false">
-<label for="k">Your admin key <small>(from dash-party keys / setkey)</small></label><input id="k" type="password" autocomplete="off">
+<label for="u">Your D&amp;K username <small>(Digitsofpi or Kineto)</small></label><input id="u" autocomplete="username" autocapitalize="off" spellcheck="false"><label for="k">Its password</label><input id="k" type="password" autocomplete="current-password">
 <button id="b" type="submit">Set up the relay</button><button id="s" class="alt" type="button">Check usage</button></form><div id="out"></div>
 <details style="margin-top:18px"><summary style="cursor:pointer;color:#a9aec2">Or use an API token you made yourself</summary>
-<p><small>Make a custom token with two Account permissions: <code>Calls</code> (or <code>Realtime</code>) <b>Edit</b> and <code>Account Analytics</code> <b>Read</b>. Then fill in these instead of the email and key above (with your admin key).</small></p>
+<p><small>Make a custom token with two Account permissions: <code>Calls</code> (or <code>Realtime</code>) <b>Edit</b> and <code>Account Analytics</code> <b>Read</b>. Then fill in these instead of the email and key above (and sign in).</small></p>
 <label for="a">Account ID</label><input id="a" autocomplete="off" spellcheck="false" placeholder="32 letters and numbers">
 <label for="t">API token</label><input id="t" type="password" autocomplete="off" spellcheck="false"></details>
 <label for="g">Limit for any 30 days, in GB <small>(900 if empty; at most 950)</small></label><input id="g" inputmode="numeric" autocomplete="off" placeholder="900">
@@ -1244,8 +1300,8 @@ function cloudflarePage(res) {
 var f=document.getElementById("f"),o=document.getElementById("out"),b=document.getElementById("b"),v=function(i){return document.getElementById(i).value.replace(/\\s+/g,"")};
 function show(x){o.className=x.ok?"good":"bad";o.textContent=x.ok?x.j.text:(x.j.error||"That didn't work.");o.style.display="block";b.disabled=false}
 function call(u,d){b.disabled=true;fetch(u,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(d)}).then(function(r){return r.json().then(function(j){return{ok:r.ok,j:j}})}).then(show).catch(function(){show({ok:false,j:{error:"Couldn't reach the party server. Try again."}})})}
-f.onsubmit=function(e){e.preventDefault();var mine=v("t");if(!mine&&(!v("e")||!v("gk"))){show({ok:false,j:{error:"Fill in your Cloudflare email and Global API Key."}});return}o.className="good";o.textContent="Setting it up with Cloudflare... (this takes up to half a minute)";o.style.display="block";call("/api/cfset",mine?{account:v("a"),token:mine,budget:v("g"),key:v("k")}:{email:document.getElementById("e").value.trim(),gkey:v("gk"),budget:v("g"),key:v("k")})};
-document.getElementById("s").onclick=function(){call("/api/cfstatus",{key:v("k")})};
+f.onsubmit=function(e){e.preventDefault();var mine=v("t");if(!mine&&(!v("e")||!v("gk"))){show({ok:false,j:{error:"Fill in your Cloudflare email and Global API Key."}});return}o.className="good";o.textContent="Setting it up with Cloudflare... (this takes up to half a minute)";o.style.display="block";call("/api/cfset",mine?{account:v("a"),token:mine,budget:v("g"),user:v("u"),pass:v("k")}:{email:document.getElementById("e").value.trim(),gkey:v("gk"),budget:v("g"),user:v("u"),pass:v("k")})};
+document.getElementById("s").onclick=function(){call("/api/cfstatus",{user:v("u"),pass:v("k")})};
 </script></body></html>`;
   res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer" });
   res.end(body);
@@ -1257,7 +1313,7 @@ function cfStatusText() {
   const read = turnUse.at ? Math.round((Date.now() - turnUse.at) / 1000) + " s ago" : "not yet";
   return (st.on ? "The relay is ON (Cloudflare)." : "The relay is OFF: " + st.why + ".") + "\nLast 30 days: " + gb(st.gb) + " of " + st.budgetGB + " GB\nToday (UTC): " + gb(st.todayGB) + " of " + gb(st.dayGB) + " GB\nMeter read " + read + ". Logins given out today: " + turnDay.n + ".";
 }
-// [v1.9] the /console page: run dash-party commands from anywhere (with an admin key).
+// [v1.9] the /console page: run dash-party commands from anywhere ([v1.12] Digitsofpi or Kineto signed in).
 // The server only leaves a request; dash-cmd (root, on the Pi) checks it and runs it.
 const CMD_REQ_DIR = path.join(DATA_DIR, "cmd");
 const CMD_OUT_DIR = process.env.CMD_OUT_DIR || "/var/lib/dash-party-out";
@@ -1284,15 +1340,15 @@ const cmdAsked = new Map(); // id -> { at, line }
 function consolePage(res) {
   const body = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><title>DASH Parkour: console</title>
 <style>:root{color-scheme:dark}body{font:16px/1.5 system-ui,-apple-system,sans-serif;background:#0d0f16;color:#f5f4f0;max-width:860px;margin:0 auto;padding:24px 14px}h1{font-size:24px;margin:0 0 4px}small{color:#a9aec2}label{display:block;margin:14px 0 6px;font-weight:600}input{width:100%;box-sizing:border-box;padding:11px;border-radius:10px;border:1px solid #39405a;background:#151926;color:#fff;font:15px ui-monospace,Menlo,monospace}.row{display:flex;gap:8px}.row input{flex:1}button{padding:10px 14px;border:0;border-radius:10px;background:#2b3350;color:#fff;font:600 15px system-ui,sans-serif;cursor:pointer}button.go{background:#f63}button:disabled{opacity:.45;cursor:default}#quick{display:flex;flex-wrap:wrap;gap:7px;margin:12px 0}#out{margin-top:14px;background:#06070b;border:1px solid #262a38;border-radius:12px;padding:12px 14px;min-height:260px;max-height:68vh;overflow:auto;white-space:pre-wrap;word-break:break-word;font:13.5px/1.45 ui-monospace,Menlo,monospace}#state{margin-top:8px;color:#a9aec2;font-size:14px;min-height:20px}.b{font-weight:700}.d{opacity:.6}.r{color:#ff6b6b}.g{color:#5ee08a}.y{color:#ffd166}.c{color:#6cd3ff}.cmd{color:#f63;font-weight:700}</style></head>
-<body><h1>Console</h1><small>Runs <b>dash-party</b> commands on the Pi, so you don't have to go to it. Needs an admin key.</small>
-<label for="k">Your admin key</label><input id="k" type="password" autocomplete="off">
+<body><h1>Console</h1><small>Runs <b>dash-party</b> commands on the Pi, so you don't have to go to it. Sign in with Digitsofpi's or Kineto's D&amp;K account. (The <a href="https://digitsandkineto.com/admin/" style="color:#7ab8ff">admin page</a> does all this too.)</small>
+<label for="u">Your D&amp;K username <small>(Digitsofpi or Kineto)</small></label><input id="u" autocomplete="username" autocapitalize="off" spellcheck="false"><label for="k">Its password</label><input id="k" type="password" autocomplete="current-password">
 <div id="quick"></div>
 <form id="f" class="row"><input id="c" autocomplete="off" spellcheck="false" placeholder="a command, like: history 12" autocapitalize="off"><button class="go" id="b" type="submit">Run</button></form>
 <div id="state"></div><div id="out"></div>
-<p><small>Allowed here: status, stats, errors, log, history [N], bans, unban NAME, notify [on|off|test], turn [guide|off], fix, restart, update. Admin keys and relay setup stay on the Pi (relay setup is on <a href="/cloudflare" style="color:#7ab8ff">/cloudflare</a>).</small></p>
+<p><small>Allowed here: status, stats, errors, log, history [N], bans, unban NAME, notify [on|off|test], turn [guide|off], fix, restart, update. Relay setup has its own page (it is on <a href="/cloudflare" style="color:#7ab8ff">/cloudflare</a>).</small></p>
 <script>
 var $=function(i){return document.getElementById(i)},out=$("out"),st=$("state"),busy=false,id="",from=0,fails=0;
-try{$("k").value=sessionStorage.getItem("dashKey")||""}catch(e){}
+try{$("u").value=sessionStorage.getItem("dashUser")||""}catch(e){}
 var Q=[["Status","status"],["Update","update"],["Restart","restart"],["Fix","fix"],["Errors","errors"],["Log","log"],["Stats","stats"],["History","history"],["Bans","bans"],["Relay","turn"],["Test notice","notify test"]];
 Q.forEach(function(q){var b=document.createElement("button");b.type="button";b.textContent=q[0];b.onclick=function(){go(q[1])};$("quick").appendChild(b)});
 function lock(on){busy=on;[].forEach.call(document.querySelectorAll("button"),function(b){b.disabled=on})}
@@ -1307,20 +1363,20 @@ function addText(t){
   out.scrollTop=out.scrollHeight;
 }
 function post(u,d){return fetch(u,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(d)}).then(function(r){return r.json().then(function(j){j.status=r.status;return j})})}
-function key(){var k=$("k").value.replace(/\\s+/g,"");try{sessionStorage.setItem("dashKey",k)}catch(e){}return k}
+function key(){var u=$("u").value.trim();try{sessionStorage.setItem("dashUser",u)}catch(e){}return u&&$("k").value?{user:u,pass:$("k").value}:null}
 function go(line){
-  if(busy)return;if(!key()){st.textContent="Type your admin key first.";$("k").focus();return}
+  if(busy)return;if(!key()){st.textContent="Type your username and password first.";$("u").focus();return}
   if(/^\\s*update/.test(line)&&!confirm("Update the server now? Parties playing right now get cut off for a few seconds while it restarts."))return;
   if(/^\\s*restart/.test(line)&&!confirm("Restart the server and the tunnel? Parties get cut off for a few seconds."))return;
   lock(true);st.textContent="Asking the Pi...";
   if(out.childNodes.length)addText("\\n");
-  post("/api/cmd",{key:key(),line:line}).then(function(j){
+  post("/api/cmd",Object.assign({line:line},key())).then(function(j){
     if(!j.ok){lock(false);st.textContent=j.error||"That didn't work.";return}
     id=j.id;from=0;fails=0;cls=[];poll();
   }).catch(function(){lock(false);st.textContent="Couldn't reach the party server."})
 }
 function poll(){
-  post("/api/cmdout",{key:key(),id:id,from:from}).then(function(j){
+  post("/api/cmdout",Object.assign({id:id,from:from},key())).then(function(j){
     if(!j.ok){lock(false);st.textContent=j.error||"That didn't work.";return}
     fails=0;
     if(j.text){addText(j.text);from=j.next}
@@ -1536,15 +1592,8 @@ async function handle(req, res) {
     if (isBanned(ip, bdev)) return fail(res, 403, "You can't invite players right now.", { banned: true });
     let who = null;
     if (body.key) {
-      const t = adminTries.get(ip) || { t: Date.now(), n: 0 };
-      if (t.n >= 5) return fail(res, 429, "Too many wrong keys. Wait a minute.");
-      who = adminFor(body.key);
-      if (!who) {
-        t.n++;
-        adminTries.set(ip, t);
-        if (t.n === 5) notifyOnce("admguess:" + ipKey(ip), 3600 * 1000, "Admin key guessing", "Someone got 5 admin keys wrong in a minute and is locked out for now (address " + ipKey(ip).slice(0, 8) + "). Check dash-party errors.", { tags: "lock", priority: "high", click: null });
-        return fail(res, 403, "That admin key isn't right.", { badKey: true });
-      }
+      who = await staffGate(res, ip, body, "dev", "pinvite");
+      if (!who) return;
     }
     const pp = parties.get(String(body.party || ""));
     if (!pp) return fail(res, 404, "Make or join a party first, then invite players to it.");
@@ -1581,17 +1630,10 @@ async function handle(req, res) {
     hEvent(pp, "invite", v.from + " -> " + clean(target.name, 16));
     return send(res, 200, { ok: true, text: "Invited " + clean(target.name, 16) + "!" });
   }
-  // [v1.5] the stats, for Digitsofpi and Kineto (admin key)
+  // [v1.5] the stats, for Digitsofpi and Kineto (signed in)
   if (p0 === "/api/stats" || p0 === "/api/invite") {
-    const t = adminTries.get(ip) || { t: Date.now(), n: 0 };
-    if (t.n >= 5) return fail(res, 429, "Too many wrong keys. Wait a minute.");
-    const who = adminFor(body.key);
-    if (!who) {
-      t.n++;
-      adminTries.set(ip, t);
-      if (t.n === 5) notifyOnce("admguess:" + ipKey(ip), 3600 * 1000, "Admin key guessing", "Someone got 5 admin keys wrong in a minute and is locked out for now (address " + ipKey(ip).slice(0, 8) + "). Check dash-party errors.", { tags: "lock", priority: "high", click: null });
-      return fail(res, 403, "That admin key isn't right.", { badKey: true });
-    }
+    const who = await staffGate(res, ip, body, "dev", "stats");
+    if (!who) return;
     if (p0 === "/api/stats") return send(res, 200, statsSummary());
     const ip2 = parties.get(String(body.party || ""));
     if (!ip2) return fail(res, 404, "Make or join a party first, then invite everyone to it.");
@@ -1622,33 +1664,18 @@ async function handle(req, res) {
     return send(res, 200, { ok: true });
   }
 
-  // [v1.7] the game checks an admin key before it unlocks a developer's name
+  // [v1.7] the game checks who is signed in ([v1.12] a D&K account) before it unlocks a
+  // developer's name or the helpers' kick
   if (p0 === "/api/admcheck") {
-    const t = adminTries.get(ip) || { t: Date.now(), n: 0 };
-    if (t.n >= 5) return fail(res, 429, "Too many wrong keys. Wait a minute.");
-    const who = adminFor(body.key);
-    if (!who) {
-      t.n++;
-      adminTries.set(ip, t);
-      if (t.n === 5) notifyOnce("admguess:" + ipKey(ip), 3600 * 1000, "Admin key guessing", "Someone got 5 admin keys wrong in a minute and is locked out for now (address " + ipKey(ip).slice(0, 8) + "). Check dash-party errors.", { tags: "lock", priority: "high", click: null });
-      log("ADMIN: wrong key (name check) from", ipKey(ip).slice(0, 8));
-      return fail(res, 403, "That admin key isn't right.", { badKey: true });
-    }
-    return send(res, 200, { ok: true });
+    const who = await staffGate(res, ip, body, "", "admcheck");
+    if (!who) return;
+    return send(res, 200, { ok: true, role: who.role, who: who.name, name: who.shown });
   }
 
   // [v1.9] the /console page
   if (p0 === "/api/cmd" || p0 === "/api/cmdout") {
-    const t = adminTries.get(ip) || { t: Date.now(), n: 0 };
-    if (t.n >= 5) return fail(res, 429, "Too many wrong keys. Wait a minute.");
-    const who = adminFor(String(body.key || "").replace(/\s+/g, ""));
-    if (!who) {
-      t.n++;
-      adminTries.set(ip, t);
-      if (t.n === 5) notifyOnce("admguess:" + ipKey(ip), 3600 * 1000, "Admin key guessing", "Someone got 5 admin keys wrong in a minute and is locked out for now (address " + ipKey(ip).slice(0, 8) + "). Check dash-party errors.", { tags: "lock", priority: "high", click: null });
-      log("ADMIN: wrong key (console) from", ipKey(ip).slice(0, 8));
-      return fail(res, 403, "That admin key isn't right.", { badKey: true });
-    }
+    const who = await staffGate(res, ip, body, "dev", "console");
+    if (!who) return;
     if (p0 === "/api/cmd") {
       const q = cmdParse(body.line);
       if (q.error) return fail(res, 400, q.error);
@@ -1719,16 +1746,8 @@ async function handle(req, res) {
 
   // [v1.8] the Cloudflare relay page (/cloudflare): set up, and usage
   if (p0 === "/api/cfset" || p0 === "/api/cfstatus") {
-    const t = adminTries.get(ip) || { t: Date.now(), n: 0 };
-    if (t.n >= 5) return fail(res, 429, "Too many wrong keys. Wait a minute.");
-    const who = adminFor(String(body.key || "").replace(/\s+/g, ""));
-    if (!who) {
-      t.n++;
-      adminTries.set(ip, t);
-      if (t.n === 5) notifyOnce("admguess:" + ipKey(ip), 3600 * 1000, "Admin key guessing", "Someone got 5 admin keys wrong in a minute and is locked out for now (address " + ipKey(ip).slice(0, 8) + "). Check dash-party errors.", { tags: "lock", priority: "high", click: null });
-      log("ADMIN: wrong key (Cloudflare page) from", ipKey(ip).slice(0, 8));
-      return fail(res, 403, "That admin key isn't right.", { badKey: true });
-    }
+    const who = await staffGate(res, ip, body, "dev", "cloudflare");
+    if (!who) return;
     if (p0 === "/api/cfstatus") return send(res, 200, { ok: true, text: cfStatusText() });
     let account = String(body.account || "").trim().toLowerCase();
     let api = String(body.token || "").trim();
@@ -1813,16 +1832,8 @@ async function handle(req, res) {
 
   // [v1.7] the relay setup page (/relay): an admin key and the line pasted from Metered
   if (p0 === "/api/turnset") {
-    const t = adminTries.get(ip) || { t: Date.now(), n: 0 };
-    if (t.n >= 5) return fail(res, 429, "Too many wrong keys. Wait a minute.");
-    const who = adminFor(String(body.key || "").replace(/\s+/g, ""));
-    if (!who) {
-      t.n++;
-      adminTries.set(ip, t);
-      if (t.n === 5) notifyOnce("admguess:" + ipKey(ip), 3600 * 1000, "Admin key guessing", "Someone got 5 admin keys wrong in a minute and is locked out for now (address " + ipKey(ip).slice(0, 8) + "). Check dash-party errors.", { tags: "lock", priority: "high", click: null });
-      log("ADMIN: wrong key (relay setup) from", ipKey(ip).slice(0, 8));
-      return fail(res, 403, "That admin key isn't right.", { badKey: true });
-    }
+    const who = await staffGate(res, ip, body, "dev", "relay");
+    if (!who) return;
     const text = String(body.text || "").slice(0, 6000);
     const am = /(?:https?:\/\/)?([a-z0-9-]{1,63})\.metered\.live/i.exec(text);
     const km = /apiKey=([\w-]{8,200})/.exec(text);
@@ -1843,18 +1854,28 @@ async function handle(req, res) {
     });
   }
 
+  // [v1.12] the admin page (digitsandkineto.com/admin): the server's status and every
+  // party with its players (to kick one). Digitsofpi, Kineto and the helpers.
+  if (p0 === "/api/staff") {
+    const who = await staffGate(res, ip, body, "", "staff");
+    if (!who) return;
+    const onl = onlineNow();
+    let piUp = 0, load = "";
+    try {
+      piUp = require("os").uptime();
+      load = require("os").loadavg()[0].toFixed(2);
+    } catch (e) {}
+    const inParties = [...parties.values()].reduce((a, p) => a + p.n, 0);
+    const list = [...parties.values()].map((p) => ({ id: p.id, name: p.name, host: p.host, hostAdmin: !!p.hostAdmin, n: p.n, max: p.max, playing: !!p.playing, priv: !!p.priv, made: p.made, players: [{ name: p.host, host: true, admin: !!p.hostAdmin }].concat(p.roster.map((x) => { const r = requests.get(x.rid); return { name: x.name, admin: !!(r && r.admin), helper: !!(r && r.helper) }; })) }));
+    return send(res, 200, { role: who.role, name: who.shown, status: { up: Math.round((Date.now() - startedAt) / 1000), piUp: Math.round(piUp), parties: parties.size, playing: list.filter((p) => p.playing).length, online: onl.n, inParties, made: stats.made, load, mem: Math.round(process.memoryUsage().rss / 1048576), maint: maint || "" }, parties: list });
+  }
+
   // moderators: /kick and /ban (and unban) from the game
   if (p0 === "/api/admin") {
-    const t = adminTries.get(ip) || { t: Date.now(), n: 0 };
-    if (t.n >= 5) return fail(res, 429, "Too many wrong keys. Wait a minute.");
-    const who = adminFor(body.key);
-    if (!who) {
-      t.n++;
-      adminTries.set(ip, t);
-      if (t.n === 5) notifyOnce("admguess:" + ipKey(ip), 3600 * 1000, "Admin key guessing", "Someone got 5 admin keys wrong in a minute and is locked out for now (address " + ipKey(ip).slice(0, 8) + "). Check dash-party errors.", { tags: "lock", priority: "high", click: null });
-      log("ADMIN: wrong key from", ipKey(ip).slice(0, 8));
-      return fail(res, 403, "That admin key isn't right.", { badKey: true });
-    }
+    const who = await staffGate(res, ip, body, "", "admin");
+    if (!who) return;
+    // (helpers kick, nothing else)
+    if (who.role !== "dev" && String(body.action || "") !== "kick") return fail(res, 403, "Helpers can kick players, nothing else.");
     return adminAction(res, who, body);
   }
 
@@ -1879,14 +1900,14 @@ async function handle(req, res) {
     }
     if (devName(body.host)) {
       const t = adminTries.get(ip) || { t: Date.now(), n: 0 };
-      if (t.n >= 5) return fail(res, 429, "Too many wrong keys. Wait a minute.");
-      if (!adminFor(body.key)) {
+      if (t.n >= 5) return fail(res, 429, "Too many wrong tries. Wait a minute.");
+      const who = body.key ? await staffOf(body) : null;
+      if (!who || who.role !== "dev" || who.name !== devName(body.host)) {
         if (body.key) {
           t.n++;
           adminTries.set(ip, t);
-          if (t.n === 5) notifyOnce("admguess:" + ipKey(ip), 3600 * 1000, "Admin key guessing", "Someone got 5 admin keys wrong in a minute and is locked out for now (address " + ipKey(ip).slice(0, 8) + "). Check dash-party errors.", { tags: "lock", priority: "high", click: null });
         }
-        log("NAME: a developer's name without the admin key (party)", ipKey(ip).slice(0, 8));
+        log("NAME: a developer's name without their account (party)", ipKey(ip).slice(0, 8));
         return fail(res, 403, DEV_NAME_MSG, { devName: true });
       }
       hostAdmin = true;
@@ -1932,17 +1953,16 @@ async function handle(req, res) {
     }
     // [v1.3] moderators (Digitsofpi and Kineto) join any party at any time: private,
     // full or not. Their admin key is checked here, so nobody else can.
+    // [v1.12] a helper joins like everyone else (marked, so the game shows "admin")
+    let helperJoin = false;
     if (body.key) {
-      const t = adminTries.get(ip) || { t: Date.now(), n: 0 };
-      if (t.n >= 5) return fail(res, 429, "Too many wrong keys. Wait a minute.");
-      const who = adminFor(body.key);
-      if (!who) {
-        t.n++;
-        adminTries.set(ip, t);
-        if (t.n === 5) notifyOnce("admguess:" + ipKey(ip), 3600 * 1000, "Admin key guessing", "Someone got 5 admin keys wrong in a minute and is locked out for now (address " + ipKey(ip).slice(0, 8) + "). Check dash-party errors.", { tags: "lock", priority: "high", click: null });
-        log("ADMIN: wrong key (join) from", ipKey(ip).slice(0, 8));
-        return fail(res, 403, "That admin key isn't right.", { badKey: true });
-      }
+      const who = await staffGate(res, ip, body, "", "join");
+      if (!who) return;
+      if (devName(jname) && !(who.role === "dev" && who.name === devName(jname))) return fail(res, 403, DEV_NAME_MSG, { devName: true });
+      helperJoin = who.role === "helper";
+    }
+    if (body.key && !helperJoin) {
+      const who = await staffOf(body);
       if (p.n >= MAX_IN_PARTY) return fail(res, 409, "That party is completely full.");
       if (waiting >= MAX_IN_PARTY) return fail(res, 429, "Lots of players are joining this party right now. Try again in a moment.");
       const rid = id(12);
@@ -1986,7 +2006,7 @@ async function handle(req, res) {
     }
     if (waiting >= MAX_PLAYERS) return fail(res, 429, "Lots of players are joining this party right now. Try again in a moment.");
     const rid = id(12);
-    requests.set(rid, { rid, party: p.id, name: jname, ip, dev: bdev, admin: false, same: sameNet(ip, p.hostIp), rl: !!body.rl, offer: "", answer: "", given: false, done: false, seen: Date.now(), asked: Date.now() });
+    requests.set(rid, { rid, party: p.id, name: jname, ip, dev: bdev, admin: false, helper: helperJoin, same: sameNet(ip, p.hostIp), rl: !!body.rl, offer: "", answer: "", given: false, done: false, seen: Date.now(), asked: Date.now() });
     stats.joins++;
     statDay(Date.now()).joins++;
     return send(res, 200, { rid });
@@ -2074,7 +2094,7 @@ async function handle(req, res) {
       if (!r.admin && isBanned(r.ip, r.dev)) continue;
       if (now - r.seen < LIVE_MS || (r.offer && now - r.offerAt < 25000)) out.live.push(r.rid);
       if (!r.offer) {
-        out.requests.push({ rid: r.rid, name: r.name, admin: !!r.admin, same: !!r.same, rl: !!r.rl });
+        out.requests.push({ rid: r.rid, name: r.name, admin: !!r.admin, helper: !!r.helper, same: !!r.same, rl: !!r.rl });
         if (!r.toHost) r.toHost = now; // [v1.9] (the host's game has heard of it: for /api/joinlog)
       }
       else if (r.answer && (acks ? now - r.answerAt < 30000 : !r.given)) {
