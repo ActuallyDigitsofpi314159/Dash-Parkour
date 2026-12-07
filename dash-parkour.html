@@ -61066,7 +61066,7 @@ function program() {
     return mine ? scene === "game" ? "in a level" : "on the map" : "on the map";
   };
   var mpDrawTabList = function mpDrawTabList() {
-    if (!MP.active || !MP.tabHeld || MP.chatOpen) {
+    if (!MP.active || !(MP.tabHeld || typeof MOBILE !== "undefined" && MOBILE.plist) || MP.chatOpen) {
       return;
     }
     var ids = Object.keys(MP.players).map(Number).sort(function (a, b) {
@@ -63107,6 +63107,17 @@ function program() {
   var mobileChatButton = function mobileChatButton() {
     return MP.active && mpChatOn() && !MP.chatOpen;
   };
+  // [v1.11] PLAYERS: held, the player list (what Tab does on a computer)
+  var mobilePlayersButton = function mobilePlayersButton() {
+    return MP.active && !MP.chatOpen;
+  };
+  // the PLAYERS button outside levels (on the map, next to CHAT)
+  var mobilePlayersRect = function mobilePlayersRect() {
+    if (!mobileOn() || !mobilePlayersButton() || scene === "game" || scene === "Multiplayer" || loading || cutsceneIs) {
+      return null;
+    }
+    return { x: -widePad + (mobileChatRect() ? 104 : 20), y: 548, w: 92, h: 32 };
+  };
   // the buttons, in screen units (600 tall; x from -widePad to 600 + widePad)
   var mobileButtons = function mobileButtons() {
     var L = -widePad,
@@ -63129,6 +63140,9 @@ function program() {
     }
     if (mobileChatButton() && !qMenuActive) {
       list.push({ id: "chat", x: L + 104, y: 104, w: 76, h: 32, rect: true });
+    }
+    if (mobilePlayersButton() && !qMenuActive) {
+      list.push({ id: "players", x: L + (mobileChatButton() ? 188 : 104), y: 104, w: 92, h: 32, rect: true });
     }
     return list;
   };
@@ -63180,9 +63194,11 @@ function program() {
     touchKeys[__p.RIGHT] = !!held.right;
     touchKeys[__p.UP] = !!held.jump;
     touchKeys[__p.DOWN] = !!held.down;
+    MOBILE.plist = !!held.players;
   };
   var mobileRelease = function mobileRelease() {
     MOBILE.ptr = {};
+    MOBILE.plist = false;
     touchKeys[__p.LEFT] = touchKeys[__p.RIGHT] = touchKeys[__p.UP] = touchKeys[__p.DOWN] = false;
   };
   // ---- [v1.1] the phone keyboard ----
@@ -63438,6 +63454,16 @@ function program() {
     },
     // a finger went down: true if it is on one of the buttons (the game takes it)
     down: function (id, cx, cy) {
+      // (on the map: PLAYERS, held)
+      var pr = mobilePlayersRect();
+      if (pr) {
+        var pw = mobileWorld(cx, cy);
+        if (pw.x > pr.x - 8 && pw.x < pr.x + pr.w + 8 && pw.y > pr.y - 8 && pw.y < pr.y + pr.h + 8) {
+          MOBILE.ptr[id] = "players";
+          mobileSync();
+          return true;
+        }
+      }
       if (!mobileInLevel()) {
         return false;
       }
@@ -64087,6 +64113,19 @@ function program() {
       arcText("CHAT", cr.x + cr.w / 2, cr.y + cr.h / 2 + 4);
       arcAlign(__p.LEFT);
     }
+    var pr = mobilePlayersRect();
+    if (pr) {
+      var pon = !!MOBILE.plist;
+      __p.strokeWeight(4);
+      __p.stroke(0, 0, 0, pon ? 170 : 110);
+      __p.fill(255, 255, 255, pon ? 170 : 85);
+      __p.rect(pr.x, pr.y, pr.w, pr.h, 10);
+      arcAlign(__p.CENTER);
+      arcSize(9);
+      __p.stroke(0, 0, 0, 200);
+      arcText("PLAYERS", pr.x + pr.w / 2, pr.y + pr.h / 2 + 4);
+      arcAlign(__p.LEFT);
+    }
     if (!mobileInLevel()) {
       return;
     }
@@ -64108,7 +64147,7 @@ function program() {
         arcAlign(__p.CENTER);
         arcSize(9);
         __p.stroke(0, 0, 0, 200);
-        arcText(b.id === "menu" ? "MENU" : "CHAT", b.x + b.w / 2, b.y + b.h / 2 + 4);
+        arcText(b.id === "menu" ? "MENU" : b.id === "players" ? "PLAYERS" : "CHAT", b.x + b.w / 2, b.y + b.h / 2 + 4);
         arcAlign(__p.LEFT);
         continue;
       }
