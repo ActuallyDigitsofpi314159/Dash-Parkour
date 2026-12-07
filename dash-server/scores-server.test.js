@@ -1020,6 +1020,43 @@ test("DASH: launchers, a boss arena, and X-4 part by part to the chase", async (
     near(g.j.ms, 30000 * 4 + 6000, "the cutscene doesn't count"); // (4 parts of 30 s, then the chase)
   } finally { clockOff(); }
 });
+test("DASH: X-4's cutscenes count in its time, wherever they draw Dash ([v1.13])", async () => {
+  clockOn();
+  try {
+    const key = await named("Dash_Cutter");
+    const s = await call("/api/timed/start", { game: "dash" }, key);
+    const P = dashPlayer(s, key);
+    await P.ev("go", null, { level: 15, w: 1 });
+    await P.ev("cp", [1900, 200]);
+    wait(30000);
+    await P.ev("cp", [1950, 200]);
+    await P.ev("stage", [100, 200], { s: 1 });
+    wait(30000);
+    await P.ev("stage", [100, -200], { s: 2 });
+    wait(30000);
+    // the boss beaten: the Master X cutscene (Dash drawn far from the arena), its clock on
+    assert.strictEqual((await P.ev("cut", [50, 425])).code, 200);
+    wait(500);
+    await P.ev("touch", [300, 500], { i: 0 }); // (nothing about where he is counts now)
+    wait(38500);
+    await P.ev("stage", [280, 280], { s: "v" });
+    wait(30000);
+    // into the chase: its cutscene, then the chase
+    await P.ev("cut", [200, 370]);
+    wait(15000);
+    await P.ev("stage", [0, 301], { s: 3 });
+    await P.run([2500, 301], 420);
+    const g = await P.ev("goal", P.at(), { level: 15, w: 1 });
+    assert.ok(g.j.ok, JSON.stringify(g.j));
+    near(g.j.ms, 30000 * 4 + 39000 + 15000 + 6000, "the cutscenes count"); // (the parts, both cutscenes, the chase)
+    // a "cut" anywhere else is a cheat
+    await P.ev("go", null, { level: 0, w: 1 });
+    await P.ev("cut", [300, 301]);
+    await P.run([6200, -40], 360);
+    const g2 = await P.ev("goal", P.at(), { level: 0, w: 1 });
+    assert.strictEqual(g2.j.why, "no cutscene here");
+  } finally { clockOff(); }
+});
 test("DASH: a time from before setting a name, its recording, and the totals", async () => {
   clockOn();
   try {

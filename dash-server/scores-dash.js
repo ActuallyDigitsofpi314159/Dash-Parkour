@@ -13,6 +13,9 @@
 // are checked against the level: a launcher sends you to its target (you must have been
 // on it), a respawn puts you on the level's start or on a checkpoint you touched (you
 // must have been there), and X-4 goes from part to part, into the vortex, and the chase.
+// X-4's two cutscenes (Master X, and the one into the chase) count in its time ([v1.13]:
+// the game's clock goes on in them); Dash is wherever the cutscene draws him then, so the
+// game says "cut" and his place isn't checked until the next part of X-4 begins.
 // The finish must be at the level's portal (bosses: on the arena; X-4: in the chase),
 // and no level can be faster than its minimum time.
 //
@@ -132,7 +135,7 @@ function start(lv, t) {
   return { lv, stage: 0, pts: [[t, P.spawn[0], P.spawn[1]]], reached: [], pauseWhy: "", pausePos: null, vortex: false, bad: "" };
 }
 function step(d, t, x, y) {
-  if (d.bad) return;
+  if (d.bad || d.cut) return;
   const P = partOf(d.lv, d.stage);
   if (!inside(P, x, y) && !(LEVELS[d.lv].stages && d.vortex && d.stage < 3)) { d.bad = "outside the level"; return; }
   if (d.vortex && d.stage < 3) { d.pts = [[t, x, y]]; return; } // (the vortex has its own space)
@@ -149,6 +152,12 @@ function event(d, e, b, t, x, y) {
   if (d.bad && e !== "pause" && e !== "resume") return;
   const P = partOf(d.lv, d.stage);
   if (e === "cp") return step(d, t, x, y);
+  if (e === "cut") { // X-4: one of its cutscenes (Dash's place means nothing until the next part)
+    if (!LEVELS[d.lv].stages || d.stage < 2) { d.bad = "no cutscene here"; return; }
+    d.cut = true;
+    return;
+  }
+  if (d.cut && (e === "touch" || e === "launch" || e === "spawn")) return; // (in a cutscene)
   if (e === "pause") {
     step(d, t, x, y);
     d.pauseWhy = String(b.why || "");
@@ -157,7 +166,7 @@ function event(d, e, b, t, x, y) {
   }
   if (e === "resume") {
     // (a menu pause must end where it began: nothing moves while the game is paused)
-    if (d.pauseWhy === "menu" && d.pausePos && Math.hypot(x - d.pausePos[0], y - d.pausePos[1]) > STILL_D && !d.bad) d.bad = "moved while paused";
+    if (d.pauseWhy === "menu" && d.pausePos && !d.cut && Math.hypot(x - d.pausePos[0], y - d.pausePos[1]) > STILL_D && !d.bad) d.bad = "moved while paused";
     d.pauseWhy = ""; d.pausePos = null;
     return step(d, t, x, y);
   }
@@ -184,6 +193,7 @@ function event(d, e, b, t, x, y) {
   if (e === "stage") { // X-4: the next part, the vortex, the chase
     const L = LEVELS[d.lv];
     if (!L.stages) { d.bad = "no parts here"; return; }
+    d.cut = false;
     const s = b.s;
     if (s === "v") { // (into the vortex, or back to it after a death in the chase)
       if (d.stage < 2) { d.bad = "into the vortex too soon"; return; }

@@ -1321,7 +1321,7 @@ function dashEvent(r, b, e, t, a, ok, fail) {
   if (e === "pause") { if (r.runAt) { r.act = a; r.runAt = 0; } D.event(r.d, "pause", b, t, pos[0], pos[1]); return ok({ ok: true }); }
   if (e === "resume") { if (!r.runAt) r.runAt = t; D.event(r.d, "resume", b, t, pos[0], pos[1]); return ok({ ok: true }); }
   if (e !== "goal") {
-    if (!["cp", "touch", "launch", "spawn", "stage"].includes(e)) return fail(400, "Unknown event.");
+    if (!["cp", "touch", "launch", "spawn", "stage", "cut"].includes(e)) return fail(400, "Unknown event.");
     D.event(r.d, e, b, t, pos[0], pos[1]);
     return ok({ ok: true });
   }

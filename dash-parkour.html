@@ -46264,6 +46264,10 @@ function program() {
     tm: null, lv: -1, running: false, lastT: 0, cpAt: 0, stage: 0, vortex: false, chase: false,
     launching: false, touched: [], spawnAt: null, rec: null, recAt: 0, t0: 0, result: null
   };
+  // [v1.13] X-4's own cutscenes (the Master X one, the one into the chase): part of its time
+  var dkX4Cut = function dkX4Cut() {
+    return cutsceneIs && (cutsceneName === "masterX" || cutsceneName === "intoArea1") && (currentLevel === 15 || currentLevel === 16) && scene === "game";
+  };
   var dkTm = function dkTm() {
     if (!window.DKScores || !window.DKScores.timed) {
       return null;
@@ -46355,6 +46359,24 @@ function program() {
       return; // (the finish is told by recordLevelTime)
     }
     var now = Date.now();
+    // [v1.13] one of X-4's cutscenes: the clock goes on (X-4's time is all of it), but
+    // Dash is where the cutscene puts him, so nothing about where he is goes out; the
+    // server hears "cut" once, and the next part (the vortex, the chase) starts afresh
+    if (dkX4Cut()) {
+      if (!DKR.cut) {
+        DKR.cut = true;
+        dkEv("cut");
+      }
+      DKR.spawnAt = null;
+      DKR.launching = !!p.launching;
+      if (adv !== DKR.running) {
+        DKR.running = adv;
+        dkEv(adv ? "resume" : "pause", adv ? undefined : { why: gamePaused && qMenuActive ? "menu" : "scene" });
+      }
+      dkRecord(now);
+      return;
+    }
+    DKR.cut = false;
     // X-4: the next part, the vortex, the chase
     if (currentLevel === 16 && finalBossPhase === 4 && !DKR.chase) {
       DKR.chase = true;
@@ -46429,7 +46451,7 @@ function program() {
       R.cut = 1;
       return;
     }
-    var f = (p.dead ? 1 : 0) | (p.spawning ? 2 : 0) | (p.grounded ? 4 : 0) | (marioDir === "left" ? 8 : 0) | (p.hurtFrames > 0 ? 16 : 0) | (p.launching ? 32 : 0) | (DKR.running ? 64 : 0);
+    var f = (p.dead ? 1 : 0) | (p.spawning ? 2 : 0) | (p.grounded ? 4 : 0) | (marioDir === "left" ? 8 : 0) | (p.hurtFrames > 0 ? 16 : 0) | (p.launching ? 32 : 0) | (DKR.running ? 64 : 0) | (dkX4Cut() ? 128 : 0);
     var row = [now - DKR.t0, Math.round(p.x * 10) / 10, Math.round(p.y * 10) / 10, Math.round(p.visualW || p.w), Math.round(p.visualH || p.h), Math.round((p.r || 0) * 10) / 10, f, Math.round(speedClock.getSeconds()), currentLevel, bossRemixStage || 0, finalBossPhase, lvl && lvl.arenaY !== undefined ? Math.round(lvl.arenaY) : 0];
     var b = bosses[world - 1];
     if (b && (bossFight || bossIntro)) {
@@ -46659,6 +46681,10 @@ function program() {
       fb: a[10],
       ay: L(11),
       bf: a.length > 12,
+      // ([v1.13] the boss: where, and his wave)
+      bx: a.length > 12 ? a[12] : 0,
+      by: a.length > 12 ? a[13] : 0,
+      bw: a.length > 12 ? a[14] : 0,
       vx: per ? (b[1] - a[1]) * per : 0,
       vy: per ? (b[2] - a[2]) * per : 0
     };
@@ -46754,6 +46780,7 @@ function program() {
     if (S.bf && !bossFight && !bossIntro && b.startFight) {
       DKV.flipAt = Date.now();
       b.startFight();
+      dkvIntroAt(b);
     } else if (!S.bf && !(S.f & 1) && (bossFight || bossIntro)) {
       DKV.flipAt = Date.now();
       bossFight = false;
@@ -46766,13 +46793,106 @@ function program() {
       clearBossAttackState();
     }
   };
+  // [v1.13] a boss's intro, in step with the run's (it used to start over whenever the
+  // fight began here, so its cutscene played while the recorded Dash already fought):
+  // how far into it the run was (from when the boss first showed in it), the arena as
+  // high as it was, and once the run's arena was up, straight to the fight
+  var dkvIntroAt = function dkvIntroAt(b) {
+    var s = DKV.R.s,
+      i = dkvRow(DKV.t);
+    if (i < 0 || s[i].length <= 12 || !lvl) {
+      return;
+    }
+    var k = i;
+    while (k > 0 && s[k - 1].length > 12 && s[k - 1][8] === s[i][8] && (s[k - 1][6] & 1) === 0) {
+      k--;
+    }
+    var frames = (DKV.t - s[k][0]) * 60 / 1000,
+      ay = s[i][11];
+    if (frames >= 370 && ay <= targetArenaY + 1) {
+      if (bossIntro || !bossFight) {
+        bossIntro = false;
+        bossFight = true;
+        bossIntroFrames = 370;
+        bossFloatY = -350;
+        zoomScale = 1;
+        zoomX = -cam.x;
+        zoomY = -cam.y;
+        p.faceX = 5;
+        p.mouth = "closed";
+      }
+      lvl.arenaY = ay;
+      return;
+    }
+    if (!bossIntro) {
+      return;
+    }
+    if (__p.abs(bossIntroFrames - frames) > 20) {
+      bossIntroFrames = __p.max(0, frames);
+      bossFloatY = __p.constrain(-(frames - 160) * 5, -350, 0);
+      if (frames < 370) {
+        lvl.arenaY = 0;
+      }
+    }
+    if (frames >= 370) {
+      lvl.arenaY = ay; // (rising, carrying Dash: as high as it was)
+    }
+  };
+  var dkvRow = function dkvRow(t) {
+    var s = DKV.R && DKV.R.s;
+    if (!s || !s.length || s[0][0] > t) {
+      return -1;
+    }
+    var lo = 0,
+      hi = s.length - 1;
+    while (lo < hi) {
+      var mid = lo + hi + 1 >> 1;
+      if (s[mid][0] <= t) {
+        lo = mid;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    return lo;
+  };
+  // [v1.13] the boss where the run had him (his place and wave: what's left of his
+  // health); his attacks are still this game's own
+  var dkvBossSync = function dkvBossSync(S) {
+    var b = bosses[world - 1];
+    if (!b || !S.bf || !(bossFight || bossIntro) || b.dead || S.lv !== currentLevel) {
+      return;
+    }
+    if (bossFight) {
+      b.x = S.bx;
+      b.visualY = S.by;
+    }
+    if (S.bw && b.wave !== S.bw) {
+      b.wave = S.bw;
+    }
+  };
   // the camera (mpSpectateCam): on the recorded Dash, in the part of the level it's in
   var dkvCam = function dkvCam() {
     var S = DKV.st = dkvAt(DKV.t);
+    // [v1.13] no cutscenes here (X-4's Master X one and the one into the chase, a boss
+    // beaten): the run goes on, and what's on screen follows the recording
+    if (cutsceneIs && cutsceneName !== "intro" && currentLevel >= 3) {
+      cutsceneIs = false;
+      cFrames = 0;
+      if (typeof cutsceneReset === "function") {
+        cutsceneReset();
+      }
+      if (typeof cutsceneSkinBack === "function") {
+        cutsceneSkinBack();
+      }
+    }
     if (!S || cutsceneIs) {
       return;
     }
     speedClock.setTime(S.clock); // (the run's own clock)
+    if ((bossIntro || bossFight) && S.bf && S.lv === currentLevel && currentLevel % 4 === 3 && !(currentLevel === 15 && bossRemixStage !== 2)) {
+      dkvIntroAt(bosses[world - 1]);
+    }
+    dkvBossSync(S);
     if (currentLevel === 16 && S.lv === 15) {
       // (scrubbed back from the chase to X-4's parts)
       currentLevel = 15;
@@ -46810,7 +46930,8 @@ function program() {
     if (currentLevel % 4 === 3 && currentLevel !== 15 && S.lv === currentLevel && !levelEnd) {
       dkvBoss(S);
     }
-    if (finalBossPhase !== 3) {
+    if (finalBossPhase !== 3 && !(S.f & 128)) {
+      // ([v1.13] not in X-4's cutscenes: Dash is wherever the cutscene drew him)
       cam.targetX = S.x - 300;
       cam.targetY = S.y + dkvArena(S) - 300;
     }
@@ -46864,8 +46985,8 @@ function program() {
     DKV.wasDead = dead;
     DKV.wasSpn = spn;
     DKV.seeked = false;
-    if (dead || spn || !(S.f & 64) && dkvWhyAt(DKV.t) === "scene") {
-      return;
+    if (dead || spn || S.f & 128 || !(S.f & 64) && dkvWhyAt(DKV.t) === "scene") {
+      return; // ([v1.13] 128: in one of X-4's cutscenes, where the run's clock goes on)
     }
     var g = DKV.ghost || (DKV.ghost = new Player(0, 0));
     g.x = S.x;
@@ -47227,7 +47348,7 @@ function program() {
     dkvSet(E.tm, "");
     E.tm.appendChild(document.createTextNode(dkvClock(DKV.t) + " / " + dkvClock(DKV.total)));
     E.tm.appendChild(document.createElement("br"));
-    dkvMk("i", "", why ? "clock stopped: " + DKV_WHY[why] : "run clock " + (S ? framesToTime(S.clock) : ""), E.tm);
+    dkvMk("i", "", why ? "clock stopped: " + DKV_WHY[why] : (S && S.f & 128 ? "cutscene, " : "") + "run clock " + (S ? framesToTime(S.clock) : ""), E.tm);
   };
   // Approve / Deny (a second tap makes sure), signed in as Digitsofpi, Kineto or a helper
   var dkvDecide = function dkvDecide(ok) {
@@ -53841,6 +53962,10 @@ function program() {
           __p.rect(-30 - widePad, cRectY[0], 660 + widePad * 2, 70);
           __p.rect(-60 - widePad, cRectY[1], 660 + widePad * 2, 70);
           skipButton(500 + widePad, 545);
+        }
+        // [v1.13] X-4's time counts every part of it: its cutscenes too (they can be skipped)
+        if (dkX4Cut() && !gamePaused && !levelEnd && !DKV.on && !mpSpecOn() && !(typeof MP !== "undefined" && MP.active && MP.spectating)) {
+          speedClock.update();
         }
         // [v1.8] the website's start screen (drawn in the game): a first click, tap or key
         // starts the game (and its sounds, which can't play before one)
