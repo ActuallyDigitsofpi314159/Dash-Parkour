@@ -13,9 +13,9 @@
 // are checked against the level: a launcher sends you to its target (you must have been
 // on it), a respawn puts you on the level's start or on a checkpoint you touched (you
 // must have been there), and X-4 goes from part to part, into the vortex, and the chase.
-// X-4's two cutscenes (Master X, and the one into the chase) count in its time ([v1.13]:
-// the game's clock goes on in them); Dash is wherever the cutscene draws him then, so the
-// game says "cut" and his place isn't checked until the next part of X-4 begins.
+// X-4's two cutscenes (Master X, and the one into the chase) don't count, like every
+// cutscene: the clock stops. Dash is wherever the cutscene draws him then, so the game
+// says "cut" ([v1.13]) and his place isn't checked until the next part of X-4 begins.
 // The finish must be at the level's portal (bosses: on the arena; X-4: in the chase),
 // and no level can be faster than its minimum time.
 //

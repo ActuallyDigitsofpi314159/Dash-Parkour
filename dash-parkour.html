@@ -46264,7 +46264,7 @@ function program() {
     tm: null, lv: -1, running: false, lastT: 0, cpAt: 0, stage: 0, vortex: false, chase: false,
     launching: false, touched: [], spawnAt: null, rec: null, recAt: 0, t0: 0, result: null
   };
-  // [v1.13] X-4's own cutscenes (the Master X one, the one into the chase): part of its time
+  // [v1.13] X-4's own cutscenes (the Master X one, the one into the chase)
   var dkX4Cut = function dkX4Cut() {
     return cutsceneIs && (cutsceneName === "masterX" || cutsceneName === "intoArea1") && (currentLevel === 15 || currentLevel === 16) && scene === "game";
   };
@@ -46359,9 +46359,10 @@ function program() {
       return; // (the finish is told by recordLevelTime)
     }
     var now = Date.now();
-    // [v1.13] one of X-4's cutscenes: the clock goes on (X-4's time is all of it), but
-    // Dash is where the cutscene puts him, so nothing about where he is goes out; the
-    // server hears "cut" once, and the next part (the vortex, the chase) starts afresh
+    // [v1.13] one of X-4's cutscenes: the clock stops (cutscenes don't count: a skipped one
+    // would be faster), and Dash is where the cutscene draws him, so nothing about where
+    // he is goes out (his place there used to get X-4 runs denied as "moved too fast");
+    // the server hears "cut" first, and the next part (the vortex, the chase) starts afresh
     if (dkX4Cut()) {
       if (!DKR.cut) {
         DKR.cut = true;
@@ -46986,7 +46987,7 @@ function program() {
     DKV.wasSpn = spn;
     DKV.seeked = false;
     if (dead || spn || S.f & 128 || !(S.f & 64) && dkvWhyAt(DKV.t) === "scene") {
-      return; // ([v1.13] 128: in one of X-4's cutscenes, where the run's clock goes on)
+      return; // ([v1.13] 128: in one of X-4's cutscenes)
     }
     var g = DKV.ghost || (DKV.ghost = new Player(0, 0));
     g.x = S.x;
@@ -53962,10 +53963,6 @@ function program() {
           __p.rect(-30 - widePad, cRectY[0], 660 + widePad * 2, 70);
           __p.rect(-60 - widePad, cRectY[1], 660 + widePad * 2, 70);
           skipButton(500 + widePad, 545);
-        }
-        // [v1.13] X-4's time counts every part of it: its cutscenes too (they can be skipped)
-        if (dkX4Cut() && !gamePaused && !levelEnd && !DKV.on && !mpSpecOn() && !(typeof MP !== "undefined" && MP.active && MP.spectating)) {
-          speedClock.update();
         }
         // [v1.8] the website's start screen (drawn in the game): a first click, tap or key
         // starts the game (and its sounds, which can't play before one)
