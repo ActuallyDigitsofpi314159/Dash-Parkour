@@ -493,6 +493,14 @@ After a move, the old Pi keeps a copy of the new Pi's scores and party data (`/v
 | `dk-backup setup USER@NEWPI` | set it up (the move does this by itself) |
 | `dk-backup off` | no more nightly copies (the ones there stay) |
 
+Kineto's Mac and Digits' Windows PC keep their own nightly copies too (the last 30 nights), so losing both Pis can't wipe every account. Each has its own key that can only take a copy:
+
+| On | What it does |
+|---|---|
+| the Mac: `./dk-backup-mac.sh setup` | once: a key and a nightly job (04:00, or when the Mac wakes up after that); copies go to `~/DK-Backups/copies`. `./dk-backup-mac.sh` shows them, `now` takes one, `off` stops |
+| the PC: `powershell -ExecutionPolicy Bypass -File dk-backup-pc.ps1 setup` | once: a key and a scheduled task (4:30 AM, or as soon as the PC is on after that); copies go to `Documents\DK-Backups\copies`. Same `now` / `off`, nothing for the list |
+| the new Pi: `dk-backup allow NAME "ssh-ed25519 AAAA..."` | lets that computer's key take copies (the line its setup shows); `dk-backup disallow NAME` takes it away |
+
 The DK News state (which posts were already emailed) is not in the backup on purpose: an old copy would email the newer posts again, while losing it is safe.
 
 ## Leaderboards (`dk-scores`)

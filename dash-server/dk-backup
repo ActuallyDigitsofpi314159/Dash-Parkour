@@ -9,6 +9,10 @@
 #                                night like 2026-12-10); its data from before is kept aside
 #   dk-backup off                stop taking copies (the ones there stay)
 # On the NEW Pi it only answers the old Pi, through a key that can do nothing else.
+# Kineto's Mac and Digits' Windows PC take a nightly copy too (dk-backup-mac.sh,
+# dk-backup-pc.ps1), each with its own key that can only take a copy. On the NEW Pi:
+#   dk-backup allow NAME "ssh-ed25519 AAAA..."   let that key take copies (NAME: pc, mac)
+#   dk-backup disallow NAME                      take it away
 # A night that fails sends a phone notice (the topic from dash-party notify).
 set -u
 SELF="$(readlink -f "$0")"
@@ -33,6 +37,29 @@ serve() { # the old Pi's key runs only this (command= in authorized_keys)
     restore) exec sudo -n "$SELF" _restore ;;
     *) echo "dk-backup: this key can only pull or restore" >&2; exit 1 ;;
   esac
+}
+serve_pull() { # a computer's key (dk-backup allow) runs only this: a copy, nothing else
+  case "${SSH_ORIGINAL_COMMAND:-}" in
+    pull) exec sudo -n "$SELF" _pull ;;
+    *) echo "dk-backup: this key can only take a copy" >&2; exit 1 ;;
+  esac
+}
+# (as the new Pi's user) a computer's key may take copies: dk-backup allow NAME KEY
+allow() {
+  local name="${1:-}" key="${2:-}" ak="$HOME/.ssh/authorized_keys"
+  [[ "$name" =~ ^[A-Za-z0-9_-]{1,20}$ ]] || die "Use: dk-backup allow NAME \"ssh-ed25519 AAAA...\"   (NAME: a short word, like pc or mac)"
+  key="$(printf '%s' "$key" | awk '{print $1" "$2}')"
+  [[ "$key" =~ ^ssh-ed25519\ AAAA[A-Za-z0-9+/=]{20,}$ ]] || die "That isn't an ssh-ed25519 public key (the one line dk-backup-pc.ps1 or dk-backup-mac.sh showed)."
+  mkdir -p ~/.ssh && chmod 700 ~/.ssh && touch "$ak" && chmod 600 "$ak"
+  sed -i "/ dk-backup copy for $name\$/d" "$ak"
+  printf 'restrict,command="%s serve-pull" %s dk-backup copy for %s\n' "$SELF" "$key" "$name" >> "$ak"
+  echo "${G}$name can take a copy now${N} (and nothing else). Take it away: dk-backup disallow $name"
+}
+disallow() {
+  local name="${1:-}" ak="$HOME/.ssh/authorized_keys"
+  [[ "$name" =~ ^[A-Za-z0-9_-]{1,20}$ ]] || die "Use: dk-backup disallow NAME"
+  [ -f "$ak" ] && sed -i "/ dk-backup copy for $name\$/d" "$ak"
+  echo "$name can't take copies any more."
 }
 _pull() { # the data, as a compressed tar, to the old Pi
   local list=() d
@@ -181,6 +208,9 @@ as_root() { if [ "$(id -u)" = 0 ]; then "$@"; else sudo "$SELF" "$@"; fi; }
 
 case "${1:-}" in
   serve) serve ;;
+  serve-pull) serve_pull ;;
+  allow) allow "${2:-}" "${3:-}" ;;
+  disallow) disallow "${2:-}" ;;
   _pull) _pull ;;
   _restore) _restore ;;
   run) [ "$(id -u)" = 0 ] || die "run is for the nightly timer (try: dk-backup now)"; run ;;
@@ -189,5 +219,5 @@ case "${1:-}" in
   restore) if [ "$(id -u)" = 0 ]; then restore "${2:-}"; else sudo "$SELF" restore "${2:-}"; fi ;;
   off) sudo systemctl disable --now dk-backup.timer >/dev/null 2>&1; echo "No more nightly copies (the ones in $STORE stay). Back on: dk-backup setup USER@NEWPI" ;;
   ""|status) status ;;
-  *) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//' ;;
 esac

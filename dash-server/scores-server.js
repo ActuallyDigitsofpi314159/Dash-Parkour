@@ -45,7 +45,7 @@ const HOST = process.env.HOST || "127.0.0.1";
 const DATA_DIR = process.env.DATA_DIR || "/var/lib/dk-scores";
 const ADMINS_FILE = process.env.ADMINS_FILE || "/var/lib/dash-party/admins.json"; // (read only: the DASH admin keys)
 const PREFIX = "/scores";
-const ORIGINS = (process.env.ALLOW_ORIGINS || "https://digitsandkineto.com,https://www.digitsandkineto.com").split(",").map((s) => s.trim()).filter(Boolean);
+const ORIGINS = (process.env.ALLOW_ORIGINS || "https://digitsandkineto.com,https://www.digitsandkineto.com,https://alt.digitsandkineto.com").split(",").map((s) => s.trim()).filter(Boolean);
 const LOCAL_ORIGIN = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/;
 const QUIET = !!process.env.QUIET;
 // the website (the review links in phone notices go there) and the party server's phone

@@ -46557,7 +46557,65 @@ function program() {
       DKV.id = dkvM[1];
       DKV.embed = /[?&]embed=1\b/.test(window.location.search || "");
     }
+    // [v1.13] in the admin page: its next run comes as a message (the game stays started)
+    if (DKV.embed && window.parent !== window) {
+      window.addEventListener("message", function (e) {
+        if (e.origin !== window.location.origin || e.source !== window.parent || !e.data || e.data.dkv !== "run") {
+          return;
+        }
+        var id = String(e.data.id || "");
+        if (/^[\w-]{8,40}$/.test(id) && id !== DKV.id) {
+          dkvSwitch(id);
+        }
+      });
+      window.parent.postMessage({ dkv: "hello", id: DKV.id }, window.location.origin);
+    }
   } catch (e) {}
+  // [v1.13] the admin page's cover: a line on it (text), or gone (false)
+  var dkvCover = function dkvCover(text) {
+    var c = document.getElementById("dkv-cover");
+    if (!c) {
+      return;
+    }
+    if (text === false) {
+      c.style.display = "none";
+      return;
+    }
+    c.style.display = "flex";
+    c.textContent = text;
+  };
+  // [v1.13] another run in the same game (the admin page's next one)
+  var dkvSwitch = function dkvSwitch(id) {
+    dkvCover("Loading the run...");
+    DKV.id = id;
+    DKV.view = null;
+    DKV.R = null;
+    DKV.st = null;
+    DKV.ghost = null;
+    DKV.t = 0;
+    DKV.total = 0;
+    DKV.on = false;
+    DKV.playing = false;
+    DKV.shown = false;
+    DKV.done = false;
+    DKV.busy = false;
+    DKV.arm = null;
+    DKV.minKey = "";
+    DKV.minLine = "";
+    DKV.wasDead = false;
+    DKV.wasSpn = false;
+    DKV.seeked = true;
+    DKV.readyMs = 0;
+    skinFxClear();
+    try {
+      window.history.replaceState(null, "", String(window.location.href).replace(/([?&]review=)[\w-]+/, "$1" + id));
+    } catch (e) {}
+    if (DKV.el) {
+      DKV.el.marks.textContent = "";
+      DKV.el.seek.value = 0;
+    }
+    dkvLoad();
+  };
   // the recording: base64, gzipped unless the browser couldn't
   var dkvDecode = function dkvDecode(b64, z) {
     try {
@@ -46724,6 +46782,13 @@ function program() {
         dkvStart();
       }
       return;
+    }
+    if (DKV.embed && !(DKV.readyMs > 600)) {
+      // ([v1.13] the cover until the level has shown for a moment)
+      DKV.readyMs = scene === "game" && !transitionActive ? (DKV.readyMs || 0) + dt : 0;
+      if (DKV.readyMs > 600) {
+        dkvCover(false);
+      }
     }
     if (DKV.playing && !DKV.drag && scene === "game" && !transitionActive && !gamePaused) {
       DKV.t += dt * DKV.speed;
@@ -47027,6 +47092,9 @@ function program() {
     }
   };
   var dkvMsg = function dkvMsg(txt) {
+    if (DKV.embed && !DKV.on && txt) {
+      dkvCover(txt); // ([v1.13] the admin page hides the top box)
+    }
     if (DKV.el) {
       dkvSet(DKV.el.msg, txt || "");
       DKV.el.msg.style.display = txt ? "" : "none";
@@ -47456,6 +47524,27 @@ function program() {
       return;
     }
     window.DKScores.openNameBox({ color: "#ff9a00", name: String(MP.fields.name || ""), note: "Your D&K account's username is your name in DASH Parkour's multiplayer too.", onDone: onDone });
+  };
+  // [v1.13] on the website, single player without an account: the first time the level
+  // select shows on a visit, the account box asks you to sign up, with PLAY AS GUEST
+  // under it (once a visit)
+  var dkGuestAsked = false;
+  var dkSignupAsk = function dkSignupAsk() {
+    if (dkGuestAsked || scene !== "Play" || transitionActive || DKV.id || !dkNameOn() || window.DKScores.player || window.DKScores.boxOpen() || MP.active || MP.join) {
+      return;
+    }
+    dkGuestAsked = true;
+    window.DKScores.openNameBox({
+      color: "#ff9a00",
+      name: String(MP.fields.name || ""),
+      guest: true,
+      note: "With an account your times go on the leaderboards, and your progress is on every device you log in on.",
+      onDone: function (pl) {
+        if (pl) {
+          dkSyncName();
+        }
+      }
+    });
   };
   // [v1.13] multiplayer needs a D&K account (on the website, where there are accounts):
   // making a party, joining one or using an invite code first asks you to log in
@@ -59341,6 +59430,7 @@ function program() {
     srvTick(); // [v1.1 beta] server mode
     mpLinkTick(); // [v1.7] opened with a party link
     dkvTick(); // [v1.11] opened with a review link
+    dkSignupAsk(); // [v1.13] sign up, or play as a guest
     dkSaveTick(); // [v1.11] progress kept with the D&K username
     mpLinkedUnlock(); // [v1.1]
     // a press is latched by the mousedown event too, so very slow frames can't miss it
@@ -66668,6 +66758,16 @@ window.__dashParkourBootPromise = runPJS(program);
     // [v1.12] a review link (and the admin page's player) goes straight into the run:
     // no click first (its sounds start with the first click or key, if the browser asks)
     var reviewStart = webStart && /[?&]review=[\w-]{8,40}/.test(window.location.search || "");
+    // [v1.13] in the admin page's player: nothing of the game starting up shows (its
+    // loading screen, the title, your account and skin), only "Loading the run..." until
+    // the run plays in its level (the game takes the cover away: dkvCover)
+    if (reviewStart && /[?&]embed=1\b/.test(window.location.search || "")) {
+      var dkvCov = document.createElement("div");
+      dkvCov.id = "dkv-cover";
+      dkvCov.textContent = "Loading the run...";
+      dkvCov.style.cssText = "position:fixed;inset:0;z-index:2147483000;display:flex;align-items:center;justify-content:center;text-align:center;padding:20px;background:#06070d;color:#ddd;font:600 18px/1.4 system-ui,-apple-system,sans-serif";
+      document.body.appendChild(dkvCov);
+    }
     if (webStart) {
       var toolsEl = document.getElementById("save-code-tools");
       if (toolsEl) toolsEl.style.display = "none";
