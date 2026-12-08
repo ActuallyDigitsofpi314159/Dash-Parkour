@@ -193,6 +193,24 @@ async function staffOf(body) {
   }
   return null;
 }
+// [2026-12-08] multiplayer needs a D&K account: the game sends its account key (acct) when
+// it makes or joins a party, and the scores server says whose it is. A banned (deleted)
+// account, a made-up key or none at all: no multiplayer. If the scores server doesn't
+// answer, the party goes ahead (an outage there shouldn't stop everyone playing).
+// Gives the account's name, "" for no account, or null (the scores server didn't answer).
+const acctCache = new Map(); // sha(key) -> { at, name }
+const NO_ACCOUNT_MSG = "Log in to your D&K account to play multiplayer (on digitsandkineto.com). If you just did, reload the page.";
+async function accountOf(body) {
+  const key = String((body && body.acct) || "");
+  if (key.length < 20 || key.length > 100) return "";
+  const h = sha(key), c = acctCache.get(h);
+  if (c && Date.now() - c.at < 60000) return c.name;
+  const j = await scoresAsk("/who", { key });
+  if (!j) return null;
+  if (acctCache.size > 2000) acctCache.clear();
+  acctCache.set(h, { at: Date.now(), name: String(j.name || "") });
+  return String(j.name || "");
+}
 // the check on a request that needs Digits or Kineto (need "dev") or a helper too (need
 // ""): who, or null (and the answer is sent). 5 wrong tries a minute from one address.
 const NOT_STAFF = "Sign in to the D&K account of Digitsofpi, Kineto or a helper first.";
@@ -1883,6 +1901,7 @@ async function handle(req, res) {
   if (p0 === "/api/parties") {
     if (isBanned(ip, bdev)) return fail(res, 403, "You can't host multiplayer games right now.", { banned: true });
     if (parties.size >= MAX_PARTIES) return fail(res, 503, "The party server is full. Try again in a bit.");
+    if ((await accountOf(body)) === "") { log("ACCOUNT: no D&K account (party)", ipKey(ip).slice(0, 8)); return fail(res, 403, NO_ACCOUNT_MSG, { account: false }); }
     // [v1.6] bot protection
     const pw = powCheck("create", body.pow);
     if (pw) return fail(res, pw === "old" ? 426 : 403, POW_MSG[pw], { pow: pw });
@@ -1940,6 +1959,10 @@ async function handle(req, res) {
     p.hist.tries++;
     let waiting = 0;
     for (const r of requests.values()) if (r.party === p.id && !r.done) waiting++;
+    if ((await accountOf(body)) === "") {
+      hEvent(p, "noaccount", jname);
+      return fail(res, 403, NO_ACCOUNT_MSG, { account: false });
+    }
     if (blockedName(jname)) {
       hEvent(p, "badname", jname);
       log("NAME: a blocked name (join)", JSON.stringify(jname));

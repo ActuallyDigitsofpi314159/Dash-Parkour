@@ -8741,6 +8741,10 @@ function _typeof(o) {
       framesSinceLastFPS = 0;
       var dashFrame = function (dt) {
         window.__dashFrames = (window.__dashFrames || 0) + 1;
+        // [2026-12-08] watching a run: the game runs at the replay's speed (0: paused)
+        if (typeof window.__dashTimeScale === "number") {
+          dt *= window.__dashTimeScale;
+        }
         window.__dashFrameDT = dt;
         p.__dashDT = dt;
         try {
@@ -14967,12 +14971,28 @@ function _typeof(o) {
           i,
           size;
         if (_mask instanceof PImage || _mask.__isPImage) {
-          if (_mask.width === this.width && _mask.height === this.height) {
+          // [2026-12-08] (sizes compared rounded: at some screen sizes a picture's width came
+          // out 672.0000000000001 and the other's 672, and this threw while the game was
+          // starting, so it never got past its loading screen)
+          // (and on phones it was 631.99 against 631: the two pictures are only close, so each
+          // pixel takes the mask's pixel at the same place, by each picture's real pixel size)
+          if (Math.abs(_mask.width - this.width) < 3 && Math.abs(_mask.height - this.height) < 3) {
             _mask = _mask.toImageData();
-            for (i = 2, size = this.width * this.height * 4; i < size; i += 4) {
-              // using it as an alpha channel
-              obj.data[i + 1] = _mask.data[i];
-              // but only the blue color channel
+            var ow = obj.width, oh = obj.height, mw = _mask.width, mh = _mask.height;
+            if (ow === mw && oh === mh) {
+              for (i = 2, size = Math.min(obj.data.length, _mask.data.length); i < size; i += 4) {
+                // using it as an alpha channel
+                obj.data[i + 1] = _mask.data[i];
+                // but only the blue color channel
+              }
+            } else {
+              for (var yy = 0; yy < oh; yy++) {
+                var my = Math.min(mh - 1, Math.floor(yy * mh / oh));
+                for (var xx = 0; xx < ow; xx++) {
+                  var mx = Math.min(mw - 1, Math.floor(xx * mw / ow));
+                  obj.data[(yy * ow + xx) * 4 + 3] = _mask.data[(my * mw + mx) * 4 + 2];
+                }
+              }
             }
           } else {
             throw "mask must have the same dimensions as PImage.";
@@ -37976,8 +37996,12 @@ function program() {
         this.spawnWait = 0;
         this.afterDeath = false;
         mpLocalTint();
-        this.spawnFx = skinFxSpawn(currentSkin, this.x, this.y, dashTint, typeof MP !== "undefined" && MP.active ? mpMyColor() : 0, true);
-        mpSendFx("s", this.spawnFx); // [v1.6] (other players see it exactly)
+        // ([2026-12-08] not while only watching (a run, or as a spectator): your Dash is
+        // hidden, and its appearing played over the one being watched)
+        this.spawnFx = DKV.on || mpSpecOn() ? null : skinFxSpawn(currentSkin, this.x, this.y, dashTint, typeof MP !== "undefined" && MP.active ? mpMyColor() : 0, true);
+        if (this.spawnFx) {
+          mpSendFx("s", this.spawnFx); // [v1.6] (other players see it exactly)
+        }
         dashTint = null;
         this.dinoCover = 0; // ([v1.6] his spawn opens the jaws itself)
         this.stacheBuild = currentSkin === 23 ? 0 : 1;
@@ -45350,6 +45374,7 @@ function program() {
         // Remove dead elements from memory pipeline instantly
         if (fb.isDead) {
           spawnParticles(fb.x, fb.y, 50, 'lava', 4);
+          sfx("fireBurst"); // [2026-12-08] a quiet puff as it breaks
           this.obstacles.splice(i, 1);
         }
       }
@@ -45430,6 +45455,9 @@ function program() {
         } else {
           // Lerp cleanly toward the bottom of the screen
           // [v1.6] it bursts into pieces as it passes you (it used to drop away)
+          if (!wall.boomT) {
+            sfx("spikeBreak"); // [2026-12-08] it bursts (only ever one: a full sound)
+          }
           wall.boomT = (wall.boomT || 0) + DT;
           if (wall.boomT > 38) {
             wall.isDead = true;
@@ -45536,6 +45564,7 @@ function program() {
         // 4 Cleanup
         if (localAge > endDamageFrame) {
           beam.isDead = true;
+          sfx("zapFizz"); // [2026-12-08] a quiet fizzle as it goes
         }
         if (beam.isDead) {
           this.obstacles.splice(i, 1);
@@ -45650,6 +45679,12 @@ function program() {
 
       // 3 Attack Pattern Wrap-Up Duration
       if (this.obstacleTimer > 650) {
+        // [2026-12-08] the thorns crack apart (quietly: there are many)
+        for (var tb = 0; tb < this.obstacles.length; tb++) {
+          if (this.obstacles[tb] && this.obstacles[tb].type === "pongThorn") {
+            sfx("thornBreak");
+          }
+        }
         this.obstacles = []; // Wipe arrays
         this.currentAttackPattern = null;
         //println("Thorn Shots pattern complete!");
@@ -45702,6 +45737,10 @@ function program() {
           }
           // [BUGFIX] Done spraying: fade out and leave instead of hanging at the top forever
           if (obj.isSpraying && obj.sprayFramesLeft <= 0) {
+            if (!obj.popped) {
+              obj.popped = true;
+              sfx("poisonPop"); // [2026-12-08] a quiet pop as it bursts
+            }
             obj.fade -= 1 / 25 * DT;
             if (obj.fade <= 0) {
               this.obstacles.splice(i, 1);
@@ -46310,7 +46349,7 @@ function program() {
     DKR.t0 = Date.now();
     DKR.recAt = -1e9;
     var mode = typeof MP !== "undefined" && MP.active ? MP.mode : "solo";
-    DKR.rec = { v: 1, lv: currentLevel, sk: currentSkin, mode: mode, s: [], ev: [], cut: 0 };
+    DKR.rec = { v: 1, lv: currentLevel, sk: currentSkin, mode: mode, s: [], ev: [], cut: 0, en: [] };
     dkEv("go", { level: currentLevel, paused: true, w: lvlUnlock > 16 ? 1 : 0, mode: mode });
   };
   // back at the start or a checkpoint (a death): where to, for the server
@@ -46457,6 +46496,19 @@ function program() {
       row.push(Math.round(b.x), Math.round(b.visualY), b.wave, b.dead ? 1 : 0);
     }
     R.s.push(row);
+    // [2026-12-08] the enemies near Dash, 5 times a second ([t, [[id, x, y, vy, state, alive]...],
+    // the level and X-4's part]):
+    // watching the run puts them where they were (they only ever ran in the watcher's game)
+    if (R.en && R.s.length % 4 === 1 && finalBossPhase !== 3) {
+      var er = [];
+      for (var ei = 0; ei < enemies.length; ei++) {
+        var e = enemies[ei];
+        if (e.mpId !== undefined && Math.abs(e.x - p.x) < 1100 && Math.abs(e.y - p.y) < 800) {
+          er.push([e.mpId, Math.round(e.x * 10) / 10, Math.round(e.y * 10) / 10, Math.round((e.vy || 0) * 100) / 100, MP_ESTATES.indexOf(e.state), e.alive ? 1 : 0]);
+        }
+      }
+      R.en.push([row[0], er, currentLevel * 10 + (bossRemixStage || 0)]);
+    }
   };
   // the finish (recordLevelTime): the server's answer shows on the level-clear screen
   var dkGoal = function dkGoal(index) {
@@ -46560,7 +46612,20 @@ function program() {
     // [v1.13] in the admin page: its next run comes as a message (the game stays started)
     if (DKV.embed && window.parent !== window) {
       window.addEventListener("message", function (e) {
-        if (e.origin !== window.location.origin || e.source !== window.parent || !e.data || e.data.dkv !== "run") {
+        if (e.origin !== window.location.origin || e.source !== window.parent || !e.data) {
+          return;
+        }
+        // [2026-12-08] the runs waiting: fetched now, one after another, so switching to
+        // one needn't wait for the server
+        if (e.data.dkv === "prefetch" && e.data.ids && e.data.ids.slice) {
+          e.data.ids.slice(0, 40).forEach(function (pid) {
+            if (/^[\w-]{8,40}$/.test(String(pid))) {
+              dkvFetch(String(pid), true);
+            }
+          });
+          return;
+        }
+        if (e.data.dkv !== "run") {
           return;
         }
         var id = String(e.data.id || "");
@@ -46592,6 +46657,7 @@ function program() {
     DKV.R = null;
     DKV.st = null;
     DKV.ghost = null;
+    DKV.enT = null;
     DKV.t = 0;
     DKV.total = 0;
     DKV.on = false;
@@ -46632,18 +46698,50 @@ function program() {
       return Promise.reject(e);
     }
   };
+  // [2026-12-08] each recording is fetched once (kept for this visit: 40 at most), in turn
+  var dkvFetch = function dkvFetch(id, later) {
+    var C = DKV.cache = DKV.cache || { m: {}, order: [], chain: Promise.resolve() };
+    if (C.m[id]) {
+      return C.m[id];
+    }
+    var get = function get() {
+      return window.DKScores.call("/dash/rec/" + encodeURIComponent(id), undefined, 30000);
+    };
+    var pr = later ? C.chain = C.chain.then(get, get) : get();
+    pr.catch(function () {
+      if (C.m[id] === pr) {
+        delete C.m[id]; // (not kept: tried again next time)
+      }
+    });
+    C.m[id] = pr;
+    C.order.push(id);
+    if (C.order.length > 40) {
+      delete C.m[C.order.shift()];
+    }
+    return pr;
+  };
   var dkvLoad = function dkvLoad() {
     dkvUi();
     dkvMsg("Getting the run...");
-    window.DKScores.call("/dash/rec/" + encodeURIComponent(DKV.id), undefined, 30000).then(function (v) {
+    var want = DKV.id;
+    dkvFetch(want).then(function (v) {
+      if (DKV.id !== want) {
+        return; // (another run was asked for meanwhile)
+      }
       DKV.view = v;
       dkvInfo();
       dkvMinInfo(); // (signed in as Digitsofpi, Kineto or a helper)
       if (!v.data) {
+        if (DKV.cache) {
+          delete DKV.cache.m[want]; // (asked for again next time: it may have arrived)
+        }
         dkvMsg("Its recording hasn't arrived (yet). You can still approve or deny it.");
         return;
       }
       dkvDecode(v.data, v.z).then(function (R) {
+        if (DKV.id !== want) {
+          return;
+        }
         if (!R || !R.s || !R.s.length) {
           throw new Error("empty");
         }
@@ -46655,6 +46753,9 @@ function program() {
         dkvMsg("This browser can't open the recording. Try another (a recent Chrome, Safari or Firefox).");
       });
     }, function (e) {
+      if (DKV.id !== want) {
+        return;
+      }
       DKV.done = true;
       dkvButtons();
       dkvMsg(e && e.code === 404 ? "This run was approved or denied already (or is too old)." : e && e.error || "Can't reach the scores server.");
@@ -46736,7 +46837,12 @@ function program() {
     return why;
   };
   // (on a boss arena that rose by a different amount here: the same spot on it)
+  // ([2026-12-08] not in the vortex: it's drawn on the screen, not the level, and the run
+  // still had the fight's raised arena there, which put the recorded Dash far off screen)
   var dkvArena = function dkvArena(S) {
+    if (S.fb === 3 || finalBossPhase === 3) {
+      return 0;
+    }
     return lvl && lvl.arenaY !== undefined ? lvl.arenaY - S.ay : 0;
   };
   // the review link opened: once the game has started, into the run's level
@@ -46761,7 +46867,9 @@ function program() {
     bossRemixStage = 0;
     sceneToTransition = "game";
     transitionActive = true;
-    transitionY = tranStartY;
+    // ([2026-12-08] the admin page's player: straight into the level, behind its cover;
+    // the wipe across took a second and a half every time it switched runs)
+    transitionY = DKV.embed ? 130 : tranStartY;
   };
   // every frame (mpTick)
   var dkvTick = function dkvTick() {
@@ -46774,6 +46882,9 @@ function program() {
     var now = performance.now(),
       dt = __p.min(100, now - (DKV.last || now));
     DKV.last = now;
+    if (!DKV.R || !DKV.on) {
+      window.__dashTimeScale = 1;
+    }
     if (!DKV.R) {
       return;
     }
@@ -46783,13 +46894,22 @@ function program() {
       }
       return;
     }
-    if (DKV.embed && !(DKV.readyMs > 600)) {
+    if (DKV.embed && transitionActive && scene === "game" && transitionY > 135) {
+      transitionActive = false; // ([2026-12-08] in the level: the rest of the wipe is behind the cover)
+      transitionY = tranStartY;
+    }
+    if (DKV.embed && !(DKV.readyMs > 250)) {
       // ([v1.13] the cover until the level has shown for a moment)
       DKV.readyMs = scene === "game" && !transitionActive ? (DKV.readyMs || 0) + dt : 0;
-      if (DKV.readyMs > 600) {
+      if (DKV.readyMs > 250) {
         dkvCover(false);
       }
     }
+    // [2026-12-08] the enemies, the boss and his attacks go at the replay's speed (they went
+    // at 1x while the run played at 2x, so they were far from where they were in the run),
+    // and stand still while it's paused
+    var inRun = scene === "game" && !transitionActive && !gamePaused;
+    window.__dashTimeScale = inRun ? DKV.playing && !DKV.drag ? DKV.speed : 0 : 1;
     if (DKV.playing && !DKV.drag && scene === "game" && !transitionActive && !gamePaused) {
       DKV.t += dt * DKV.speed;
       if (DKV.t >= DKV.total) {
@@ -46898,6 +47018,61 @@ function program() {
       b.wave = S.bw;
     }
   };
+  // [2026-12-08] an enemy where it was in the run (recordings from before this had no
+  // enemies: they run in this game, as before). true if the recording had it near Dash.
+  var dkvEnemy = function dkvEnemy(e) {
+    var en = DKV.R && DKV.R.en;
+    if (!DKV.on || !en || !en.length || e.mpId === undefined) {
+      return false;
+    }
+    // each enemy's own track, made once: [[t, x, y, vy, state, alive]...]
+    if (!DKV.enT) {
+      DKV.enT = {};
+      for (var k = 0; k < en.length; k++) {
+        for (var j = 0; j < en[k][1].length; j++) {
+          var r = en[k][1][j],
+            key = (en[k][2] === undefined ? "" : en[k][2]) + ":" + r[0];
+          (DKV.enT[key] = DKV.enT[key] || []).push([en[k][0], r[1], r[2], r[3], r[4], r[5]]);
+        }
+      }
+    }
+    var tr = DKV.enT[currentLevel * 10 + (bossRemixStage || 0) + ":" + e.mpId] || DKV.enT[":" + e.mpId];
+    if (!tr) {
+      return false;
+    }
+    var t = DKV.t,
+      lo = 0,
+      hi = tr.length - 1;
+    while (lo < hi) {
+      var mid = lo + hi + 1 >> 1;
+      if (tr[mid][0] <= t) {
+        lo = mid;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    // (before it was first seen: there, as it was then; after it was last seen near Dash:
+    // where it was left; in between two sightings close together: on its way)
+    var A = tr[lo],
+      B = tr[lo + 1],
+      f = 0;
+    if (A[0] <= t && B && B[0] - A[0] < 400 && __p.abs(B[1] - A[1]) + __p.abs(B[2] - A[2]) < 200) {
+      f = __p.constrain((t - A[0]) / (B[0] - A[0]), 0, 1);
+    } else {
+      B = A;
+    }
+    e.x = A[1] + (B[1] - A[1]) * f;
+    e.y = A[2] + (B[2] - A[2]) * f;
+    e.vy = A[3];
+    if (A[4] >= 0) {
+      e.state = MP_ESTATES[A[4]];
+    }
+    e.alive = A[5] === 1;
+    if (e.jumpLerp !== undefined) {
+      e.jumpLerp = __p.lerp(e.jumpLerp, e.state !== "idle" ? 1 : 0, dtLerp(0.15));
+    }
+    return true;
+  };
   // the camera (mpSpectateCam): on the recorded Dash, in the part of the level it's in
   var dkvCam = function dkvCam() {
     var S = DKV.st = dkvAt(DKV.t);
@@ -46971,7 +47146,7 @@ function program() {
     }
     // [v1.12] a jump in the run (the bar moved, a new part, a long flight): the camera is
     // there at once, instead of gliding across the level
-    if (DKV.camSnap || __p.abs(cam.x - cam.targetX) > 1500 || __p.abs(cam.y - cam.targetY) > 1100) {
+    if (DKV.camSnap || !DKV.playing || DKV.drag || __p.abs(cam.x - cam.targetX) > 1500 || __p.abs(cam.y - cam.targetY) > 1100) {
       cam.x = cam.targetX;
       cam.y = cam.targetY;
       DKV.camSnap = false;
@@ -47065,7 +47240,13 @@ function program() {
     __p.strokeWeight(3);
     __p.textFont(mpSans, 14);
     __p.textAlign(__p.CENTER, __p.BOTTOM);
-    __p.text(DKV.view && DKV.view.name || DKV.R.name || "", g.x, g.y - S.vh / 2 - 16 - (sk === 19 ? 30 : sk === 20 ? 16 : 0));
+    var vName = DKV.view && DKV.view.name || DKV.R.name || "",
+      vY = g.y - S.vh / 2 - 16 - (sk === 19 ? 30 : sk === 20 ? 16 : 0);
+    __p.text(vName, g.x, vY);
+    if (laserNameOn(vName)) {
+      var vw = __p.textWidth(vName);
+      laserName(g.x - vw / 2, g.x + vw / 2, vY - 3, 14);
+    }
     __p.popStyle();
     currentSkin = keepSkin;
     activeSprite = keepSprite;
@@ -50220,6 +50401,9 @@ function program() {
             admGuard(); // [ADMIN] invincible
             if (p.health <= 0 && !p.deathTriggered) {
               deaths++;
+              if (dkPlay && !DKV.on) {
+                dkPlay.count("deaths"); // [2026-12-08] the leaderboard's deaths
+              }
               p.health = 0;
               mpLocalTint();
               mpSendFx("d", skinFxDeath(currentSkin, p.x, p.y, dashTint, MP.active ? mpMyColor() : 0, p.vx, p.vy, true)); // [v1.6] (each skin its own way; sent to the others too)
@@ -50662,6 +50846,19 @@ function program() {
 
             // Draw and Update Enemies & Objects
             for (var i = 0; i < enemies.length; i++) {
+              // ([2026-12-08] watching a run with its enemies: one beaten in it comes back
+              // if the bar moves back to before then)
+              if (DKV.on && DKV.R && DKV.R.en && DKV.R.en.length) {
+                if (!dkvEnemy(enemies[i]) && enemies[i].alive) {
+                  dtSubsteps(function () {
+                    enemies[i].update(mpEnemyTarget(enemies[i]), lvl.objects);
+                  });
+                }
+                if (enemies[i].alive) {
+                  drawVisibleWorldEnemy(enemies[i]);
+                }
+                continue;
+              }
               if (!enemies[i].alive) {
                 enemies.splice(i, 1);
                 continue;
@@ -59896,6 +60093,10 @@ function program() {
       var tagY = st.iv ? g.y + g.h / 2 + 32 + hatLift : g.y - g.h / 2 - 16 - hatLift;
       var shown = mpShownName(pl);
       __p.text(shown, g.x, tagY);
+      if (laserNameOn(shown) && laserNameOn(pl.name)) {
+        var lw = __p.textWidth(shown);
+        laserName(g.x - lw / 2, g.x + lw / 2, tagY - 3, 14);
+      }
       if (stale) {
         // loading icon above the name
         __p.noFill();
@@ -59934,6 +60135,48 @@ function program() {
         g.draw();
       });
     });
+  };
+  // [2026-12-08] lazerman1's name: every few seconds a glowing red laser beam sweeps across
+  // it, like a scanner, lighting it up as it goes. (x0, x1: the name's left and right;
+  // yb: the bottom of its letters; sz: the letter size.) Only for that account's name.
+  var LASER_NAMES = { lazerman1: true };
+  var laserNameOn = function laserNameOn(name) {
+    return !!LASER_NAMES[String(name || "").toLowerCase()];
+  };
+  var laserName = function laserName(x0, x1, yb, sz) {
+    var per = 3200,
+      dur = 900,
+      t = __p.millis() % per;
+    var yt = yb - sz * 1.05,
+      ym = (yt + yb) / 2;
+    __p.pushStyle();
+    __p.noStroke();
+    __p.rectMode(__p.CORNER);
+    // a faint red line through the name all the time
+    __p.fill(230, 20, 30, 110);
+    __p.rect(x0 - 3, ym - 1, x1 - x0 + 6, 2);
+    if (t < dur) {
+      var k = t / dur,
+        ease = k * k * (3 - 2 * k),
+        bx = x0 - 8 + (x1 - x0 + 16) * ease,
+        fade = __p.sin(k * 180);
+      // the part it has passed glows for a moment
+      __p.fill(255, 30, 40, 80 * fade);
+      __p.rect(x0 - 3, yt - 2, __p.max(0, bx - x0 + 3), yb - yt + 4, 3);
+      // the beam: a wide soft glow, then a bright core
+      for (var gi = 3; gi >= 1; gi--) {
+        __p.fill(255, 20, 30, 120 * fade / gi);
+        __p.rect(bx - gi * 3, yt - 6 - gi, gi * 6, yb - yt + 12 + gi * 2, gi * 3);
+      }
+      __p.fill(255, 30, 40, 255 * fade);
+      __p.rect(bx - 2, yt - 5, 4, yb - yt + 10, 2);
+      __p.fill(255, 240, 240, 255 * fade);
+      __p.rect(bx - 0.75, yt - 4, 1.5, yb - yt + 8);
+      // and the line through the name flares up
+      __p.fill(255, 30, 40, 230 * fade);
+      __p.rect(x0 - 3, ym - 1, x1 - x0 + 6, 2);
+    }
+    __p.popStyle();
   };
   // a small "DEV" pill in the admin's colour ([v1.12] "ADMIN" for a helper)
   var mpDevTag = function mpDevTag(x, y, who) {
@@ -61318,6 +61561,9 @@ function program() {
       __p.textAlign(__p.LEFT, __p.CENTER);
       __p.fill(c[0], c[1], c[2]);
       __p.text(nm, x + 44, ry + rh / 2 - 2);
+      if (laserNameOn(nm) && laserNameOn(pl.name)) {
+        laserName(x + 44, x + 44 + __p.textWidth(nm), ry + rh / 2 + 3, 15);
+      }
       var nx = x + 48 + __p.textWidth(nm);
       var mine = pl.id === MP.myId;
       var dev = mine ? mpMyTag() : mpTagOf(pl);
@@ -64583,6 +64829,7 @@ function program() {
       pass: pass || "",
       key: key || "",
       invite: inviteTok || "",
+      acct: dkAcctKey(), // [2026-12-08] multiplayer needs a D&K account (checked by the server)
       dev: SRV.dev,
       rl: 1 // [v1.5] this game reads relay addresses
     }).then(function (r) {
@@ -64786,6 +65033,7 @@ function program() {
       max: SRV.max,
       host: srvTxt(mpMyName("Host")),
       key: admOn() ? srvModKey() : undefined, // [v1.7] (a developer's name needs it)
+      acct: dkAcctKey(), // [2026-12-08] multiplayer needs a D&K account (checked by the server)
       dev: SRV.dev
     }).then(function (r) {
       SRV.creating = false;
@@ -64818,6 +65066,7 @@ function program() {
       max: pt.max,
       host: srvTxt(mpMyName("Host")),
       key: admOn() ? srvModKey() : undefined, // [v1.7] (a developer's name needs it)
+      acct: dkAcctKey(), // [2026-12-08] multiplayer needs a D&K account (checked by the server)
       dev: SRV.dev
     }).then(function (r) {
       if (SRV.party !== pt) {
@@ -65086,6 +65335,17 @@ function program() {
   var helperOn = function helperOn() {
     var p = dkStaff();
     return !!p && p.role === "helper";
+  };
+  // this browser's D&K account key (signed in), sent when making or joining a party
+  var dkAcctKey = function dkAcctKey() {
+    if (!window.DKScores || !window.DKScores.player) {
+      return "";
+    }
+    try {
+      return window.localStorage.getItem("dk.scores.key") || "";
+    } catch (e) {
+      return "";
+    }
   };
   var srvModKey = function srvModKey() {
     if (!dkStaff()) {

@@ -56,7 +56,27 @@ function newCave(mode, rnd) {
   do { c.px = rr(); c.py = rr(); tries++; }
   while (onHazard(c, c.px, c.py) || (mode === "predator" && tries < 300 && Math.abs(c.px - c.w[0].x) + Math.abs(c.py - c.w[0].y) < 3));
   c.shown[key(c.px, c.py)] = true;
+  c.rs = Math.floor(rnd() * 4294967296) | 0; // (the moves' dice: see caveRnd)
   return c;
+}
+
+// [2026-12-08] The game gets the whole cave (packed, so it can't be read at a glance) and
+// plays it at once, with no grey rooms waiting for the server: the server still judges every
+// move behind it. So that the game knows where a Predator steps and where a bat drops you,
+// those dice come from the cave's own numbers (rs), the same here and in the game.
+function caveRnd(c) {
+  let t = (c.rs = (c.rs + 0x6d2b79f5) | 0);
+  t = Math.imul(t ^ (t >>> 15), t | 1);
+  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+}
+// the cave as the game gets it: its Wumpi, pitfalls, bats and dice, mixed with the run's id
+function pack(c, runId) {
+  const txt = JSON.stringify([c.w.map((q) => [q.x, q.y]), c.p.map((q) => [q.x, q.y]), c.b.map((q) => [q.x, q.y]), c.rs]);
+  const k = Buffer.from(String(runId) || "x");
+  const out = Buffer.from(txt);
+  for (let i = 0; i < out.length; i++) out[i] ^= k[i % k.length] ^ ((i * 151) & 255);
+  return out.toString("base64");
 }
 
 const key = (x, y) => x + "," + y;
@@ -115,8 +135,9 @@ function movePredator(c, rnd) {
 
 // One move ("m") or shot ("s") in a direction (u, d, l, r). Returns what happened:
 // { moved, carried: [[x, y]...], bat: [x, y, type] (carried off from), hit, over, won }
-function act(c, a, d, rnd) {
+function act(c, a, d) {
   if (c.over || c.won) throw new Error("the round is over");
+  const rnd = () => caveRnd(c);
   const dir = DIRS[d];
   if (!dir || (a !== "m" && a !== "s")) throw new Error("bad action");
   const out = { moved: false, carried: [], hit: false, over: "", won: false };
@@ -184,4 +205,4 @@ function view(c) {
   };
 }
 
-module.exports = { MODES, MODE_POINTS, newCave, act, view, roomType };
+module.exports = { MODES, MODE_POINTS, newCave, act, view, roomType, pack, caveRnd };

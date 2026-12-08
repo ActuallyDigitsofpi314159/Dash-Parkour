@@ -366,6 +366,30 @@
     vortexZap: { duck: 0.25, play: function (E, t, o, v) { SFX.zap.play(E, t, o, v); tone(E, 'sawtooth', 1800, 200, t, 0.3, 0.06 * v, o); } },
     thornShot: { gap: 0.1, play: function (E, t, o, v) { hiss(E, 'bandpass', 3000, 2, t, 0.12, 0.25 * v, o, 0, 900); tone(E, 'triangle', 700, 300, t, 0.1, 0.1 * v, o); } },
     poisonSpray: { gap: 0.3, play: function (E, t, o, v) { hiss(E, 'bandpass', 1800, 0.8, t, 0.6, 0.25 * v, o, 0.05); for (var i = 0; i < 5; i++) { var f = rnd(400, 900); tone(E, 'sine', f, f * 1.5, t + i * 0.09, 0.05, 0.1 * v, o); } } },
+    // [2026-12-08] the attacks breaking. Quiet: many can go at once (8 fireballs, a screen of
+    // thorns), so they stay under everything; the spike wall is only ever one, so it's fuller.
+    fireBurst: { gap: 0.03, play: function (E, t, o, v) { // a fireball puffs out
+      hiss(E, 'lowpass', rnd(900, 1400), 0.7, t, 0.22, 0.2 * v, o, 0.004, 250);
+      tone(E, 'sine', rnd(110, 140), 50, t, 0.14, 0.12 * v, o);
+    } },
+    spikeBreak: { gap: 0.3, play: function (E, t, o, v) { // the spike wall bursts into pieces
+      play(E, 'anvil', 62, t, 0.12, 0.3 * v, o);
+      for (var i = 0; i < 7; i++) hiss(E, 'bandpass', rnd(1200, 4200), 2.5, t + i * 0.028 + rnd(0, 0.012), 0.07, 0.22 * v, o);
+      tone(E, 'sine', 95, 40, t, 0.25, 0.25 * v, o);
+    } },
+    zapFizz: { gap: 0.04, play: function (E, t, o, v) { // a beam fizzles out
+      for (var i = 0; i < 4; i++) tone(E, 'square', rnd(1500, 3200), rnd(300, 600), t + i * 0.035, 0.03, 0.025 * v, E.helpers.filt('lowpass', 4000, 1, o));
+      hiss(E, 'highpass', 5000, 0.8, t, 0.16, 0.06 * v, o, 0.003, 9000);
+    } },
+    thornBreak: { gap: 0.03, play: function (E, t, o, v) { // a thorn cracks like rock
+      hiss(E, 'bandpass', rnd(1800, 3000), 3, t, 0.05, 0.18 * v, o);
+      hiss(E, 'bandpass', rnd(600, 1100), 2, t + 0.02, 0.09, 0.14 * v, o);
+      tone(E, 'triangle', rnd(180, 240), 90, t, 0.06, 0.06 * v, o);
+    } },
+    poisonPop: { gap: 0.05, play: function (E, t, o, v) { // a poison ball bursts
+      var f = rnd(300, 450); tone(E, 'sine', f, f * 2.6, t, 0.07, 0.12 * v, o);
+      hiss(E, 'bandpass', 1500, 1.5, t + 0.03, 0.12, 0.07 * v, o);
+    } },
     vortexAlarm: { gap: 1, duck: 0.2, play: function (E, t, o, v) { // the vortex is collapsing
       var w = wet(E, o, 0.4);
       for (var i = 0; i < 3; i++) { tone(E, 'square', 660, 640, t + i * 0.28, 0.14, 0.06 * v, E.helpers.filt('lowpass', 2000, 1, w)); tone(E, 'square', 698, 680, t + i * 0.28 + 0.14, 0.12, 0.05 * v, E.helpers.filt('lowpass', 2000, 1, w)); }
@@ -420,7 +444,8 @@
     jump: 1.7, hurt: 3, bossShoot: 2, bombThrow: 2, bombExplode: 0.55, bossHop: 0.55, zappCrackle: 1.6,
     thornShot: 2, fireball: 2, laserCharge: 1.4, decay: 1.8, vortexAlarm: 2.2, unzap: 1.5, denied: 1.4,
     icicleShatter: 0.7, icicleForm: 0.8, bossDefeat: 0.7, cutImpact: 0.7, vortexBreak: 0.7, diveSlam: 0.7,
-    strikeFire: 0.75, skullBurst: 0.75, vortexSwallow: 0.8, click: 1.2, hover: 1.4, cloneVanish: 1.8
+    strikeFire: 0.75, skullBurst: 0.75, vortexSwallow: 0.8, click: 1.2, hover: 1.4, cloneVanish: 1.8,
+    fireBurst: 0.45, thornBreak: 0.4, zapFizz: 0.5, poisonPop: 0.5, spikeBreak: 1
   };
   for (var name in MIX) if (SFX[name]) SFX[name].vol = (SFX[name].vol || 1) * MIX[name];
 })();

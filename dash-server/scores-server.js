@@ -119,9 +119,18 @@ const DASH_AREAS = ["1", "2", "3", "X"];
 for (let i = 0; i < 16; i++) BOARDS["dash-" + (i + 1)] = { game: "DASH Parkour", what: DASH_AREAS[i >> 2] + "-" + ((i % 4) + 1), better: "low", time: true, dash: true };
 DASH_AREAS.forEach((a, k) => { BOARDS["dash-a" + a.toLowerCase()] = { game: "DASH Parkour", what: "Area " + a + " (its 4 levels)", better: "low", time: true, dash: true, rows: () => dashSum(k * 4, k * 4 + 4) }; });
 BOARDS["dash-total"] = { game: "DASH Parkour", what: "Full game (best time of every level)", better: "low", time: true, dash: true, rows: () => dashSum(0, 16) };
-// DASH Parkour's playtime (worked out from play.json: dur = a length of time in ms)
-BOARDS["dash-play"] = { game: "DASH Parkour", what: "Playtime (all time)", better: "high", dur: true, rows: () => playRows("dash", 0) };
-BOARDS["dash-play7"] = { game: "DASH Parkour", what: "Playtime (last 7 days)", better: "high", dur: true, rows: () => playRows("dash", 7) };
+// [2026-12-08] every game's playtime and counts (worked out from play.json: dur = a length
+// of time in ms): playtime and deaths, all time and the last 7 days, and Wumpus Hunt's rooms
+// entered and Maze Man 2's mazes entered (all time)
+const GAME_NAMES = { dash: "DASH Parkour", wumpus: "Wumpus Hunt", maze: "Maze Man 2", gp: "Generic Platformer", pol: "Path of Light" };
+for (const [g, game] of Object.entries(GAME_NAMES)) {
+  BOARDS[g + "-play"] = { game, what: "Playtime (all time)", better: "high", dur: true, rows: () => playRows(g, 0) };
+  BOARDS[g + "-play7"] = { game, what: "Playtime (last 7 days)", better: "high", dur: true, rows: () => playRows(g, 7) };
+  BOARDS[g + "-deaths"] = { game, what: "Deaths (all time)", better: "high", count: true, rows: () => playRows(g + ":deaths", 0) };
+  BOARDS[g + "-deaths7"] = { game, what: "Deaths (last 7 days)", better: "high", count: true, rows: () => playRows(g + ":deaths", 7) };
+}
+BOARDS["wumpus-rooms"] = { game: "Wumpus Hunt", what: "Rooms entered (all time)", better: "high", count: true, rows: () => playRows("wumpus:rooms", 0) };
+BOARDS["maze-mazes"] = { game: "Maze Man 2", what: "Mazes entered (all time)", better: "high", count: true, rows: () => playRows("maze:mazes", 0) };
 
 // ---------------- names ----------------
 // (the same rules as the DASH Parkour party server: developers' names need an admin key,
@@ -363,7 +372,8 @@ function dropReview(e) {
 function dashTime(board, p, ms, held, info) {
   const cur = DB.boards[board] && DB.boards[board][p.id];
   if (cur && ms >= cur[0]) { if (held) dropReview(held); return { recorded: false, pending: false }; }
-  if (!dashTop20(board, ms, p)) { if (held) dropReview(held); return { recorded: record(board, p, ms), pending: false }; }
+  // ([2026-12-08] Digits's and Kineto's own runs go straight on: no review)
+  if (roleOf(p) === "dev" || !dashTop20(board, ms, p)) { if (held) dropReview(held); return { recorded: record(board, p, ms), pending: false }; }
   const old = pendingOf(board, p.id);
   if (old && old !== held && old.ms <= ms) { if (held) dropReview(held); return { recorded: false, pending: true, entry: old }; }
   if (old && old !== held) dropReview(old);
@@ -467,7 +477,12 @@ function resetFor(b, device) {
 // than 15 seconds at once: a second tab, or a check-in that says more, adds nothing more.
 // No daily limit. Without a name it's kept under the device (for a year after it was
 // last played), and added to the player once the device has a name.
-const PLAY_GAMES = ["dash"], PLAY_MAX = 15000, PLAY_DEV_KEEP = 365 * 24 * 3600000, PLAY_DAYS = 8;
+// The counts ride along with a check-in ({ game, ms, c: { deaths: 2 } }): each one has a
+// most-per-second (rate), so a check-in can't add more than could really have happened
+// since the last one (and never more than a minute's worth).
+const PLAY_COUNTS = { dash: { deaths: 2 }, wumpus: { deaths: 1, rooms: 6 }, maze: { deaths: 2, mazes: 1 }, gp: { deaths: 2 }, pol: { deaths: 2 } };
+const PLAY_GAMES = Object.keys(PLAY_COUNTS), PLAY_MAX = 15000, PLAY_DEV_KEEP = 365 * 24 * 3600000, PLAY_DAYS = 8;
+const PLAY_KEYS = PLAY_GAMES.concat(...PLAY_GAMES.map((g) => Object.keys(PLAY_COUNTS[g]).map((w) => g + ":" + w)));
 const dayKey = (t) => { const d = new Date(t); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); };
 function playOf(game) { return (DB.play[game] = DB.play[game] || { p: {}, dev: {} }); }
 function playRec(game, kind, id) { const g = playOf(game); return (g[kind][id] = g[kind][id] || { all: 0, d: {}, at: 0 }); }
@@ -480,7 +495,7 @@ function playPrune(rec, t) {
 // a device's time joins its player's (when the device gets a name)
 function playMerge(dev, p) {
   if (!dev || !p) return;
-  for (const game of PLAY_GAMES) {
+  for (const game of PLAY_KEYS) {
     const g = playOf(game), d = g.dev[dev];
     if (!d) continue;
     const r = playRec(game, "p", p.id);
@@ -504,6 +519,20 @@ function playTick(game, rec, ms, t) {
   save("play");
   return Math.round(add);
 }
+// a count from a check-in: rec is the count's own record (its .at is its last check-in)
+function countTick(rec, n, rate, t) {
+  const since = Math.min(60000, t - (rec.at || 0));
+  const add = Math.max(0, Math.min(Math.floor(Number(n) || 0), Math.ceil(rate * since / 1000)));
+  rec.at = t;
+  if (add > 0) {
+    rec.all += add;
+    const k = dayKey(t);
+    rec.d[k] = (rec.d[k] || 0) + add;
+  }
+  playPrune(rec, t);
+  save("play");
+  return add;
+}
 // a playtime board's rows (players only): all time (days 0) or the last `days` days
 function playRows(game, days) {
   const out = {}, g = playOf(game), t = now();
@@ -511,7 +540,7 @@ function playRows(game, days) {
   for (const [id, r] of Object.entries(g.p)) {
     let s = r.all;
     if (want) { s = 0; for (const [k, ms] of Object.entries(r.d)) if (want.has(k)) s += ms; }
-    if (s >= 1000) out[id] = [s, r.at];
+    if (s >= (game.includes(":") ? 1 : 1000)) out[id] = [s, r.at];
   }
   return out;
 }
@@ -929,9 +958,17 @@ async function handle(req, res) {
     if (!me && !device) return fail(400, "Who is playing?");
     if (over("ptick", me ? "p" + me.id : device, 30, 60000)) return fail(429, "Too fast.");
     if (me) playMerge(device, me);
-    const rec = me ? playRec(game, "p", me.id) : playRec(game, "dev", device);
-    const added = playTick(game, rec, b.ms, now());
-    return ok({ ok: true, added, all: rec.all, counted: !!me });
+    const who = me ? ["p", me.id] : ["dev", device], t = now();
+    const rec = playRec(game, who[0], who[1]);
+    const counts = {};
+    if (b.c && typeof b.c === "object") {
+      for (const [what, rate] of Object.entries(PLAY_COUNTS[game])) {
+        if (b.c[what] === undefined) continue;
+        counts[what] = countTick(playRec(game + ":" + what, who[0], who[1]), b.c[what], rate, t);
+      }
+    }
+    const added = b.ms ? playTick(game, rec, b.ms, t) : 0;
+    return ok({ ok: true, added, all: rec.all, counts, counted: !!me });
   }
 
   // ---- Wumpus Hunt ----
@@ -941,7 +978,7 @@ async function handle(req, res) {
     let r = runFor(b);
     const round = Number(b.round) || 0;
     if (r && !r.endedAt && r.round === round && r.cave && r.seq === 0 && r.cave.mode === mode) {
-      return ok(caveOut(r)); // (the same start again: its answer was lost)
+      return ok({ ...caveOut(r), cave: W.pack(r.cave, r.id) }); // (the same start again: its answer was lost)
     }
     if (r && !r.endedAt && r.cave && !r.cave.won) endRun(r, "left"); // (leaving a round ends the streak)
     if (r && !r.endedAt && r.round + 1 !== round) endRun(r, "left");
@@ -957,7 +994,7 @@ async function handle(req, res) {
     r.seq = 0;
     r.lastOut = null;
     r.last = now();
-    return ok({ ...caveOut(r), token: r.token });
+    return ok({ ...caveOut(r), token: r.token, cave: W.pack(r.cave, r.id) });
   }
   if (p0 === "/api/wumpus/act") {
     const r = runFor(b);
@@ -968,7 +1005,7 @@ async function handle(req, res) {
     if (seq !== r.seq) return fail(409, "Out of step.", caveOut(r));
     if (over("act", r.id, 60, 3000)) return fail(429, "Too fast.");
     let res1;
-    try { res1 = W.act(r.cave, String(b.a || ""), String(b.d || ""), rnd); } catch (e) { return fail(400, e.message); }
+    try { res1 = W.act(r.cave, String(b.a || ""), String(b.d || "")); } catch (e) { return fail(400, e.message); }
     r.seq++;
     r.last = now();
     let gained = 0;
@@ -1184,6 +1221,9 @@ async function handle(req, res) {
     if (over("staff", "p" + me.id, 240, 60000)) return fail(429, "Too fast. Wait a moment.");
     return null;
   };
+  // [2026-12-08] a helper can't approve their own run (another helper, Digits or Kineto can)
+  const ownRun = (e) => b.ok && e.pid === me.id && role !== "dev";
+  const OWN_RUN = "You can't approve your own run. Another helper, Digits or Kineto can.";
   if (p0.startsWith("/api/admin/")) {
     const c = p0.slice(10); // "/me", "/pending"...
     if (c === "/me") return ok({ player: pub(me), role });
@@ -1194,8 +1234,8 @@ async function handle(req, res) {
     if (c === "/run" || c === "/review") {
       const e = DB.review.list[String(b.id || "")];
       if (!e || !e.pid) return fail(404, GONE, { gone: true });
-      if (c === "/review") return ok(reviewDecide(e, !!b.ok, me.name));
-      const v = { ...reviewView(e, !!b.nodata), ...reviewInfo(e) };
+      if (c === "/review") return ownRun(e) ? fail(403, OWN_RUN, { own: true }) : ok(reviewDecide(e, !!b.ok, me.name));
+      const v = { ...reviewView(e, !!b.nodata), ...reviewInfo(e), ...(e.pid === me.id && role !== "dev" ? { own: true } : {}) };
       return ok(v);
     }
     // the rest: the same commands as dk-scores on the Pi (Digits and Kineto only)
@@ -1237,7 +1277,7 @@ async function handle(req, res) {
     if (no !== null) return no;
     const e = DB.review.list[String(b.id || "")];
     if (!e || !e.pid) return fail(404, GONE, { gone: true });
-    return ok(reviewDecide(e, !!b.ok, me.name));
+    return ownRun(e) ? fail(403, OWN_RUN, { own: true }) : ok(reviewDecide(e, !!b.ok, me.name));
   }
   return fail(404, "Not found.");
 }
@@ -1413,7 +1453,7 @@ function adminCmd(a, b, q, post, by) {
   }
   if (a === "/players") {
     const qq = String(q("q") || b.q || "").toLowerCase();
-    return R(200, { players: Object.values(DB.players.list).filter((p) => !qq || p.lc.includes(qq)).slice(0, 200).map((p) => ({ name: p.name, at: p.at, pass: !!(p.pass || p.adminPass), hide: !!p.hide, devices: (p.keys || []).length, role: roleOf(p), won: !!p.dashWon })) });
+    return R(200, { players: Object.values(DB.players.list).filter((p) => !qq || p.lc.includes(qq)).sort((x, y) => y.at - x.at).slice(0, 200).map((p) => ({ name: p.name, at: p.at, pass: !!(p.pass || p.adminPass), hide: !!p.hide, devices: (p.keys || []).length, role: roleOf(p), won: !!p.dashWon })) });
   }
   // the helpers: list, or appoint / remove one ({ name, on })
   if (a === "/helpers") return R(200, { helpers: Object.values(DB.players.list).filter((p) => p.helper).map((p) => ({ name: p.name, since: p.helper })) });
@@ -1471,12 +1511,14 @@ function adminCmd(a, b, q, post, by) {
   if (a === "/remove") {
     const board = String(b.board || "");
     // (playtime: all of it, all time and the last 7 days)
-    if (/^dash-play7?$/.test(board)) {
-      const g = playOf("dash");
-      if (!g.p[p.id]) return R(404, { error: p.name + " has no playtime" });
+    // (a count: all of it too)
+    const pm = /^(\w+)-(play|deaths|rooms|mazes)7?$/.exec(board);
+    if (pm && PLAY_COUNTS[pm[1]]) {
+      const g = playOf(pm[2] === "play" ? pm[1] : pm[1] + ":" + pm[2]);
+      if (!g.p[p.id]) return R(404, { error: p.name + " has nothing on " + board });
       delete g.p[p.id];
       save("play");
-      log("ADMIN removed", p.name, "from the playtime");
+      log("ADMIN removed", p.name, "from", board);
       return R(200, { ok: true });
     }
     if (!DB.boards[board] || !DB.boards[board][p.id]) return R(404, { error: p.name + " has no score on " + board });
@@ -1509,4 +1551,4 @@ if (require.main === module) {
   server.listen(PORT, HOST, () => log("D&K scores on http://" + HOST + ":" + PORT + PREFIX));
   admin.listen(ADMIN_PORT, "127.0.0.1", () => log("admin on 127.0.0.1:" + ADMIN_PORT));
 }
-module.exports = { server, admin, flush, DB, runs, mazeRuns, timedRuns, saveRuns, loadRuns, sweepRuns, dayKey, BOARDS };
+module.exports = { server, admin, flush, DB, runs, mazeRuns, timedRuns, saveRuns, loadRuns, sweepRuns, dayKey, BOARDS, dashTime };

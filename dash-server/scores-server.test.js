@@ -1439,3 +1439,88 @@ test("/ban deletes the account and blocks its username (not the Wi-Fi); /unban; 
   assert.ok(S.DB.players.list[g.id], "accounts stay");
   assert.strictEqual((await call("/api/board/maze")).j.rows.length, 0);
 });
+
+// ---------------- [2026-12-08] ----------------
+test("Digits's and Kineto's runs go straight on the board; a helper can't approve their own run", async () => {
+  const K = Object.values(S.DB.players.list).find((p) => p.name === "Kineto");
+  const out = S.dashTime("dash-9", K, 12345, null, {});
+  assert.deepStrictEqual([out.recorded, out.pending], [true, false]);
+  assert.strictEqual(S.DB.boards["dash-9"][K.id][0], 12345);
+  delete S.DB.boards["dash-9"][K.id];
+  // a helper's run waits for review, like anyone's
+  const h = await call("/api/name", { name: "Own_Runner", pass: PW, mode: "create" });
+  const k = await kin();
+  assert.strictEqual((await call("/api/admin/helper", { name: "Own_Runner", on: true }, k)).code, 200);
+  const H = Object.values(S.DB.players.list).find((p) => p.name === "Own_Runner");
+  try {
+    const r = S.dashTime("dash-9", H, 23456, null, { rec: false });
+    assert.strictEqual(r.pending, true);
+    const id = r.entry.id;
+    assert.strictEqual((await call("/api/admin/run", { id, nodata: true }, h.j.key)).j.own, true);
+    let a = await call("/api/dash/review", { id, ok: true }, h.j.key);
+    assert.strictEqual(a.code, 403);
+    assert.strictEqual(a.j.own, true);
+    a = await call("/api/admin/review", { id, ok: true }, h.j.key);
+    assert.strictEqual(a.code, 403, JSON.stringify(a.j));
+    assert.ok(S.DB.review.list[id], "still waiting");
+    // another helper (or Digits or Kineto) can
+    assert.ok(!(await call("/api/admin/run", { id, nodata: true }, k)).j.own);
+    a = await call("/api/dash/review", { id, ok: true }, k);
+    assert.strictEqual(a.j.done, "approved");
+    assert.strictEqual(S.DB.boards["dash-9"][H.id][0], 23456);
+  } finally {
+    delete S.DB.boards["dash-9"][H.id];
+    await call("/api/admin/helper", { name: "Own_Runner", on: false }, k);
+  }
+});
+test("every game's playtime, deaths, Wumpus rooms and Maze Man 2 mazes: no more than could happen", async () => {
+  clockOn();
+  try {
+    const key = await named("Count_Er");
+    const send = async (game, body) => {
+      const r = await fetch(base + "/api/play/tick", { method: "POST", headers: { "Content-Type": "application/json", Origin: "https://digitsandkineto.com", "X-DK-Key": key }, body: JSON.stringify({ game, ...body }) });
+      return { code: r.status, j: await r.json() };
+    };
+    for (const g of ["wumpus", "maze", "gp", "pol"]) assert.strictEqual((await send(g, { ms: 5000 })).code, 200, g);
+    assert.strictEqual((await send("nope", { ms: 5000 })).code, 400);
+    // deaths: at most 2 a second since the last check-in (a minute's worth at most)
+    wait(10000);
+    let r = await send("gp", { ms: 3000, c: { deaths: 5 } });
+    assert.strictEqual(r.j.counts.deaths, 5);
+    wait(1000);
+    r = await send("gp", { c: { deaths: 500 } });
+    assert.strictEqual(r.j.counts.deaths, 2);
+    // a count a game doesn't have is left out
+    r = await send("gp", { c: { rooms: 5 } });
+    assert.deepStrictEqual(r.j.counts, {});
+    wait(10000);
+    r = await send("wumpus", { c: { rooms: 12, deaths: 1 } });
+    assert.deepStrictEqual(r.j.counts, { rooms: 12, deaths: 1 });
+    wait(10000);
+    r = await send("maze", { c: { mazes: 3 } });
+    assert.deepStrictEqual(r.j.counts, { mazes: 3 });
+    const row = async (b) => ((await call("/api/board/" + b, undefined, key)).j.me || {}).s;
+    assert.strictEqual(await row("gp-deaths"), 7);
+    assert.strictEqual(await row("gp-deaths7"), 7);
+    assert.strictEqual(await row("wumpus-rooms"), 12);
+    assert.strictEqual(await row("wumpus-deaths"), 1);
+    assert.strictEqual(await row("maze-mazes"), 3);
+    assert.ok((await row("pol-play")) >= 5000);
+    // dk-scores remove takes a count off
+    assert.strictEqual((await adm("/remove", { name: "Count_Er", board: "gp-deaths" })).code, 200);
+    assert.strictEqual(await row("gp-deaths"), undefined);
+  } finally { clockOff(); }
+});
+test("Wumpus Hunt: the game gets the cave, packed, and the same dice as the server", async () => {
+  const s = await call("/api/wumpus/start", { mode: "predator" });
+  assert.strictEqual(s.code, 200);
+  assert.ok(s.j.cave && !/"/.test(Buffer.from(s.j.cave, "base64").toString()), "not readable as it is");
+  const r = S.runs.get(s.j.run);
+  const k = Buffer.from(s.j.run);
+  const raw = Buffer.from(s.j.cave, "base64");
+  for (let i = 0; i < raw.length; i++) raw[i] ^= k[i % k.length] ^ ((i * 151) & 255);
+  const [w, p, , rs] = JSON.parse(raw.toString());
+  assert.deepStrictEqual(w, r.cave.w.map((q) => [q.x, q.y]));
+  assert.deepStrictEqual(p, r.cave.p.map((q) => [q.x, q.y]));
+  assert.strictEqual(rs, r.cave.rs);
+});
