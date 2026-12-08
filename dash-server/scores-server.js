@@ -819,13 +819,14 @@ async function handle(req, res) {
       playMerge(device, me);
       return ok({ player: pub(me) });
     }
-    // a new account: a password and an email are required
+    // a new account: a password is required; an email too unless they skip it ([2026-12-07]
+    // SKIP: then a forgotten password is reset by hand, as before)
     const pass = String(b.pass || "");
     if (!pass) return fail(400, "Choose a password (" + PASS_MIN + " to " + PASS_MAX + " characters).", { needPass: true });
     const badPass = passProblem(pass);
     if (badPass) return fail(400, badPass, { needPass: true });
     const email = String(b.email || "").trim().toLowerCase();
-    const badEmail = emailProblem(email);
+    const badEmail = email ? emailProblem(email) : "";
     if (badEmail) return fail(400, badEmail, { needEmail: true });
     if (over("newname", ip, 60, 3600000)) return fail(429, "Too many new accounts from here. Try again later.");
     const p = { id: DB.players.next++, name, lc, keys: [], pass: await hashPass(pass), email, at: now(), hide: false, dev: dev || "" };

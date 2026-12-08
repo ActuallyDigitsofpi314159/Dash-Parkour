@@ -1261,11 +1261,11 @@ async function waitNote(pred) {
   for (let i = 0; i < 100; i++) { const n = NOTES.find(pred); if (n) return n; await new Promise((ok) => setTimeout(ok, 20)); }
   return null;
 }
-test("accounts: an email is required for a new account, and can be added or changed with the password", async () => {
+test("accounts: an email at sign-up (or skipped), added or changed with the password", async () => {
   const ip = "10.7.0.9";
-  let r = await call("/api/name", { name: "Mail_Less", pass: "eight888", mode: "create", email: "" }, undefined, ip);
-  assert.strictEqual(r.code, 400);
-  assert.strictEqual(r.j.needEmail, true);
+  let r = await call("/api/name", { name: "Skip_Mail", pass: "eight888", mode: "create", email: "" }, undefined, ip);
+  assert.strictEqual(r.code, 200, "the email can be skipped");
+  assert.strictEqual(r.j.player.email, "");
   r = await call("/api/name", { name: "Mail_Less", pass: "eight888", mode: "create", email: "not-an-email" }, undefined, ip);
   assert.strictEqual(r.code, 400);
   assert.ok(!(await adm("/players?q=mail_less")).j.players.length, "nothing was made");
