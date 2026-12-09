@@ -8788,6 +8788,7 @@ function _typeof(o) {
         try {
           curSketch.onFrameStart();
           p.redraw();
+          if (window.__dashAfterDraw) window.__dashAfterDraw(); // [2026-12-09] (the hitbox view)
           curSketch.onFrameEnd();
         } finally {
           p.__dashDT = undefined;
@@ -28838,6 +28839,168 @@ function program() {
 
   // Cam be put in settings
   var showHitboxes = false;
+  // [2026-12-09] X (Developer Keybinds): the hitbox view. Everything drawn as only its
+  // hitbox, filled in a colour by what it is, on plain white (hbFlush, after each frame).
+  // The shapes are collected while the frame draws (the H key's hitbox code runs, but
+  // hands its shapes here instead), each with the canvas transform it had then.
+  var hbView = false,
+    hbHadBoxes = false,
+    hbQ = [];
+  var HB_COL = {
+    block: [70, 74, 86], trampoline: [30, 190, 80], lava: [255, 110, 0], poison: [150, 60, 210],
+    conveyorbelt: [0, 165, 165], hyperbelt: [0, 110, 255], checkpoint: [140, 220, 0], launcher: [255, 70, 200],
+    spike: [225, 0, 0], other: [160, 115, 60], sign: [110, 195, 255], boing: [0, 34, 128], thorn: [120, 0, 0],
+    zapp: [255, 195, 0], player: [0, 200, 60], others: [0, 150, 120], portal: [255, 175, 0], attack: [255, 0, 110], boss: [200, 0, 255]
+  };
+  var HB_KEY = [["player", "Dash"], ["block", "Solid"], ["spike", "Spikes"], ["lava", "Lava"], ["poison", "Poison"], ["trampoline", "Trampoline"],
+    ["conveyorbelt", "Belt"], ["hyperbelt", "Hyper belt"], ["launcher", "Launcher"], ["checkpoint", "Checkpoint"], ["portal", "Portal"], ["sign", "Sign"],
+    ["zapp", "Zapp"], ["thorn", "Thorn"], ["boing", "Boing"], ["boss", "Boss"], ["attack", "Attack"], ["others", "Other players"], ["other", "Other"]];
+  var hbAdd = function hbAdd(kind, pts, circle) {
+    var m = null;
+    try {
+      m = __p.externals.context.getTransform();
+    } catch (e) {}
+    hbQ.push({ k: HB_COL[kind] ? kind : "other", m: m, pts: pts, c: circle || null });
+  };
+  var hbVerts = function hbVerts(o) {
+    var v = getVertices(o);
+    return [[v[0].x, v[0].y], [v[1].x, v[1].y], [v[2].x, v[2].y], [v[3].x, v[3].y]];
+  };
+  var hbToggle = function hbToggle() {
+    hbView = !hbView;
+    if (hbView) {
+      hbHadBoxes = showHitboxes;
+      showHitboxes = true; // (so every hitbox's code runs, and hands its shape over)
+    } else {
+      showHitboxes = hbHadBoxes;
+    }
+    hbQ = [];
+    if (typeof mpChatLine === "function") {
+      mpChatLine("", "Hitbox view " + (hbView ? "on" : "off") + " (X)", -1);
+    }
+  };
+  // the level's own hitboxes (where H draws them): objects, signs, enemies, players, the portal
+  var hbLevel = function hbLevel() {
+    var i;
+    for (i = 0; i < lvl.objects.length; i++) {
+      var o = lvl.objects[i];
+      if (o.type === "spike") {
+        var amount = o.amount || __p.max(1, __p.floor(o.w / 20)),
+          spikeW = o.w / amount;
+        for (var q = 0; q < amount; q++) {
+          var bx = -o.w / 2 + q * spikeW;
+          var A = rotatePoint(o.x + bx, o.y + o.h / 2, o.x, o.y, o.r),
+            B = rotatePoint(o.x + bx + spikeW, o.y + o.h / 2, o.x, o.y, o.r),
+            C = rotatePoint(o.x + bx + spikeW * 0.5, o.y - o.h / 2, o.x, o.y, o.r);
+          hbAdd("spike", [[A.x, A.y], [B.x, B.y], [C.x, C.y]]);
+        }
+      } else if (o.w && o.h) {
+        hbAdd(o.type ? o.type : "block", hbVerts(o));
+      }
+    }
+    for (i = 0; i < signs.length; i++) {
+      hbAdd("sign", hbVerts(signs[i]));
+    }
+    for (i = 0; i < enemies.length; i++) {
+      var e = enemies[i];
+      if (e.alive === false) {
+        continue;
+      }
+      if (e instanceof Boing) {
+        hbAdd("boing", hbVerts({ x: e.x, y: e.y + e.size * 0.25, w: e.size, h: e.size * 1.5, r: 0 }));
+      } else if (e instanceof Thorn) {
+        var sf = e.size / 50;
+        hbAdd("thorn", [[e.x - 20 * sf, e.y], [e.x + 20 * sf, e.y], [e.x, e.y - 20 * sf]]);
+      } else if (e instanceof Zapp) {
+        hbAdd("zapp", hbVerts({ x: e.x + e.size / 2, y: e.y + e.size / 4, w: e.size, h: e.size / 1.5, r: 0 }));
+      }
+    }
+    if (lvl.portal && currentLevel !== 3 && currentLevel !== 7 && currentLevel !== 11 && currentLevel !== 15 && currentLevel !== 16) {
+      hbAdd("portal", hbVerts(lvl.portal));
+    }
+    if (typeof MP !== "undefined" && MP.active) {
+      for (var k in MP.players) {
+        var g = MP.players[k] && MP.players[k].ghost;
+        if (g && g.w && g.h && MP.players[k].id !== MP.myId) {
+          hbAdd("others", hbVerts(g));
+        }
+      }
+    }
+    if (!p.dead) {
+      hbAdd("player", hbVerts(p));
+    }
+  };
+  // after each frame: plain white, every shape filled in its colour, and the key
+  var hbFlush = function hbFlush() {
+    var q = hbQ;
+    hbQ = [];
+    if (!hbView || scene !== "game" || qMenuActive || !q.length) {
+      return;
+    }
+    var ctx = __p.externals.context,
+      cv = __p.externals.canvas;
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = "source-over";
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, cv.width, cv.height);
+    for (var i = 0; i < q.length; i++) {
+      var h = q[i],
+        c = HB_COL[h.k];
+      if (h.m) {
+        ctx.setTransform(h.m);
+      }
+      var sc = h.m ? Math.sqrt(h.m.a * h.m.a + h.m.b * h.m.b) || 1 : 1;
+      ctx.beginPath();
+      if (h.c) {
+        ctx.arc(h.c[0], h.c[1], Math.max(0.5, h.c[2]), 0, Math.PI * 2);
+      } else {
+        ctx.moveTo(h.pts[0][0], h.pts[0][1]);
+        for (var n = 1; n < h.pts.length; n++) {
+          ctx.lineTo(h.pts[n][0], h.pts[n][1]);
+        }
+        ctx.closePath();
+      }
+      ctx.fillStyle = "rgba(" + c[0] + "," + c[1] + "," + c[2] + ",0.55)";
+      ctx.fill();
+      ctx.lineWidth = 2 / sc;
+      ctx.strokeStyle = "rgb(" + (c[0] * 0.6 | 0) + "," + (c[1] * 0.6 | 0) + "," + (c[2] * 0.6 | 0) + ")";
+      ctx.stroke();
+    }
+    // the key: the colours of what this frame had
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    var u = cv.height / 600,
+      seen = {};
+    for (i = 0; i < q.length; i++) {
+      seen[q[i].k] = 1;
+    }
+    var rows = HB_KEY.filter(function (r) {
+      return seen[r[0]];
+    });
+    ctx.font = "bold " + Math.round(12 * u) + "px sans-serif";
+    ctx.textBaseline = "middle";
+    var y = cv.height - (rows.length * 17 + 30) * u;
+    ctx.fillStyle = "rgba(255,255,255,0.9)";
+    ctx.fillRect(8 * u, y - 8 * u, 130 * u, (rows.length * 17 + 26) * u);
+    ctx.fillStyle = "#111";
+    ctx.fillText("HITBOX VIEW (X)", 14 * u, y + 4 * u);
+    for (i = 0; i < rows.length; i++) {
+      var col = HB_COL[rows[i][0]],
+        ry = y + (22 + i * 17) * u;
+      ctx.fillStyle = "rgb(" + col[0] + "," + col[1] + "," + col[2] + ")";
+      ctx.fillRect(14 * u, ry - 6 * u, 12 * u, 12 * u);
+      ctx.fillStyle = "#222";
+      ctx.fillText(rows[i][1], 32 * u, ry);
+    }
+    ctx.restore();
+  };
+  window.__dashAfterDraw = function () {
+    if (hbView || hbQ.length) {
+      hbFlush();
+    }
+  };
 
   // OBB helpers
   var rotatePoint = function rotatePoint(px, py, cx, cy, angle) {
@@ -29129,10 +29292,14 @@ function program() {
 
     // Optional: Draw hitboxes globally if toggled
     if (typeof showHitboxes !== "undefined" && showHitboxes) {
-      __p.strokeWeight(2);
-      __p.noFill();
-      __p.stroke(255, 0, 0);
-      __p.triangle(triVerts[0].x, triVerts[0].y, triVerts[1].x, triVerts[1].y, triVerts[2].x, triVerts[2].y);
+      if (hbView) {
+        hbAdd("attack", [[triVerts[0].x, triVerts[0].y], [triVerts[1].x, triVerts[1].y], [triVerts[2].x, triVerts[2].y]]);
+      } else {
+        __p.strokeWeight(2);
+        __p.noFill();
+        __p.stroke(255, 0, 0);
+        __p.triangle(triVerts[0].x, triVerts[0].y, triVerts[1].x, triVerts[1].y, triVerts[2].x, triVerts[2].y);
+      }
     }
     var playerVerts = getVertices(player);
     return polygonOverlap(playerVerts, triVerts);
@@ -29191,6 +29358,11 @@ function program() {
   };
   var drawDiamondHitbox = function drawDiamondHitbox(hitbox) {
     var verts = getDiamondVertices(hitbox);
+    if (hbView) {
+      return hbAdd("boss", verts.map(function (v) {
+        return [v.x, v.y];
+      }));
+    }
     __p.stroke(255, 0, 0);
     __p.strokeWeight(2);
     __p.noFill();
@@ -29206,6 +29378,9 @@ function program() {
 
   // OBBs
   var drawHitbox = function drawHitbox(obj) {
+    if (hbView) {
+      return hbAdd("attack", hbVerts(obj));
+    }
     var v = getVertices(obj); // Get the 4 corners calculated for SAT
 
     __p.fill(255, 0, 0, 100);
@@ -29215,9 +29390,12 @@ function program() {
   };
 
   // [BUGFIX] Shared debug overlays so every attack hitbox shows with showHitboxes (H key).
-  var debugHitbox = function debugHitbox(obj) {
+  var debugHitbox = function debugHitbox(obj, kind) {
     if (!showHitboxes || !obj) {
       return;
+    }
+    if (hbView) {
+      return hbAdd(kind || (obj === p ? "player" : "attack"), hbVerts(obj));
     }
     __p.pushStyle();
     var v = getVertices(obj);
@@ -29230,6 +29408,9 @@ function program() {
   var debugHitCircle = function debugHitCircle(x, y, r) {
     if (!showHitboxes) {
       return;
+    }
+    if (hbView) {
+      return hbAdd("attack", null, [x, y, r]);
     }
     __p.pushStyle();
     __p.noFill();
@@ -29254,6 +29435,10 @@ function program() {
       var A = rotatePoint(o.x + bx, o.y + o.h / 2, o.x, o.y, o.r || 0);
       var B = rotatePoint(o.x + bx + spikeW, o.y + o.h / 2, o.x, o.y, o.r || 0);
       var C = rotatePoint(o.x + bx + spikeW * 0.5, o.y - o.h / 2, o.x, o.y, o.r || 0);
+      if (hbView) {
+        hbAdd("spike", [[A.x, A.y], [B.x, B.y], [C.x, C.y]]);
+        continue;
+      }
       __p.triangle(A.x, A.y, B.x, B.y, C.x, C.y);
     }
     __p.popStyle();
@@ -42936,7 +43121,7 @@ function program() {
           __p.rectMode(__p.CORNER); // Safely reset to standard engine default
 
           // Solid Collision Resolution using your SAT OBB Engine
-          debugHitbox(plat);
+          debugHitbox(plat, "block");
           var hitPlat = admSolid(checkCollision(p, plat));
           if (hitPlat !== null) {
             // Push the player out of the platform geometry instantly
@@ -50909,6 +51094,10 @@ function program() {
                   var A = rotatePoint(s.x + bx, s.y + by, s.x, s.y, s.r);
                   var B = rotatePoint(s.x + rx, s.y + by, s.x, s.y, s.r);
                   var C = rotatePoint(s.x + ax, s.y + ay, s.x, s.y, s.r);
+                  if (hbView) {
+                    hbAdd("spike", [[A.x, A.y], [B.x, B.y], [C.x, C.y]]);
+                    continue;
+                  }
                   __p.strokeWeight(1.2);
                   __p.stroke(255, 0, 0);
                   __p.triangle(A.x, A.y, B.x, B.y, C.x, C.y);
@@ -51412,7 +51601,7 @@ function program() {
                 h: o.h,
                 r: o.r
               }; // arena hitbox
-              debugHitbox(arenaObj); // [v1.5] the boss arena shows with Show Hitboxes too
+              debugHitbox(arenaObj, "block"); // [v1.5] the boss arena shows with Show Hitboxes too
 
               var mtv = admSolid(checkCollision(p, arenaObj));
               if (mtv) {
@@ -51627,7 +51816,11 @@ function program() {
               __p.fill(255, 0, 0, 150);
               __p.rectMode(__p.CENTER);
               if (showHitboxes) {
-                __p.rect(spotHitbox.x, spotHitbox.y, spotHitbox.w, spotHitbox.h);
+                if (hbView) {
+                  hbAdd("attack", hbVerts({ x: spotHitbox.x, y: spotHitbox.y, w: spotHitbox.w, h: spotHitbox.h, r: 0 }));
+                } else {
+                  __p.rect(spotHitbox.x, spotHitbox.y, spotHitbox.w, spotHitbox.h);
+                }
               }
               __p.rectMode(__p.CORNER);
 
@@ -51704,7 +51897,9 @@ function program() {
               skinFxRun(); // [v1.6] skin spawn / death animations and trails
             });
             admDrawOver(); // [ADMIN] orbital strikes, over everyone
-            if (showHitboxes) {
+            if (hbView) {
+              hbLevel(); // [2026-12-09] the hitbox view (X)
+            } else if (showHitboxes) {
               // draw object hitboxes
               for (var i = 0; i < lvl.objects.length; i++) {
                 var o = lvl.objects[i];
@@ -54669,6 +54864,7 @@ function program() {
     var row = {
       n: cleanText(name),
       x: C.text,
+      raw: name ? raw : "", // [2026-12-09] (as typed: for /report)
       c: colorIdx,
       ch: !!ch,
       dv: dv || "",
@@ -58746,6 +58942,7 @@ function program() {
   //                its username (never usable again) and all its times. Their Wi-Fi and
   //                device aren't blocked.
   //   /unban NAME  the username can be used again (and an old multiplayer ban ends)
+  //   /report NAME [2026-12-09] (helpers too) their chat lines to Digits and Kineto
   var mpCommand = function mpCommand(msg) {
     if (/^\/rules\s*$/i.test(msg)) {
       mpShowRules(null, true); // [v1.9]
@@ -58755,13 +58952,59 @@ function program() {
       mpDevSpectate(!ADM.spectate); // [v1.4]
       return true;
     }
+    // [2026-12-09] /report NAME (helpers, Digitsofpi and Kineto): the player's name and
+    // what they wrote in this chat go to Digits and Kineto, who can ban them
+    var rp = /^\/report\b\s*(.*)$/i.exec(msg);
+    if (rp) {
+      if (!dkStaff() || !dkModOn()) {
+        mpChatLine("", dkStaff() ? "Reports need the D&K accounts (this game on the website)." : "Unknown command.", -1);
+        return true;
+      }
+      var rname = rp[1].replace(/^\s+|\s+$/g, "").slice(0, 16);
+      if (!rname) {
+        mpChatLine("", "Type /report and the player's name.", -1);
+        return true;
+      }
+      var rt = null;
+      for (var rk in MP.players) {
+        if (MP.players[rk] && String(MP.players[rk].name).toLowerCase() === rname.toLowerCase()) {
+          rt = MP.players[rk];
+        }
+      }
+      if (rt && rt.id === MP.myId) {
+        mpChatLine("", "That's you!", -1);
+        return true;
+      }
+      var rlc = cleanText(rt ? rt.name : rname).toLowerCase(),
+        said = [];
+      for (var ri = 0; ri < MP.chatLines.length; ri++) {
+        var RL = MP.chatLines[ri];
+        if (RL.n && RL.n.toLowerCase() === rlc) {
+          said.push(RL.raw || RL.x);
+        }
+      }
+      if (!srvModKey()) {
+        srvAskModKey("to /report");
+        return true;
+      }
+      window.DKScores.call("/report", {
+        name: srvTxt(rt ? rt.name : rname),
+        lines: said.slice(-40),
+        party: typeof SRV !== "undefined" && (SRV.party ? SRV.party.id : SRV.joinedParty) || ""
+      }).then(function (j) {
+        mpChatLine("", j.text || "Reported.", -1);
+      }, function (e) {
+        mpChatLine("", e && e.error || "That didn't work.", -1);
+      });
+      return true;
+    }
     var m = /^\/(kick|ban|unban)\b\s*(.*)$/i.exec(msg);
     if (!m) {
       return false;
     }
-    // [v1.12] helpers: /kick only
+    // [v1.12] helpers: /kick only ([2026-12-09] and /report)
     if (!admOn() && !(helperOn() && m[1].toLowerCase() === "kick")) {
-      mpChatLine("", helperOn() ? "Helpers can /kick, nothing else." : "Unknown command.", -1);
+      mpChatLine("", helperOn() ? "Helpers can /kick and /report, nothing else." : "Unknown command.", -1);
       return true;
     }
     var cmd = m[1].toLowerCase(),
@@ -66647,6 +66890,10 @@ function program() {
         if (typeof mpChatLine === "function") {
           mpChatLine("", "Hitboxes " + (showHitboxes ? "on" : "off"), -1); // [v1.1]
         }
+      }
+      // [2026-12-09] X: the hitbox view (only hitboxes, on white, coloured by what they are)
+      if (__p.keyCode === 88) {
+        hbToggle();
       }
       // [v5] G toggles Fancy Graphics
       if (__p.keyCode === 71) {

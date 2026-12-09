@@ -60,7 +60,7 @@ const rnd = () => crypto.randomBytes(6).readUIntBE(0, 6) / 2 ** 48; // [0, 1), u
 const now = () => Date.now();
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
-const FILES = { players: path.join(DATA_DIR, "players.json"), boards: path.join(DATA_DIR, "boards.json"), denied: path.join(DATA_DIR, "denied.json"), play: path.join(DATA_DIR, "play.json"), review: path.join(DATA_DIR, "review.json"), saves: path.join(DATA_DIR, "saves.json"), resets: path.join(DATA_DIR, "resets.json"), banned: path.join(DATA_DIR, "banned.json") };
+const FILES = { players: path.join(DATA_DIR, "players.json"), boards: path.join(DATA_DIR, "boards.json"), denied: path.join(DATA_DIR, "denied.json"), play: path.join(DATA_DIR, "play.json"), review: path.join(DATA_DIR, "review.json"), saves: path.join(DATA_DIR, "saves.json"), resets: path.join(DATA_DIR, "resets.json"), banned: path.join(DATA_DIR, "banned.json"), reports: path.join(DATA_DIR, "reports.json") };
 const RECS_DIR = path.join(DATA_DIR, "recs");
 function readJson(f, fallback) { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch (e) { return fallback; } }
 function writeJson(f, data) {
@@ -80,9 +80,12 @@ function writeJson(f, data) {
 // denied: { boardId: { id: [score, at, why] } }   (shown to that player for 24 hours)
 // play: { dash: { p: { id: rec }, dev: { deviceHash: rec } } }, rec = { all, d: { day: ms }, at }
 // review: { list: { id: { id, board, pid, ms, at, run, rec, z, gt, mode, notified } } }   (DASH runs to watch)
+// reports: { list: { id: { id, at, by, name, pid, lines: [text], party, state, decidedBy, decidedAt } } }
+//   ([2026-12-09] a helper's /report in DASH: the player and their chat lines, for Digits and
+//   Kineto to ban or dismiss; kept 30 days)
 // saves: { playerId: { game: { d, v, at } } }   (each player's game progress: the same on every
 //   device signed in to the name; v counts up with each change)
-const DB = { players: readJson(FILES.players, { next: 1, list: {} }), boards: readJson(FILES.boards, {}), denied: readJson(FILES.denied, {}), play: readJson(FILES.play, {}), review: readJson(FILES.review, { list: {} }), saves: readJson(FILES.saves, {}), resets: readJson(FILES.resets, { list: {} }), banned: readJson(FILES.banned, { names: {} }) };
+const DB = { players: readJson(FILES.players, { next: 1, list: {} }), boards: readJson(FILES.boards, {}), denied: readJson(FILES.denied, {}), play: readJson(FILES.play, {}), review: readJson(FILES.review, { list: {} }), saves: readJson(FILES.saves, {}), resets: readJson(FILES.resets, { list: {} }), banned: readJson(FILES.banned, { names: {} }), reports: readJson(FILES.reports, { list: {} }) };
 const dirty = new Set();
 function save(which) { dirty.add(which); }
 function flush() {
@@ -290,6 +293,8 @@ function over(kind, who, max, ms) {
 // (only looks: true if `kind` has already had `max` within `ms`)
 function tooMany(kind, who, max, ms) { const b = buckets.get(kind + "|" + who); return !!b && now() - b.t <= ms && b.n >= max; }
 setInterval(() => { const t = now(); for (const [k, b] of buckets) if (t - b.t > 3600000) buckets.delete(k); }, 600000).unref();
+// (reports go after 30 days)
+setInterval(() => { const t = now(); let n = 0; for (const e of Object.values(DB.reports.list)) if (t - e.at > 30 * 86400000) { delete DB.reports.list[e.id]; n++; } if (n) save("reports"); }, 3600000).unref();
 
 // ---------------- boards ----------------
 function better(board, a, b) { return BOARDS[board].better === "low" ? a < b : a > b; }
@@ -1312,6 +1317,23 @@ async function handle(req, res) {
     if (!e || !e.pid) return fail(404, GONE, { gone: true });
     return ok(reviewInfo(e));
   }
+  // [2026-12-09] /report NAME in DASH (helpers, Digits and Kineto): the player's name and
+  // their chat lines go to Digits and Kineto (the admin page's Reports, and a phone notice)
+  if (p0 === "/api/report") {
+    const no = staffCheck("");
+    if (no !== null) return no;
+    if (over("report", "p" + me.id, 20, 3600000)) return fail(429, "That's a lot of reports. Wait a while.");
+    const name = String(b.name || "").trim().slice(0, 16);
+    if (!name) return fail(400, "Who? Type /report and the player's name.");
+    const lines = (Array.isArray(b.lines) ? b.lines : []).slice(-40).map((x) => String(x == null ? "" : x).replace(/[\u0000-\u001f]+/g, " ").slice(0, 300)).filter(Boolean);
+    const p = findPlayer(name);
+    const e = { id: crypto.randomBytes(9).toString("base64url"), at: now(), by: me.name, name: p ? p.name : name, pid: p ? p.id : 0, lines, party: String(b.party || "").slice(0, 40), state: "open" };
+    DB.reports.list[e.id] = e;
+    save("reports");
+    log("REPORT", me.name, "reported", e.name, lines.length + " chat lines", e.id);
+    notifySend("Report: " + e.name, me.name + " reported " + e.name + (lines.length ? ":\n" + lines.slice(-3).join("\n") : " (no chat lines)"), SITE.replace(/\/$/, "") + "/admin/?report=" + e.id, "warning");
+    return ok({ ok: true, text: "Reported " + e.name + (lines.length ? " with their last " + lines.length + " chat line" + (lines.length === 1 ? "" : "s") : "") + ". Digits and Kineto will take a look." });
+  }
   // /ban and /unban in DASH (Digits and Kineto)
   if (p0 === "/api/ban" || p0 === "/api/unban") {
     const no = staffCheck("dev");
@@ -1638,6 +1660,31 @@ function adminCmd(a, b, q, post, by) {
     return R(200, { ok: true, n });
   }
   if (a === "/unban") return R(200, { ok: true, was: unbanName(b.name, by) });
+  // [2026-12-09] the reports: open ones first, then the last 30 days' decided ones
+  if (a === "/reports") {
+    const all = Object.values(DB.reports.list).sort((x, y) => (x.state === "open" ? 0 : 1) - (y.state === "open" ? 0 : 1) || y.at - x.at);
+    return R(200, { reports: all.slice(0, 100).map((e) => ({ ...e, account: !!(e.pid && DB.players.list[e.pid]) })) });
+  }
+  if (a === "/report") {
+    const e = DB.reports.list[String(b.id || "")];
+    if (!e) return R(404, { error: "That report is gone." });
+    if (e.state !== "open") return R(409, { error: "Already " + e.state + (e.decidedBy ? " by " + e.decidedBy : "") + "." });
+    let text = "Dismissed.";
+    if (b.ban) {
+      const p = e.pid && DB.players.list[e.pid];
+      if (p) {
+        const bad = banPlayer(p, by);
+        if (bad) return R(403, { error: bad });
+        text = "Banned " + p.name + ": their account and all its times are gone, and nobody can use that username again.";
+      } else text = e.name + " has no D&K account to ban (kick them from the party instead).";
+    }
+    e.state = b.ban ? "banned" : "dismissed";
+    e.decidedBy = by;
+    e.decidedAt = now();
+    save("reports");
+    log("ADMIN", by, e.state, "report", e.id, "on", e.name);
+    return R(200, { ok: true, text });
+  }
   if (a === "/oops") return R(200, { oops: OOPS.slice().reverse() });
   if (a === "/banned") return R(200, { banned: Object.values(DB.banned.names) });
   const p = findPlayer(b.name);

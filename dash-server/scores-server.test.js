@@ -1638,6 +1638,32 @@ test("the leaderboard search finds players by name (and dev / helper), with thei
   void k;
 });
 
+test("/report: a helper sends a player's chat lines; only Digits and Kineto see them, and can ban or dismiss", async () => {
+  const before = NOTES.length;
+  const hk = await named("Report_Helper");
+  await named("Report_Target");
+  await adm("/helper", { name: "Report_Helper", on: true });
+  const plain = await named("Report_Plain");
+  assert.strictEqual((await call("/api/report", { name: "Report_Target", lines: ["hi"] }, plain)).code, 403, "not staff");
+  const r = await call("/api/report", { name: "report_target", lines: ["you all stink", "x".repeat(400)], party: "ABCD" }, hk);
+  assert.strictEqual(r.code, 200, JSON.stringify(r.j));
+  assert.match(r.j.text, /Reported Report_Target with their last 2 chat lines/);
+  await new Promise((ok) => setTimeout(ok, 150));
+  assert.ok(NOTES.slice(before).some((n) => /^Report: Report_Target/.test(n.title || "")), "a phone notice");
+  // (helpers can't list or decide them)
+  assert.strictEqual((await call("/api/admin/reports", {}, hk)).code, 403);
+  const list = await call("/api/admin/reports", {}, await kin());
+  const e = list.j.reports.find((x) => x.name === "Report_Target");
+  assert.ok(e && e.state === "open" && e.by === "Report_Helper" && e.account);
+  assert.strictEqual(e.lines[1].length, 300);
+  const d = await call("/api/admin/report", { id: e.id, ban: true }, await kin());
+  assert.strictEqual(d.code, 200, JSON.stringify(d.j));
+  assert.match(d.j.text, /Banned Report_Target/);
+  assert.strictEqual((await call("/api/admin/report", { id: e.id, ban: false }, await kin())).code, 409, "only once");
+  assert.ok(!Object.values(S.DB.players.list).some((p) => p.name === "Report_Target"));
+  await adm("/unban", { name: "Report_Target" });
+});
+
 test("old DASH times: +0.5 s (boss levels +1.5 s) once, only those set before the game's clock", () => {
   const pid = 777001, pid2 = 777002, old = S.DASH_CLOCK_LIVE - 3600000, fresh = S.DASH_CLOCK_LIVE + 1000;
   S.DB.boards["dash-1"] = S.DB.boards["dash-1"] || {};
