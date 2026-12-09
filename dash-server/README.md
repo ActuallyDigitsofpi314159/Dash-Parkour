@@ -96,7 +96,7 @@ Other commands:
 | `dash-party history` | the last 50 parties: who made them, how long they were up, who joined and left, wrong passcodes, kicks and bans |
 | `dash-party history N` | the full timeline of party number N from that list |
 | `dash-party stats` | how the game is doing: players online now, the most at once, players and new players per day, multiplayer use, parties and joins, and the busiest hours. **A player counts only after a minute of play that day** (on screen): quick visits are left out of players, new players, multiplayer, skins, how far players get and the different players ever. The update recounts the days that have playtime (since v1.9) the same way; days before that keep counting everyone. Also **how long people really played** each day (1 to 10 minutes, 10+ minutes, the median and the total, and how many quick visits were left out); **skins** (how many players used each and its share of playtime, last 7 days); **multiplayer modes** (the share of multiplayer playing time in LINKED, RACE, RELAY and FREEZE, last 7 days, from v1.10); and **how far players get** (how many beat each of the 16 levels, and the percent who beat the game). Playtime only counts while the game is on screen. Every game on the website checks in (not only multiplayer); only a random device id is kept, never names or addresses |
-| `dash-party bans` / `dash-party unban NAME` | see bans, let someone back in |
+| `dash-party bans` / `dash-party unban NAME` | see bans (the D&K accounts banned, from `dk-scores banned`, and any multiplayer bans from before), let someone back in (both kinds) |
 | `dash-party notify on` | phone notices (ntfy app): a party with 2 or more players in it, the server back after being down (a crash, a power cut, or stopped for over 2 minutes; normal restarts and updates stay quiet) or crashing, a new record of players online or in multiplayer, the Cloudflare relay hard-stopping or coming back, and someone guessing admin keys or using a developer's name. It prints the topic to subscribe to. `notify test` sends one, `notify off` stops them |
 | `dash-party restart` | restart the server and the tunnel |
 | `dash-party fix` | run the watchdog's checks and fixes now |
@@ -111,17 +111,24 @@ The full setup log is in `~/dash-setup.log`.
 Digitsofpi and Kineto sign in with their D&K accounts (the website's account box) and get
 everything there: **Runs** (the DASH runs waiting for review, grouped by game, the game with
 the most first and each game's oldest run first: watch one right in the page, with a speed
-slider from 0.25x to 6x, then Approve or Deny), **Online** (the party server and every party
-with its players: Kick), **Players** (find an account: ban, helper, hide, rename, erase its
-DASH runs; unban usernames), **Helpers** (appoint a helper by username, or take it away),
-**Resets** (password reset requests), **Scores** (counts, any board
-with Remove, wiping every board), **Pi** (the console's commands below) and **Relay**
-(Cloudflare's usage and setup). The phone notices for a run or a reset open it there.
+slider from 0.25x to 6x, then Approve or Deny; a run whose game clock fell behind the
+server's says so), **Online** (the party server and every party with its players: Kick),
+**Stats** (only to look at: players now, by day and by hour, accounts and boards, playtime and
+deaths per game, runs and reports waiting, and the Cloudflare relay's usage), **Players**
+(find an account: ban, helper, hide, rename, erase its DASH runs; unban usernames; click a
+name for its email, playtime, top games, board scores and internet addresses, with where
+each one is and which other accounts use it, and a world map of where everyone plays),
+**Helpers** (appoint a helper by username, or take it away), **Resets** (password reset
+requests), **Reports** (a helper's `/report`: the player's chat lines, Ban or Dismiss),
+**Scores** (counts, any board with Remove, wiping every board) and **Pi** (the console's
+commands below, and the Cloudflare relay's setup at the bottom). The phone notices for a
+run, a reset or a report open it there (`?run=ID`, `?reset=ID`, `?report=ID`).
 
 **Helpers** (appointed on the admin page or with `dk-scores helper NAME`) sign in the same
-way and see only Runs and Online: they approve or deny runs and kick players (also `/kick`
-in DASH, where their name shows a green **ADMIN** tag). They can't ban, and they don't get
-the developer tools in DASH.
+way and see only Runs, Online and Stats: they approve or deny runs, kick players (also `/kick`
+in DASH, where their name shows a green **ADMIN** tag) and report them (`/report NAME` in
+DASH). They can't ban or change anything on Stats, and they don't get the developer tools
+in DASH.
 
 There are **no admin keys** any more ([v1.12]): the first time Digitsofpi or Kineto signs in
 with their old admin key as the password, it becomes an ordinary password (change it on the
@@ -161,7 +168,7 @@ username and password, and press a button (Status, Update, Restart, Fix, Errors,
   of the games.
 * Hidden files, `.git` and the `dash-server` folder are never served.
 
-## /kick and /ban (Digitsofpi and Kineto; helpers: /kick)
+## /kick, /report and /ban (Digitsofpi and Kineto; helpers: /kick and /report)
 
 Sign in to your D&K account in DASH (the account button), use your name in
 multiplayer, and in a server-mode game type in chat:
@@ -175,7 +182,12 @@ multiplayer, and in a server-mode game type in chat:
   ends a multiplayer ban from before (those blocked a device and its internet
   address; `dash-party unban NAME` does the same on the Pi).
 
-Helpers can only `/kick`. Other players who type these commands just see
+* `/report NAME` (helpers too): sends that name's chat lines from your chat
+  (the last 40) to Digitsofpi and Kineto, with a phone notice. They read it on
+  the admin page's Reports tab and ban the account or dismiss it. Reports are
+  kept 30 days.
+
+Helpers can only `/kick` and `/report`. Other players who type these commands just see
 "Unknown command."
 
 ---
@@ -304,7 +316,7 @@ its own, so the server guards it.
 2. One **API token**: **My Profile** > **API Tokens** > **Create Token** > **Create
    Custom Token**, with two Account permissions, **Calls** (or **Realtime**): **Edit**,
    and **Account Analytics**: **Read**, for your account.
-3. Your D&K username and password (or use the admin page's **Relay** tab).
+3. Your D&K username and password (or use the bottom of the admin page's **Pi** tab; its usage is on **Stats**).
 
 The server checks the token, makes its own relay key with it, and turns the relay on.
 **Check usage** on the same page (signed in) shows the last 30 days and today.
@@ -536,4 +548,22 @@ The scores server (`scores-server.js`) keeps the D&K accounts (one per player, f
 | `dk-scores rename NAME NEW` | another name for a player (their scores stay) |
 | `dk-scores hide NAME` / `unhide NAME` | hide-ban: their scores only show to themselves |
 | `dk-scores remove BOARD NAME` | take a score off a board (`dash-play`: all of their DASH playtime) |
+| `dk-scores banned` / `dk-scores unban NAME` | the banned usernames, or let one be used again |
 | `dk-scores erase NAME` | erase all of a player's DASH runs: their time on every DASH board, runs waiting for review, "Denied" notes (asks for the name again; playtime, progress and the account stay) |
+
+### DASH: game errors, old times, the steady check, names
+
+- **Game errors** (`POST /api/oops`): when DASH hits an error while drawing a frame it now keeps going (it puts the drawing back in order and draws the next frame) instead of freezing, and sends the error once per visit (at most 5 different ones, 10 an hour per address) with where it happened: the scene, level, boss, menu, multiplayer and Dash's position. They're in the journal as `[oops]` (`journalctl -u dk-scores | grep oops`) and the last 50 on the admin `/oops` command. Use these to find the cause of a freeze.
+- **Old times got slower** (once, on the update after Dec 9, 2026): DASH times set before the game's clock fix (`DASH_CLOCK_LIVE`, Dec 9 03:15:50 UTC) got 0.5 s added, 1.5 s on the boss levels (1-4, 2-4, 3-4, X-4), so newer, fairly timed runs can beat them without wiping the boards. The boards from before are kept in `boards.before-nerf.json`, and `dash-nerf-20261209.done` stops it running twice.
+- **The steady check**: the game sends its own run clock with every pause, resume, checkpoint and finish. If it falls more than 0.4 s behind the server's clock (`DASH_LAG_MS`, 5 samples or more), the run goes to review whatever its place, and the review says how far it fell behind. A browser can't be trusted for tenths of a millisecond (the game counts in 60ths of a second), so the server's own clock is the time, and this catches a game slowed down on purpose.
+- **Reserved names**: `NAME_ALIASES` in `scores-server.js` gives a name to another account without showing it (`digitsofpi314159` signs in to Digitsofpi). Nobody else can take it or rename to it.
+- **Search** (`GET /api/find?q=`, 40 per 10 s): up to 8 players matching the text, with their 3 best places; the leaderboard page's search uses it.
+
+### Internet addresses and places
+
+The scores server keeps the last 5 internet addresses each account is used from (updated at most every 10 minutes, local addresses skipped), for 90 days (the account box says so). Only Digitsofpi and Kineto see them, on the admin page's Players tab.
+
+The places come from a free city database read on the Pi, so no address is ever sent anywhere: `dk-geoip` downloads **DB-IP's IP to City Lite** (`/var/lib/dk-scores/geo/dbip-city-lite.mmdb`, about 125 MB, CC BY 4.0: "IP Geolocation by DB-IP", https://db-ip.com) and the watchdog runs `dk-geoip auto` to get the new one each month. `dk-geoip status` shows which one is there, `sudo dk-geoip` gets it now. The scores server notices the new file by itself. Without it, the Players tab still shows the addresses, without places.
+
+`dash-party update` installs `scores-geo.js`, `dk-geoip` and the newest `dash-party` and `dk-scores` commands. The watchdog installs every `scores-*.js` from GitHub, but on purpose never the commands it runs as root, so run `dash-party update` once after they change.
+
