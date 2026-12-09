@@ -57297,7 +57297,12 @@ function program() {
         __p.noStroke();
         __p.fill(col[0] * 0.7, col[1] * 0.7, col[2] * 0.7);
         __p.textAlign(__p.CENTER, __p.CENTER);
-        __p.text(nm.length > 18 ? nm.slice(0, 17) + "." : nm, cx + cw / 2, ry + (rowH - 6) / 2);
+        var tWho = pl && aliveWho(mpAdmOf(pl));
+        if (tWho) {
+          aliveName("team" + id, tWho, nm.length > 18 ? nm.slice(0, 17) + "." : nm, cx + cw / 2, ry + (rowH - 6) / 2, __p.CENTER, __p.CENTER); // [2026-12-09]
+        } else {
+          __p.text(nm.length > 18 ? nm.slice(0, 17) + "." : nm, cx + cw / 2, ry + (rowH - 6) / 2);
+        }
         if (pl && laserNameOn(mpShownName(pl)) && laserNameOn(pl.name)) {
           var tw = __p.textWidth(mpShownName(pl));
           laserName(cx + cw / 2 - __p.textWidth(nm) / 2, cx + cw / 2 - __p.textWidth(nm) / 2 + tw, ry + (rowH - 6) / 2 + 5, 14);
@@ -60168,7 +60173,12 @@ function program() {
       var hatLift = st.sk === 19 ? 30 : st.sk === 20 ? 16 : 0; // clear of a top hat or crown
       var tagY = st.iv ? g.y + g.h / 2 + 32 + hatLift : g.y - g.h / 2 - 16 - hatLift;
       var shown = mpShownName(pl);
-      __p.text(shown, g.x, tagY);
+      var gWho = aliveWho(mpAdmOf(pl));
+      if (gWho) {
+        aliveName("tag" + pl.id, gWho, shown, g.x, tagY, __p.CENTER, __p.BOTTOM); // [2026-12-09]
+      } else {
+        __p.text(shown, g.x, tagY);
+      }
       if (laserNameOn(shown) && laserNameOn(pl.name)) {
         var lw = __p.textWidth(shown);
         laserName(g.x - lw / 2, g.x + lw / 2, tagY - 3, 14);
@@ -60232,22 +60242,25 @@ function program() {
     __p.noStroke();
     __p.rectMode(__p.CORNER);
     // the underline, with a soft glow under it
+    // ([2026-12-09] all of it only as long as the name: from its first letter to its last)
     __p.fill(255, 30, 40, 60 * k);
-    __p.rect(x0 - 2, yu - 1.5, x1 - x0 + 4, 5, 2);
+    __p.rect(x0, yu - 1.5, x1 - x0, 5, 2);
     __p.fill(230, 20, 30, 220 * k);
-    __p.rect(x0 - 1, yu, x1 - x0 + 2, 2);
+    __p.rect(x0, yu, x1 - x0, 2);
     if (t < dur) {
       var e = t / dur,
         ease = e * e * (3 - 2 * e),
-        bx = x0 - 8 + (x1 - x0 + 16) * ease,
+        bx = x0 + (x1 - x0) * ease,
         fade = __p.sin(e * 180) * k;
       // the part it has passed glows for a moment
       __p.fill(255, 30, 40, 80 * fade);
-      __p.rect(x0 - 3, yt - 2, __p.max(0, __p.min(bx, x1 + 3) - x0 + 3), yu - yt + 4, 3);
+      __p.rect(x0, yt - 2, __p.max(0, __p.min(bx, x1) - x0), yu - yt + 4, 3);
       // the beam: a wide soft glow, then a bright core
       for (var gi = 3; gi >= 1; gi--) {
+        var gl = __p.max(x0, bx - gi * 3),
+          gr = __p.min(x1, bx + gi * 3);
         __p.fill(255, 20, 30, 120 * fade / gi);
-        __p.rect(bx - gi * 3, yt - 6 - gi, gi * 6, yu - yt + 10 + gi * 2, gi * 3);
+        __p.rect(gl, yt - 6 - gi, __p.max(0, gr - gl), yu - yt + 10 + gi * 2, gi * 3);
       }
       __p.fill(255, 30, 40, 255 * fade);
       __p.rect(bx - 2, yt - 5, 4, yu - yt + 8, 2);
@@ -60255,9 +60268,93 @@ function program() {
       __p.rect(bx - 0.75, yt - 4, 1.5, yu - yt + 6);
       // and the underline flares up
       __p.fill(255, 80, 90, 255 * fade);
-      __p.rect(x0 - 2, yu - 0.5, x1 - x0 + 4, 3, 1.5);
+      __p.rect(x0, yu - 0.5, x1 - x0, 3, 1.5);
     }
     __p.popStyle();
+  };
+  // [2026-12-09] Digitsofpi's and Kineto's names (a developer's, signed in with the admin
+  // key: who is "digitsofpi" or "kineto"): glowing in their colour, each letter swaying a
+  // little on its own, as if alive; near the mouse Digits's letters push away from it and
+  // Kineto's are pulled towards it, springing back once it's gone. Draws txt (instead of
+  // text()): x is its left, or its middle with CENTER; vy: the caller's vertical
+  // alignment; site: which place draws it (each keeps its letters' springs); a: 0-1.
+  var ALIVE_COL = { digitsofpi: [255, 64, 70], kineto: [64, 150, 255] };
+  var aliveSt = {};
+  var aliveName = function aliveName(site, who, txt, x, y, align, vy, a) {
+    var col = ALIVE_COL[who];
+    a = a === undefined ? 1 : a;
+    txt = String(txt);
+    var ctx = __p.externals.context;
+    var w = __p.textWidth(txt),
+      x0 = align === __p.CENTER ? x - w / 2 : x;
+    var sz = __p.textSize ? __p.textAscent() + __p.textDescent() : 14;
+    var t = __p.millis() / 1000,
+      push = who === "digitsofpi" ? -1 : 1;
+    // the mouse where these letters are drawn (any camera, zoom or turn)
+    var mu = null,
+      scl = 1;
+    try {
+      var m = ctx.getTransform();
+      scl = Math.sqrt(m.a * m.a + m.b * m.b) || 1;
+      mu = m.inverse().transformPoint(new DOMPoint(__p.mouseX, __p.mouseY));
+    } catch (e) {}
+    var yc = vy === __p.BOTTOM ? y - sz * 0.45 : vy === __p.TOP ? y + sz * 0.45 : y;
+    __p.pushStyle();
+    __p.noStroke();
+    __p.textAlign(__p.CENTER, vy === undefined ? __p.BASELINE : vy);
+    var keepBlur = ctx.shadowBlur,
+      keepCol = ctx.shadowColor;
+    ctx.shadowColor = "rgba(" + col[0] + "," + col[1] + "," + col[2] + "," + (0.9 * a).toFixed(3) + ")";
+    ctx.shadowBlur = sz * 0.55 * scl;
+    var cx = x0;
+    for (var i = 0; i < txt.length; i++) {
+      var c = txt.charAt(i),
+        cw = __p.textWidth(c),
+        lx = cx + cw / 2;
+      cx += cw;
+      var k = site + "|" + who + "|" + i;
+      var st = aliveSt[k] || (aliveSt[k] = { x: 0, y: 0, vx: 0, vy: 0, f: -1 });
+      if (st.f !== __p.frameCount) {
+        // (once a frame: a spring towards where the mouse wants the letter)
+        st.f = __p.frameCount;
+        var tx = 0,
+          ty = 0;
+        if (mu) {
+          var dx = mu.x - lx,
+            dy = mu.y - yc,
+            d = Math.sqrt(dx * dx + dy * dy) || 1,
+            reach = sz * 3.6;
+          if (d < reach) {
+            var pw = (1 - d / reach) * sz * (push < 0 ? 0.42 : 0.3);
+            tx = push * dx / d * pw;
+            ty = push * dy / d * pw;
+          }
+        }
+        st.vx = (st.vx + (tx - st.x) * 0.18) * 0.72;
+        st.vy = (st.vy + (ty - st.y) * 0.18) * 0.72;
+        st.x += st.vx;
+        st.y += st.vy;
+      }
+      var sway = __p.sin(t * 140 + i * 52) * sz * 0.05,
+        rot = __p.sin(t * 110 + i * 75) * 4;
+      __p.pushMatrix();
+      __p.translate(lx + st.x, y + sway + st.y);
+      __p.rotate(rot);
+      __p.fill(col[0], col[1], col[2], 255 * a);
+      __p.text(c, 0, 0);
+      // (a lighter core over the glow, so it reads as lit)
+      ctx.shadowBlur = 0;
+      __p.fill(255, 255, 255, 70 * a);
+      __p.text(c, 0, 0);
+      ctx.shadowBlur = sz * 0.55 * scl;
+      __p.popMatrix();
+    }
+    ctx.shadowBlur = keepBlur;
+    ctx.shadowColor = keepCol;
+    __p.popStyle();
+  };
+  var aliveWho = function aliveWho(who) {
+    return ALIVE_COL[who] ? who : "";
   };
   // a small "DEV" pill in the admin's colour ([v1.12] "ADMIN" for a helper)
   var mpDevTag = function mpDevTag(x, y, who) {
@@ -61644,13 +61741,17 @@ function program() {
       }
       __p.textAlign(__p.LEFT, __p.CENTER);
       __p.fill(c[0], c[1], c[2]);
-      __p.text(nm, x + 44, ry + rh / 2 - 2);
+      var mine = pl.id === MP.myId;
+      var dev = mine ? mpMyTag() : mpTagOf(pl);
+      if (aliveWho(dev)) {
+        aliveName("pl" + pl.id, dev, nm, x + 44, ry + rh / 2 - 2, __p.LEFT, __p.CENTER); // [2026-12-09]
+      } else {
+        __p.text(nm, x + 44, ry + rh / 2 - 2);
+      }
       if (laserNameOn(nm) && laserNameOn(pl.name)) {
         laserName(x + 44, x + 44 + __p.textWidth(nm), ry + rh / 2 + 3, 15);
       }
       var nx = x + 48 + __p.textWidth(nm);
-      var mine = pl.id === MP.myId;
-      var dev = mine ? mpMyTag() : mpTagOf(pl);
       if (dev) {
         mpDevTag(nx, ry + rh / 2 - 12, dev);
         nx += mpTagW(dev) + 2;
@@ -61829,7 +61930,15 @@ function program() {
         __p.noStroke();
         __p.fill(c[0], c[1], c[2], R.a);
         var nameOnly = R.pre.slice(0, -1); // "<name>"
-        __p.text(nameOnly, nx, ly - 3);
+        if (aliveWho(R.L.dv)) {
+          // [2026-12-09] "<", the name alive, ">"
+          __p.text("<", nx, ly - 3);
+          aliveName("chat" + R.L.n, R.L.dv, R.L.n, nx + __p.textWidth("<"), ly - 3, __p.LEFT, __p.BOTTOM, R.a / 255);
+          __p.fill(c[0], c[1], c[2], R.a);
+          __p.text(">", nx + __p.textWidth("<" + R.L.n), ly - 3);
+        } else {
+          __p.text(nameOnly, nx, ly - 3);
+        }
         if (laserNameOn(R.L.n)) {
           var lx0 = nx + __p.textWidth("<");
           laserName(lx0, lx0 + __p.textWidth(R.L.n), ly - 7, 15, R.a / 255);

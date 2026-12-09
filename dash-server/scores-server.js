@@ -136,6 +136,10 @@ BOARDS["maze-mazes"] = { game: "Maze Man 2", what: "Mazes entered (all time)", b
 // (the same rules as the DASH Parkour party server: developers' names need an admin key,
 // and some names are never allowed)
 const DEV_NAMES = ["digitsofpi", "kineto"];
+// [2026-12-09] other names of an account: signing in with one signs in to that account (its
+// own name is still the one shown); nobody can make one or rename to it
+const NAME_ALIASES = { digitsofpi314159: "digitsofpi" };
+const idOfName = (lc) => byName.get(NAME_ALIASES[lc] || lc);
 const LOOK = { 0: "o", 1: "i", 3: "e", 4: "a", 5: "s", 7: "t", 8: "b", "@": "a", $: "s", "|": "i", "!": "i", l: "i" };
 const devName = (n) => {
   const t = String(n || "").toLowerCase().replace(/[0134578@$|!l]/g, (c) => LOOK[c]).replace(/[^a-z]/g, "");
@@ -316,6 +320,28 @@ function ranked(board, viewer, all) {
   const sign = BOARDS[board].better === "low" ? 1 : -1;
   rows.sort((x, y) => sign * (x.s - y.s) || x.at - y.at);
   return rows;
+}
+function findPlayers(q0) {
+  const q = q0.trim().toLowerCase().replace(/[^a-z0-9_]/g, "").slice(0, 16);
+  if (!q) return { players: [] };
+  const roleQ = q === "dev" || q === "devs" || q === "developer" ? "dev" : q === "helper" || q === "helpers" ? "helper" : "";
+  const hits = Object.values(DB.players.list).filter((p) => !p.hide && (p.lc.includes(q) || (roleQ && roleOf(p) === roleQ)));
+  if (!hits.length) return { players: [] };
+  const want = new Set(hits.map((p) => p.id));
+  const spots = new Map();
+  for (const board of Object.keys(BOARDS)) {
+    ranked(board, null).forEach((r, i) => {
+      if (!want.has(r.id)) return;
+      if (!spots.has(r.id)) spots.set(r.id, []);
+      spots.get(r.id).push({ board, r: i + 1, s: r.s });
+    });
+  }
+  const out = hits.filter((p) => spots.has(p.id)).map((p) => {
+    const sp = spots.get(p.id).sort((a, b) => a.r - b.r);
+    return { name: p.name, role: roleOf(p) || undefined, dev: p.dev || undefined, boards: sp.length, spots: sp.slice(0, 3), starts: p.lc.startsWith(q) };
+  });
+  out.sort((a, b) => (b.name.toLowerCase() === q) - (a.name.toLowerCase() === q) || b.starts - a.starts || a.spots[0].r - b.spots[0].r || b.boards - a.boards);
+  return { players: out.slice(0, 8).map(({ starts, ...x }) => x) };
 }
 function boardView(board, viewer, n) {
   const rows = ranked(board, viewer);
@@ -779,6 +805,12 @@ async function handle(req, res) {
     const n = Math.max(1, Math.min(100, Number(url.searchParams.get("n")) || 100));
     return ok(boardView(board, me, n));
   }
+  // ---- [2026-12-09] the leaderboard page's search: players by name (or "dev", "helper"),
+  // each with their best places on the boards ----
+  if (req.method === "GET" && p0 === "/api/find") {
+    if (over("find", ip, 40, 10000)) return fail(429, "Too many searches. Slow down a little.");
+    return ok(findPlayers(String(url.searchParams.get("q") || "")));
+  }
   // ---- a player's saved progress for a game (the same on all their devices) ----
   if (req.method === "GET" && p0.startsWith("/api/save/")) {
     const game = p0.slice(10);
@@ -848,7 +880,8 @@ async function handle(req, res) {
     const bad = nameProblem(name);
     if (bad) return fail(400, bad);
     const dev = devName(name);
-    const owner = byName.get(lc);
+    const owner = idOfName(lc);
+    if (NAME_ALIASES[lc] && mode !== "login" && me && me.id === owner) return ok({ player: pub(me) }); // (already that account: nothing changes)
     if (owner && (mode === "create" || (mode === "rename" && (!me || me.id !== owner)))) return fail(409, "That username is taken. Pick another one.", { taken: true });
     if (!owner && mode === "login") return fail(404, "There's no account called " + name + ".", { none: true });
     if (owner && (!me || me.id !== owner)) {
@@ -1540,7 +1573,7 @@ server.requestTimeout = 20000;
 const TOKEN_FILE = path.join(DATA_DIR, "admin.token");
 if (!fs.existsSync(TOKEN_FILE)) fs.writeFileSync(TOKEN_FILE, crypto.randomBytes(24).toString("hex") + "\n", { mode: 0o600 });
 const ADMIN_TOKEN = fs.readFileSync(TOKEN_FILE, "utf8").trim();
-function findPlayer(name) { const id = byName.get(String(name || "").toLowerCase()); return id ? DB.players.list[id] : null; }
+function findPlayer(name) { const id = idOfName(String(name || "").toLowerCase()); return id ? DB.players.list[id] : null; }
 // the admin commands: dk-scores on the Pi (the admin port), and Digits and Kineto on the
 // website's /admin page (signed in to their accounts). a: "/status"...; b: what was sent;
 // q(name): a search parameter; post: sent with POST; by: who, for the log. Gives [code, obj].
@@ -1617,7 +1650,7 @@ function adminCmd(a, b, q, post, by) {
     const nn = String(b.to || "");
     const bad = nameProblem(nn);
     if (bad) return R(400, { error: bad });
-    if (byName.has(nn.toLowerCase()) && byName.get(nn.toLowerCase()) !== p.id) return R(409, { error: "That name is taken." });
+    if (NAME_ALIASES[nn.toLowerCase()] || byName.has(nn.toLowerCase()) && byName.get(nn.toLowerCase()) !== p.id) return R(409, { error: "That name is taken." });
     byName.delete(p.lc);
     p.name = nn; p.lc = nn.toLowerCase();
     byName.set(p.lc, p.id);

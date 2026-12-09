@@ -9,7 +9,8 @@ const crypto = require("crypto");
 
 const DIR = fs.mkdtempSync(path.join(os.tmpdir(), "dk-scores-test-"));
 const ADMIN_KEY = "kineto-test-key-123";
-fs.writeFileSync(path.join(DIR, "admins.json"), JSON.stringify([{ name: "kineto", hash: crypto.createHash("sha256").update(ADMIN_KEY).digest("hex") }]));
+const DIGITS_KEY = "digits-test-key-456";
+fs.writeFileSync(path.join(DIR, "admins.json"), JSON.stringify([{ name: "kineto", hash: crypto.createHash("sha256").update(ADMIN_KEY).digest("hex") }, { name: "digitsofpi", hash: crypto.createHash("sha256").update(DIGITS_KEY).digest("hex") }]));
 process.env.DATA_DIR = path.join(DIR, "data");
 process.env.ADMINS_FILE = path.join(DIR, "admins.json");
 process.env.QUIET = "1";
@@ -1599,6 +1600,42 @@ test("DASH steady check: a game clock that falls behind the server's sends the t
     clockOff();
     for (const id of fake) { delete S.DB.boards["dash-1"][id]; delete S.DB.players.list[id]; }
   }
+});
+
+test("digitsofpi314159: signs in to Digitsofpi's account (still shown as Digitsofpi); nobody can take it", async () => {
+  const d = await call("/api/name", { name: "Digitsofpi", pass: DIGITS_KEY }, undefined, "10.31.4.1");
+  assert.strictEqual(d.code, 200, JSON.stringify(d.j));
+  const a = await call("/api/name", { name: "digitsofpi314159", pass: DIGITS_KEY, mode: "login" }, undefined, "10.31.4.2");
+  assert.strictEqual(a.code, 200, JSON.stringify(a.j));
+  assert.strictEqual(a.j.player.name, "Digitsofpi");
+  assert.strictEqual((await call("/api/me", undefined, a.j.key)).j.player.name, "Digitsofpi");
+  assert.strictEqual((await call("/api/name", { name: "digitsofpi314159", pass: "wrong-pass-123", mode: "login" }, undefined, "10.31.4.3")).code, 403);
+  assert.strictEqual((await call("/api/name", { name: "Digitsofpi314159", pass: PW, mode: "create" }, undefined, "10.31.4.4")).code, 409, "taken");
+  const other = await named("Alias_Taker");
+  assert.notStrictEqual((await call("/api/name", { name: "digitsofpi314159", mode: "rename" }, other)).code, 200);
+  const same = await call("/api/name", { name: "digitsofpi314159", mode: "rename" }, a.j.key);
+  assert.strictEqual(same.j.player.name, "Digitsofpi", "Digits renaming to it: nothing changes");
+  assert.strictEqual((await adm("/rename", { name: "Alias_Taker", to: "digitsofpi314159" })).code, 409);
+});
+
+test("the leaderboard search finds players by name (and dev / helper), with their best places", async () => {
+  const k = await named("Findable_Fox");
+  const pid = Object.values(S.DB.players.list).find((p) => p.name === "Findable_Fox").id;
+  S.DB.boards.wumpus = S.DB.boards.wumpus || {};
+  S.DB.boards.wumpus[pid] = [99999, Date.now()];
+  let r = await call("/api/find?q=findable");
+  assert.strictEqual(r.code, 200);
+  assert.strictEqual(r.j.players[0].name, "Findable_Fox");
+  assert.deepStrictEqual(r.j.players[0].spots[0], { board: "wumpus", r: 1, s: 99999 });
+  assert.strictEqual((await call("/api/find?q=nobody_like_this")).j.players.length, 0);
+  // not on any board: not listed; hidden: not listed
+  await named("Findable_Nothing");
+  assert.ok(!(await call("/api/find?q=findable")).j.players.some((p) => p.name === "Findable_Nothing"));
+  S.DB.players.list[pid].hide = true;
+  assert.strictEqual((await call("/api/find?q=findable")).j.players.length, 0);
+  delete S.DB.players.list[pid].hide;
+  delete S.DB.boards.wumpus[pid];
+  void k;
 });
 
 test("old DASH times: +0.5 s (boss levels +1.5 s) once, only those set before the game's clock", () => {
