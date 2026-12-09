@@ -1337,7 +1337,7 @@ async function handle(req, res) {
   if (p0.startsWith("/api/admin/")) {
     const c = p0.slice(10); // "/me", "/pending"...
     if (c === "/me") return ok({ player: pub(me), role });
-    const forHelpers = c === "/pending" || c === "/run" || c === "/review";
+    const forHelpers = c === "/pending" || c === "/run" || c === "/review" || c === "/stats"; // ([2026-12-09] /stats: only numbers)
     const no = staffCheck(forHelpers ? "" : "dev");
     if (no !== null) return no;
     if (c === "/pending") return ok({ games: pendingGroups(), role });
@@ -1646,6 +1646,34 @@ function adminCmd(a, b, q, post, by) {
   const R = (code, obj) => [code, obj];
   if (a === "/status") {
     return R(200, { pending: Object.values(DB.review.list).filter((e) => e.pid).length, players: Object.keys(DB.players.list).length, hidden: Object.values(DB.players.list).filter((p) => p.hide).length, runs: runs.size, mazeRuns: mazeRuns.size, timedRuns: timedRuns.size, playDevices: Object.keys(playOf("dash").dev).length, boards: Object.fromEntries(Object.keys(BOARDS).map((k) => [k, Object.keys(BOARDS[k].rows ? BOARDS[k].rows() : DB.boards[k] || {}).length])) });
+  }
+  // [2026-12-09] the Stats tab (helpers too): only counts, no names or addresses
+  if (a === "/stats") {
+    const t = now(), list = Object.values(DB.players.list);
+    const days = [];
+    for (let i = 13; i >= 0; i--) {
+      const k = dayKey(t - i * 86400000);
+      days.push({ day: k, accounts: list.filter((p) => dayKey(p.at) === k).length });
+    }
+    const games = Object.keys(GAME_NAMES).map((g) => {
+      const G = DB.play[g] || { p: {} }, recs = Object.values(G.p), d7 = new Set(Array.from({ length: 7 }, (_, i) => dayKey(t - i * 86400000)));
+      let all = 0, week = 0, players7 = 0;
+      for (const r of recs) {
+        all += r.all;
+        let w = 0;
+        for (const [k, ms] of Object.entries(r.d)) if (d7.has(k)) w += ms;
+        week += w;
+        if (w >= 60000) players7++;
+      }
+      const deaths = DB.play[g + ":deaths"] || { p: {} }, dAll = Object.values(deaths.p).reduce((x, r) => x + r.all, 0);
+      return { game: g, name: GAME_NAMES[g], playMs: all, play7Ms: week, players: recs.filter((r) => r.all >= 60000).length, players7, deaths: dAll };
+    });
+    const boards = Object.keys(BOARDS).filter((k) => !BOARDS[k].dur && !BOARDS[k].count).map((k) => ({ board: k, game: BOARDS[k].game, what: BOARDS[k].what, n: Object.keys(BOARDS[k].rows ? BOARDS[k].rows() : DB.boards[k] || {}).length })).filter((x) => x.n);
+    return R(200, {
+      accounts: list.length, withEmail: list.filter((p) => p.email).length, beatDash: list.filter((p) => p.dashWon).length, helpers: list.filter((p) => p.helper).length, hidden: list.filter((p) => p.hide).length,
+      banned: Object.keys(DB.banned.names).length, waiting: Object.values(DB.review.list).filter((e) => e.pid).length, reportsOpen: Object.values(DB.reports.list).filter((e) => e.state === "open").length,
+      going: { wumpus: runs.size, maze: mazeRuns.size, timed: timedRuns.size }, days, games, boards, oops: OOPS.length
+    });
   }
   if (a === "/board") {
     const board = String(q("b") || "wumpus");

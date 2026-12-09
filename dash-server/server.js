@@ -1648,9 +1648,10 @@ async function handle(req, res) {
     hEvent(pp, "invite", v.from + " -> " + clean(target.name, 16));
     return send(res, 200, { ok: true, text: "Invited " + clean(target.name, 16) + "!" });
   }
-  // [v1.5] the stats, for Digitsofpi and Kineto (signed in)
+  // [v1.5] the stats, for Digitsofpi and Kineto (signed in). [2026-12-09] the stats: the
+  // helpers too (the admin page's Stats tab: only to look at)
   if (p0 === "/api/stats" || p0 === "/api/invite") {
-    const who = await staffGate(res, ip, body, "dev", "stats");
+    const who = await staffGate(res, ip, body, p0 === "/api/stats" ? "" : "dev", "stats");
     if (!who) return;
     if (p0 === "/api/stats") return send(res, 200, statsSummary());
     const ip2 = parties.get(String(body.party || ""));
@@ -1764,7 +1765,8 @@ async function handle(req, res) {
 
   // [v1.8] the Cloudflare relay page (/cloudflare): set up, and usage
   if (p0 === "/api/cfset" || p0 === "/api/cfstatus") {
-    const who = await staffGate(res, ip, body, "dev", "cloudflare");
+    // ([2026-12-09] the usage: the helpers too, on the Stats tab; setting it up: Digits and Kineto)
+    const who = await staffGate(res, ip, body, p0 === "/api/cfstatus" ? "" : "dev", "cloudflare");
     if (!who) return;
     if (p0 === "/api/cfstatus") return send(res, 200, { ok: true, text: cfStatusText() });
     let account = String(body.account || "").trim().toLowerCase();

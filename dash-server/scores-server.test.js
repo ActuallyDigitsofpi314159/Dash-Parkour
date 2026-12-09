@@ -1693,6 +1693,17 @@ test("IP addresses: each account's last few (90 days), where they are, and who s
   assert.deepStrictEqual(p1.ips.map((x) => x.ip), ["81.2.69.142"]);
 });
 
+test("the Stats tab: helpers can see the numbers (only numbers)", async () => {
+  const hk = await named("Stats_Helper");
+  await adm("/helper", { name: "Stats_Helper", on: true });
+  const r = await call("/api/admin/stats", {}, hk);
+  assert.strictEqual(r.code, 200, JSON.stringify(r.j));
+  assert.ok(r.j.accounts > 0 && r.j.days.length === 14 && r.j.games.length === 5);
+  assert.ok(!JSON.stringify(r.j).includes("Stats_Helper"), "no names");
+  assert.strictEqual((await call("/api/admin/status", {}, hk)).code, 403, "the rest: still Digits and Kineto only");
+  assert.strictEqual((await call("/api/admin/stats", {}, await named("Stats_Nobody"))).code, 403);
+});
+
 test("old DASH times: +0.5 s (boss levels +1.5 s) once, only those set before the game's clock", () => {
   const pid = 777001, pid2 = 777002, old = S.DASH_CLOCK_LIVE - 3600000, fresh = S.DASH_CLOCK_LIVE + 1000;
   S.DB.boards["dash-1"] = S.DB.boards["dash-1"] || {};
