@@ -363,6 +363,7 @@ function pendingOf(board, pid) {
 const recFile = (id) => path.join(RECS_DIR, id + ".bin");
 function dropReview(e) {
   delete DB.review.list[e.id];
+  reviewAlertDown();
   save("review");
   try { fs.unlinkSync(recFile(e.id)); } catch (er) {}
 }
@@ -410,9 +411,24 @@ function reviewNotice(e) {
   if (!p) return;
   e.notified = now();
   save("review");
-  const what = BOARDS[e.board] ? BOARDS[e.board].what : e.board;
   log("DASH run to review:", p && p.name, e.board, e.ms + "ms", e.id);
-  notifySend("DASH run to review: " + what, p.name + " ran " + what + " in " + secs(e.ms) + ". Tap to watch it and approve or deny it.", reviewLink(e));
+  reviewAlert();
+}
+// [2026-12-08] Digits and Kineto: no phone notice for each run (that was spam), one when 10
+// runs are waiting, then at 20, 30... Once the list gets shorter, it can alert again.
+const REVIEW_ALERT_EVERY = 10;
+const reviewWaiting = () => Object.values(DB.review.list).filter((e) => e.notified).length;
+function reviewAlert() {
+  const n = reviewWaiting(), step = Math.floor(n / REVIEW_ALERT_EVERY) * REVIEW_ALERT_EVERY;
+  if (step < REVIEW_ALERT_EVERY || step <= (DB.review.alerted || 0)) return;
+  DB.review.alerted = step;
+  save("review");
+  notifySend(n + " DASH runs to review", n + " DASH Parkour runs are waiting for you to approve or deny them. Tap to open them.", SITE.replace(/\/$/, "") + "/admin/");
+}
+// (after a run is decided or dropped: the next alert is at the next 10 from where it is now)
+function reviewAlertDown() {
+  const step = Math.floor(reviewWaiting() / REVIEW_ALERT_EVERY) * REVIEW_ALERT_EVERY;
+  if ((DB.review.alerted || 0) > step) { DB.review.alerted = step; save("review"); }
 }
 // approve (on the board, if it's still their best) or deny (they see "Denied" for a day)
 function reviewDecide(e, okay, by) {
@@ -522,7 +538,8 @@ function playTick(game, rec, ms, t) {
 // a count from a check-in: rec is the count's own record (its .at is its last check-in)
 function countTick(rec, n, rate, t) {
   const since = Math.min(60000, t - (rec.at || 0));
-  const add = Math.max(0, Math.min(Math.floor(Number(n) || 0), Math.ceil(rate * since / 1000)));
+  // (rounded: a check-in a few milliseconds over a second still allows a second's worth)
+  const add = Math.max(0, Math.min(Math.floor(Number(n) || 0), Math.round(rate * since / 1000)));
   rec.at = t;
   if (add > 0) {
     rec.all += add;
@@ -1332,6 +1349,38 @@ function markWon(p) {
   p.dashWon = now(); save("players"); log("beat DASH Parkour:", p.name);
   for (const e of Object.values(DB.review.list)) if (e.pid === p.id) reviewNotice(e); // (their runs waiting)
 }
+// [2026-12-08] A level's time is the game's own clock (gt: 60ths of a second, shown in
+// hundredths rounded down, like the game shows it). The server's clock only checks it: the
+// server starts when "go" arrives and stops when "goal" arrives, and the game's events go one
+// at a time, so a slow or backed-up connection moved its time by up to seconds either way
+// (a 19.08 s run came out 16.06 s; a race was lost by 0.05 s the game didn't see). The game's
+// time is used unless it says the level took much less time than the server saw (by over a
+// second and 5%): then the server's time is the one that counts.
+const DASH_GT_SLACK_MS = 1000, DASH_GT_SLACK = 0.05;
+function dashMs(gt, serverMs) {
+  const f = Number(gt), server = Math.round(serverMs);
+  if (!(Number.isFinite(f) && f > 0)) return server;
+  const game = Math.floor((f * 100) / 60 + 1e-6) * 10;
+  return game >= server - DASH_GT_SLACK_MS - server * DASH_GT_SLACK ? game : server;
+}
+// (once: the runs already waiting for review get the game's time too; one that is then no
+// faster than the player's best on the board isn't a record, and goes)
+function retimeReviews() {
+  let n = 0, gone = 0;
+  for (const e of Object.values(DB.review.list)) {
+    if (e.gtv || !e.gt) continue;
+    e.gtv = 1;
+    const ms = dashMs(e.gt, e.ms);
+    if (ms === e.ms) continue;
+    n++;
+    const cur = e.pid && DB.boards[e.board] && DB.boards[e.board][e.pid];
+    if (cur && ms >= cur[0]) { dropReview(e); gone++; continue; }
+    e.ms = ms;
+  }
+  save("review");
+  if (n) log("DASH runs waiting for review re-timed by the game's clock:", n, gone ? "(" + gone + " no longer a best, taken off)" : "");
+}
+retimeReviews();
 function dashEvent(r, b, e, t, a, ok, fail) {
   if (e === "go") {
     const lv = Number(b.level);
@@ -1357,7 +1406,8 @@ function dashEvent(r, b, e, t, a, ok, fail) {
   if (lv !== r.level) return fail(409, "Out of step.", { level: r.level });
   D.step(r.d, t, pos[0], pos[1]);
   dashWon(r, b);
-  const ms = Math.round(a), board = "dash-" + (lv + 1);
+  const ms = dashMs(b.gt, a), board = "dash-" + (lv + 1);
+  if (ms !== Math.round(a)) log("DASH time", r.id, "level", lv + 1, ms + "ms by the game's clock (the server's", Math.round(a) + "ms)");
   const why = r.d.bad || (D.atGoal(lv, r.d.stage, pos[0], pos[1]) ? "" : "not at the finish") || (ms < D.minMs(lv) ? "faster than the level allows" : "");
   const p = r.pid && DB.players.list[r.pid];
   r.level = -1;
@@ -1470,6 +1520,19 @@ function adminCmd(a, b, q, post, by) {
     if (b.sure !== "WIPE") return R(400, { error: "Send sure: WIPE." });
     return R(200, { ok: true, n: wipeBoards(by) });
   }
+  // [2026-12-08] take the "Denied" notes off now (everyone's, or one player's with name)
+  if (a === "/undeny") {
+    let n = 0;
+    const who = b.name ? findPlayer(b.name) : null;
+    if (b.name && !who) return R(404, { error: "No player called " + b.name });
+    for (const board of Object.keys(DB.denied)) {
+      for (const id of Object.keys(DB.denied[board])) if (!who || Number(id) === who.id) { delete DB.denied[board][id]; n++; }
+      if (!Object.keys(DB.denied[board]).length) delete DB.denied[board];
+    }
+    save("denied");
+    log("ADMIN cleared", n, "Denied notes", who ? "of " + who.name : "", "(" + by + ")");
+    return R(200, { ok: true, n });
+  }
   if (a === "/unban") return R(200, { ok: true, was: unbanName(b.name, by) });
   if (a === "/banned") return R(200, { banned: Object.values(DB.banned.names) });
   const p = findPlayer(b.name);
@@ -1551,4 +1614,4 @@ if (require.main === module) {
   server.listen(PORT, HOST, () => log("D&K scores on http://" + HOST + ":" + PORT + PREFIX));
   admin.listen(ADMIN_PORT, "127.0.0.1", () => log("admin on 127.0.0.1:" + ADMIN_PORT));
 }
-module.exports = { server, admin, flush, DB, runs, mazeRuns, timedRuns, saveRuns, loadRuns, sweepRuns, dayKey, BOARDS, dashTime };
+module.exports = { server, admin, flush, DB, runs, mazeRuns, timedRuns, saveRuns, loadRuns, sweepRuns, dayKey, BOARDS, dashTime, dashMs, retimeReviews, reviewNotice, dropReview };

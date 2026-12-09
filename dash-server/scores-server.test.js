@@ -909,15 +909,16 @@ test("DASH: a level timed by the server, without pauses or deaths; shown before 
     wait(500);
     await P.ev("resume", [3000, 565]);
     ms += await P.run([6200, -40], 350);
-    const g = await P.ev("goal", P.at(), { level: 0, gt: 1234, w: 0 });
+    // (the game's clock, which the board uses: [2026-12-08]: what the server timed, 0.3 s more)
+    const g = await P.ev("goal", P.at(), { level: 0, gt: ((ms + 300) * 60) / 1000, w: 0 });
     assert.ok(g.j.ok, JSON.stringify(g.j));
-    near(g.j.ms, ms);
+    near(g.j.ms, ms + 300);
     // (the first times on an empty board are all top 20: they wait for review)
     assert.strictEqual(g.j.pending, true);
     assert.ok(g.j.rec, "the server wants the recording");
     let b = await call("/api/board/dash-1", undefined, key);
     assert.ok(!("notWon" in b.j), "times show before the game is beaten");
-    near(b.j.pending.s, ms);
+    near(b.j.pending.s, ms + 300);
     assert.ok(!b.j.me, "not on the board while pending");
     const e = S.DB.review.list[g.j.rec];
     assert.ok(e && !e.notified);
@@ -934,7 +935,7 @@ test("DASH: a level timed by the server, without pauses or deaths; shown before 
     assert.strictEqual(ap.j.done, "approved");
     assert.ok(!fs.existsSync(path.join(process.env.DATA_DIR, "recs", e.id + ".bin")), "the recording goes once reviewed");
     b = await call("/api/board/dash-1", undefined, key);
-    near(b.j.me.s, ms);
+    near(b.j.me.s, ms + 300);
     assert.ok(!b.j.pending);
     const row = (await call("/api/board/dash-1")).j.rows[0];
     assert.strictEqual(row.name, "Dash_Runner", "on the board without beating the game");
@@ -1514,7 +1515,8 @@ test("every game's playtime, deaths, Wumpus rooms and Maze Man 2 mazes: no more 
 test("Wumpus Hunt: the game gets the cave, packed, and the same dice as the server", async () => {
   const s = await call("/api/wumpus/start", { mode: "predator" });
   assert.strictEqual(s.code, 200);
-  assert.ok(s.j.cave && !/"/.test(Buffer.from(s.j.cave, "base64").toString()), "not readable as it is");
+  // (any byte can come out of the scrambling, a " too: what can't show is the cave's own text)
+  assert.ok(s.j.cave && !/"(rs|w|p|b)"/.test(Buffer.from(s.j.cave, "base64").toString("latin1")), "not readable as it is");
   const r = S.runs.get(s.j.run);
   const k = Buffer.from(s.j.run);
   const raw = Buffer.from(s.j.cave, "base64");
@@ -1523,4 +1525,76 @@ test("Wumpus Hunt: the game gets the cave, packed, and the same dice as the serv
   assert.deepStrictEqual(w, r.cave.w.map((q) => [q.x, q.y]));
   assert.deepStrictEqual(p, r.cave.p.map((q) => [q.x, q.y]));
   assert.strictEqual(rs, r.cave.rs);
+});
+
+test("DASH: a level's time is the game's clock; the server's only checks it", () => {
+  // 19.08 s by the game (1145 frames), the server saw 16.06 s (its "go" came in late): the game's
+  assert.strictEqual(S.dashMs(1145, 16060), 19080);
+  // shown like the game shows it: hundredths, rounded down (1144.9 frames = 19.0816 s)
+  assert.strictEqual(S.dashMs(1144.9, 19100), 19080);
+  // a little faster than the server saw (a late "goal"): still the game's
+  assert.strictEqual(S.dashMs(1145, 20000), 19080);
+  // much faster than the server saw: the server's
+  assert.strictEqual(S.dashMs(600, 20000), 20000);
+  // an old game without its clock: the server's
+  assert.strictEqual(S.dashMs(undefined, 16060), 16060);
+  assert.strictEqual(S.dashMs(0, 16060), 16060);
+});
+
+test("DASH: runs already waiting for review are re-timed by the game's clock once", () => {
+  const pid = 987654;
+  S.DB.boards["dash-1"] = S.DB.boards["dash-1"] || {};
+  S.DB.boards["dash-1"][pid] = [17830, Date.now()];
+  S.DB.review.list.slowNow = { id: "slowNow", board: "dash-1", pid, ms: 16060, gt: 1145, at: Date.now(), rec: false };
+  S.DB.review.list.stillBest = { id: "stillBest", board: "dash-1", pid, ms: 16000, gt: 1020, at: Date.now(), rec: false };
+  S.retimeReviews();
+  assert.ok(!S.DB.review.list.slowNow, "19.08 s isn't better than 17.83 s: taken off");
+  assert.strictEqual(S.DB.review.list.stillBest.ms, 17000);
+  S.DB.review.list.stillBest.ms = 1;
+  S.retimeReviews();
+  assert.strictEqual(S.DB.review.list.stillBest.ms, 1, "only once");
+  delete S.DB.review.list.stillBest;
+  delete S.DB.boards["dash-1"][pid];
+});
+
+test("runs to review: one phone notice at 10 waiting, then at 20; again at 10 once the list got shorter", async () => {
+  const pid = 424242;
+  S.DB.players.list[pid] = S.DB.players.list[pid] || { id: pid, name: "Alert_Test", lc: "alert_test" };
+  for (const e of Object.values(S.DB.review.list)) if (e.notified) delete S.DB.review.list[e.id];
+  S.DB.review.alerted = 0;
+  const before = NOTES.length;
+  const add = (i) => { const e = { id: "al" + i, board: "dash-2", pid, ms: 9000 + i, at: Date.now(), rec: true }; S.DB.review.list[e.id] = e; return e; };
+  const notices = async () => { await new Promise((r) => setTimeout(r, 150)); return NOTES.slice(before).filter((n) => /runs to review/.test(n.title || "")); };
+  // 9 runs already waiting (notified before), then the 10th is ready
+  for (let i = 0; i < 9; i++) add(i).notified = Date.now();
+  await S.reviewNotice(add(9));
+  let n = await notices();
+  assert.strictEqual(n.length, 1, "one notice at 10");
+  assert.match(n[0].title, /^10 DASH runs/);
+  for (let i = 10; i < 19; i++) { const e = add(i); await S.reviewNotice(e); }
+  assert.strictEqual((await notices()).length, 1, "nothing more until 20");
+  await S.reviewNotice(add(19));
+  assert.strictEqual((await notices()).length, 2, "one at 20");
+  // decided down to 5, then back up to 10: alerts again
+  for (let i = 0; i < 15; i++) S.dropReview(S.DB.review.list["al" + i]);
+  for (let i = 20; i < 25; i++) await S.reviewNotice(add(i));
+  assert.strictEqual((await notices()).length, 3, "again at 10");
+  for (const e of Object.values(S.DB.review.list)) if (e.pid === pid) delete S.DB.review.list[e.id];
+  delete S.DB.players.list[pid];
+});
+
+test("dk-scores undeny: Denied notes off now (everyone's, or one player's)", async () => {
+  await named("Deny_One"); await named("Deny_Two");
+  const idOf = (n) => Object.values(S.DB.players.list).find((p) => p.name === n).id;
+  const ida = idOf("Deny_One"), idb = idOf("Deny_Two");
+  for (const k of Object.keys(S.DB.denied)) delete S.DB.denied[k];
+  S.DB.denied["dash-3"] = { [ida]: [5000, Date.now(), "x"], [idb]: [6000, Date.now(), "y"] };
+  S.DB.denied["gp-1"] = { [ida]: [5000, Date.now(), "x"] };
+  let r = await adm("/undeny", { name: "Deny_One" });
+  assert.strictEqual(r.j.n, 2);
+  assert.ok(!S.DB.denied["gp-1"] && S.DB.denied["dash-3"][idb]);
+  assert.strictEqual((await adm("/undeny", { name: "Nobody_Here" })).code, 404);
+  r = await adm("/undeny", {});
+  assert.strictEqual(r.j.n, 1);
+  assert.deepStrictEqual(S.DB.denied, {});
 });

@@ -46523,7 +46523,8 @@ function program() {
     DKR.lv = -1;
     DKR.result = { state: "wait", lv: index };
     var res = DKR.result;
-    var pr = dkEv("goal", { level: index, gt: Math.round(speedClock.getSeconds()), w: lvlUnlock > 16 ? 1 : 0 });
+    // (gt: the game's clock in 60ths of a second; it is the level's time on the board: [2026-12-08])
+    var pr = dkEv("goal", { level: index, gt: Math.round(speedClock.getSeconds() * 1000) / 1000, w: lvlUnlock > 16 ? 1 : 0 });
     if (!pr) {
       DKR.result = null;
       return;
@@ -57226,6 +57227,10 @@ function program() {
         __p.fill(col[0] * 0.7, col[1] * 0.7, col[2] * 0.7);
         __p.textAlign(__p.CENTER, __p.CENTER);
         __p.text(nm.length > 18 ? nm.slice(0, 17) + "." : nm, cx + cw / 2, ry + (rowH - 6) / 2);
+        if (pl && laserNameOn(mpShownName(pl)) && laserNameOn(pl.name)) {
+          var tw = __p.textWidth(mpShownName(pl));
+          laserName(cx + cw / 2 - __p.textWidth(nm) / 2, cx + cw / 2 - __p.textWidth(nm) / 2 + tw, ry + (rowH - 6) / 2 + 5, 14);
+        }
         if (hov) {
           __p.cursor(__p.HAND);
           if (MP.click) {
@@ -60136,45 +60141,50 @@ function program() {
       });
     });
   };
-  // [2026-12-08] lazerman1's name: every few seconds a glowing red laser beam sweeps across
-  // it, like a scanner, lighting it up as it goes. (x0, x1: the name's left and right;
-  // yb: the bottom of its letters; sz: the letter size.) Only for that account's name.
+  // [2026-12-08] lazerman1's name: a red laser underline, and every few seconds a glowing red
+  // beam sweeps across the name, like a scanner, lighting it up as it goes. (x0, x1: the
+  // name's left and right; yb: the bottom of its letters; sz: the letter size; k: how
+  // visible, 0-1, for a chat line fading out.) Only for that account's name: in the name
+  // tag over Dash, the chat, the multiplayer lists and replays (the website's boards too).
   var LASER_NAMES = { lazerman1: true };
   var laserNameOn = function laserNameOn(name) {
     return !!LASER_NAMES[String(name || "").toLowerCase()];
   };
-  var laserName = function laserName(x0, x1, yb, sz) {
+  var laserName = function laserName(x0, x1, yb, sz, k) {
+    k = k === undefined ? 1 : k;
     var per = 3200,
       dur = 900,
       t = __p.millis() % per;
     var yt = yb - sz * 1.05,
-      ym = (yt + yb) / 2;
+      yu = yb + 2; // (the underline)
     __p.pushStyle();
     __p.noStroke();
     __p.rectMode(__p.CORNER);
-    // a faint red line through the name all the time
-    __p.fill(230, 20, 30, 110);
-    __p.rect(x0 - 3, ym - 1, x1 - x0 + 6, 2);
+    // the underline, with a soft glow under it
+    __p.fill(255, 30, 40, 60 * k);
+    __p.rect(x0 - 2, yu - 1.5, x1 - x0 + 4, 5, 2);
+    __p.fill(230, 20, 30, 220 * k);
+    __p.rect(x0 - 1, yu, x1 - x0 + 2, 2);
     if (t < dur) {
-      var k = t / dur,
-        ease = k * k * (3 - 2 * k),
+      var e = t / dur,
+        ease = e * e * (3 - 2 * e),
         bx = x0 - 8 + (x1 - x0 + 16) * ease,
-        fade = __p.sin(k * 180);
+        fade = __p.sin(e * 180) * k;
       // the part it has passed glows for a moment
       __p.fill(255, 30, 40, 80 * fade);
-      __p.rect(x0 - 3, yt - 2, __p.max(0, bx - x0 + 3), yb - yt + 4, 3);
+      __p.rect(x0 - 3, yt - 2, __p.max(0, __p.min(bx, x1 + 3) - x0 + 3), yu - yt + 4, 3);
       // the beam: a wide soft glow, then a bright core
       for (var gi = 3; gi >= 1; gi--) {
         __p.fill(255, 20, 30, 120 * fade / gi);
-        __p.rect(bx - gi * 3, yt - 6 - gi, gi * 6, yb - yt + 12 + gi * 2, gi * 3);
+        __p.rect(bx - gi * 3, yt - 6 - gi, gi * 6, yu - yt + 10 + gi * 2, gi * 3);
       }
       __p.fill(255, 30, 40, 255 * fade);
-      __p.rect(bx - 2, yt - 5, 4, yb - yt + 10, 2);
+      __p.rect(bx - 2, yt - 5, 4, yu - yt + 8, 2);
       __p.fill(255, 240, 240, 255 * fade);
-      __p.rect(bx - 0.75, yt - 4, 1.5, yb - yt + 8);
-      // and the line through the name flares up
-      __p.fill(255, 30, 40, 230 * fade);
-      __p.rect(x0 - 3, ym - 1, x1 - x0 + 6, 2);
+      __p.rect(bx - 0.75, yt - 4, 1.5, yu - yt + 6);
+      // and the underline flares up
+      __p.fill(255, 80, 90, 255 * fade);
+      __p.rect(x0 - 2, yu - 0.5, x1 - x0 + 4, 3, 1.5);
     }
     __p.popStyle();
   };
@@ -60532,6 +60542,9 @@ function program() {
         s -= 0.5;
       }
       mpArcLine(label, x + 36, y + i * rh + 15 - s * 0.95 + 1, s, 20);
+      if (laserNameOn(mpShownName(pl)) && laserNameOn(pl.name)) {
+        laserName(x + 36, x + 36 + mpArcW(mpArcSafe(mpShownName(pl)), s), y + i * rh + 16 + s * 0.95, s * 1.9);
+      }
       var bx = x + 36 + mpArcW(label, s) + 9;
       if (champ) {
         drawIdleCrown(bx + 8, y + i * rh + 20, 16);
@@ -61746,6 +61759,10 @@ function program() {
         __p.fill(c[0], c[1], c[2], R.a);
         var nameOnly = R.pre.slice(0, -1); // "<name>"
         __p.text(nameOnly, nx, ly - 3);
+        if (laserNameOn(R.L.n)) {
+          var lx0 = nx + __p.textWidth("<");
+          laserName(lx0, lx0 + __p.textWidth(R.L.n), ly - 7, 15, R.a / 255);
+        }
         nx += __p.textWidth(nameOnly) + 4;
         if (R.L.dv) {
           bctx.globalAlpha = bga * R.a / 255;
@@ -66412,15 +66429,15 @@ function program() {
                 arcSize(10);
                 arcText("PAUSED", qx + 50, 100);
               }
-              // [v1.11] D&K leaderboards: at the bottom (where the admin tools are, when
-              // they show: then under PAUSED)
-              dkNameLink(qx + 26, admOn() ? 138 : __p.height - 22, 14, __p.LEFT, true);
-
               // back button. [v1.9] In RELAY only the host has it (leaving takes
               // everyone back to the map); a guest leaving stranded their team.
               if (!mpRelayOn() || MP.isHost) {
                 backButton(qx + qMenuWidth / 2, 180, 70);
               }
+              // [v1.11] D&K leaderboards: at the bottom (where the admin tools are, when
+              // they show: then under PAUSED). [2026-12-08] drawn after the back button, and
+              // higher: the button grows when hovered (to 136 from the top), and it covered it
+              dkNameLink(qx + 26, admOn() ? 127 : __p.height - 22, 14, __p.LEFT, true);
 
               // continue button
               continueButton(qx + qMenuWidth / 2, 280, 150, 45);

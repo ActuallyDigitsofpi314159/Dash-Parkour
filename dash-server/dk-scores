@@ -26,6 +26,8 @@
 #                                Their Wi-Fi and device aren't blocked. (/ban in DASH too)
 #   dk-scores unban NAME         the username can be used again
 #   dk-scores banned             the usernames nobody can use
+#   dk-scores undeny [NAME]      take the "Denied" notes off now (everyone's, or NAME's);
+#                                they also go by themselves after a day
 #   dk-scores helper NAME        appoint a helper (reviews runs on digitsandkineto.com/admin,
 #                                kicks players; "ADMIN" by their name in DASH)
 #   dk-scores helper NAME off    take it away
@@ -89,6 +91,9 @@ case "${1:-}" in
   unban) [ $# -ge 2 ] || { echo "Use: dk-scores unban NAME"; exit 1; }
     out="$(curl -sS -m 10 -H "X-Admin-Token: $TOKEN" -d "$(js "$2" "" "" '{name: $a}')" "http://127.0.0.1:$PORT/unban")" || exit 1
     printf '%s' "$out" | jq -e '.was' >/dev/null && echo "${G}$2 can be used as a username again.${N}" || echo "$2 isn't a banned username." ;;
+  undeny)
+    out="$(curl -sS -m 10 -H "X-Admin-Token: $TOKEN" -d "$(js "${2:-}" "" "" 'if $a == "" then {} else {name: $a} end')" "http://127.0.0.1:$PORT/undeny")" || exit 1
+    printf '%s' "$out" | jq -e '.ok' >/dev/null && echo "${G}Took off $(printf '%s' "$out" | jq -r '.n') Denied note(s)${2:+ of $2}.${N}" || echo "${R}$(printf '%s' "$out" | jq -r '.error // "It didn'"'"'t work."')${N}" ;;
   helper) [ $# -ge 2 ] || { echo "Use: dk-scores helper NAME [off]"; exit 1; }
     on=true; [ "${3:-}" = off ] && on=false
     post /helper "$(jq -n --arg a "$2" --argjson on "$on" '{name: $a, on: $on}')" && { [ "$on" = true ] && echo "${G}$2 is a helper now.${N}" || echo "${G}$2 isn't a helper any more.${N}"; } ;;
