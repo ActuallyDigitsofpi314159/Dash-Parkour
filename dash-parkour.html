@@ -8739,6 +8739,44 @@ function _typeof(o) {
       }
       timeSinceLastFPS = Date.now();
       framesSinceLastFPS = 0;
+      // [2026-12-09] An error in one frame no longer stops the game for good (the
+      // freeze: the picture and Dash gone, nothing moving again). The drawing state
+      // the frame left half done is put back, the game is told (window.__dashOnError:
+      // it sends the error to the scores server, to find the cause), and the next
+      // frame runs as usual.
+      var dashErrRun = 0;
+      var dashRecover = function (e_loop) {
+        dashErrRun++;
+        try {
+          while (styleArray.length) p.popStyle();
+        } catch (e) {
+          styleArray.length = 0;
+        }
+        try {
+          for (var i = 0; i < 256; i++) curContext.restore(); // (more than any frame saves)
+          userMatrixStack = new PMatrixStack();
+          p.resetMatrix();
+        } catch (e) {}
+        isStrokeDirty = true;
+        isFillDirty = true;
+        p.__dashDT = undefined;
+        if (dashErrRun === 1 || dashErrRun % 600 === 0) {
+          try {
+            window.console && window.console.error(e_loop);
+          } catch (e) {}
+        }
+        try {
+          if (typeof window.__dashOnError === "function") window.__dashOnError(e_loop, dashErrRun);
+        } catch (e) {}
+      };
+      var dashFrameSafe = function (dt) {
+        try {
+          dashFrame(dt);
+          dashErrRun = 0;
+        } catch (e_loop) {
+          dashRecover(e_loop);
+        }
+      };
       var dashFrame = function (dt) {
         window.__dashFrames = (window.__dashFrames || 0) + 1;
         // [2026-12-08] watching a run: the game runs at the replay's speed (0: paused)
@@ -8757,12 +8795,7 @@ function _typeof(o) {
       };
       if (window.__dashUseRAF === false || typeof window.requestAnimationFrame !== "function") {
         looping = window.setInterval(function () {
-          try {
-            dashFrame(typeof window.__dashFixedDT === "number" ? window.__dashFixedDT : 1);
-          } catch (e_loop) {
-            window.clearInterval(looping);
-            throw e_loop;
-          }
+          dashFrameSafe(typeof window.__dashFixedDT === "number" ? window.__dashFixedDT : 1);
         }, curMsPerFrame);
       } else {
         var dashGen = ++dashLoopGen;
@@ -8845,12 +8878,7 @@ function _typeof(o) {
           if (!(dt > 0)) {
             return;
           }
-          try {
-            dashFrame(dt);
-          } catch (e_loop) {
-            dashStopRAF();
-            throw e_loop;
-          }
+          dashFrameSafe(dt);
         };
         dashSchedule();
       }
@@ -46324,7 +46352,36 @@ function program() {
     if (DKR.rec && e !== "cp") {
       DKR.rec.ev.push([Date.now() - DKR.t0, e, Math.round(p.x), Math.round(p.y), extra && (extra.why || extra.s !== undefined && String(extra.s) || extra.i) || 0]);
     }
+    // [2026-12-09] the run clock with each check-in, pause and resume (the server's steady
+    // check: the game's clock against its own; the finish has it already)
+    if (e === "cp" || e === "pause" || e === "resume") {
+      extra = extra || {};
+      extra.gt = Math.round(speedClock.getSeconds() * 1000) / 1000;
+    }
     return DKR.tm.ev(e, e === "go" ? null : dkPos(), extra);
+  };
+  // [2026-12-09] an error in a frame (the game keeps going: see dashFrameSafe): each
+  // different one goes to the scores server once a visit, with where the game was,
+  // so the cause of a freeze can be found. (Errors also show in the console.)
+  var dkOopsSent = {};
+  window.__dashOnError = function (e, n) {
+    var msg = String(e && (e.message || e) || "?").slice(0, 300);
+    if (dkOopsSent[msg] || Object.keys(dkOopsSent).length >= 5) {
+      return;
+    }
+    dkOopsSent[msg] = 1;
+    var where = "";
+    try {
+      where = "scene " + scene + " lv " + currentLevel + " w " + world + " end " + levelEnd + "/" + lvlEndScene +
+        (cutsceneIs ? " cut " + cutsceneName : "") + (bossFight ? " boss" : "") + (gamePaused ? " paused" : "") +
+        (typeof MP !== "undefined" && MP.active ? " mp " + MP.mode + (MP.isHost ? " host" : "") : "") +
+        (DKV.on ? " review" : "") + " p " + Math.round(p.x) + "," + Math.round(p.y);
+    } catch (e2) {}
+    try {
+      if (window.DKScores && window.DKScores.call) {
+        window.DKScores.call("/oops", { game: "dash", msg: msg, stack: String(e && e.stack || "").slice(0, 1500), where: where, n: n }).catch(function () {});
+      }
+    } catch (e3) {}
   };
   // a level starts (resetStats, on the way into it)
   var dkGo = function dkGo() {
@@ -46921,25 +46978,36 @@ function program() {
     dkvUiTick();
   };
   // the fight starts (or stops) here when it did in the run
+  var dkvBossOff = function dkvBossOff(b) {
+    bossFight = false;
+    bossIntro = false;
+    lvl.arenaY = 0;
+    bossIntroFrames = 0;
+    bossFloatY = 0;
+    zoomScale = 1;
+    b.reset();
+    clearBossAttackState();
+  };
   var dkvBoss = function dkvBoss(S) {
     var b = bosses[world - 1];
     if (!b || b.dead || Date.now() - DKV.flipAt < 900) {
       return;
     }
-    if (S.bf && !bossFight && !bossIntro && b.startFight) {
+    // [2026-12-09] the run is still in the boss's intro, its arena lower than this one's
+    // (the bar moved back to it, or after a death: or the admin page's player kept the
+    // last run's fight going): the fight from its start again, in step with the run.
+    // (The recorded Dash was drawn on the risen arena's spot: high above it.)
+    var behind = S.bf && !(S.f & 1) && bossFight && S.ay !== undefined && lvl && S.ay > lvl.arenaY + 50;
+    if (S.bf && !bossFight && !bossIntro && b.startFight || behind) {
       DKV.flipAt = Date.now();
+      if (behind) {
+        dkvBossOff(b);
+      }
       b.startFight();
       dkvIntroAt(b);
     } else if (!S.bf && !(S.f & 1) && (bossFight || bossIntro)) {
       DKV.flipAt = Date.now();
-      bossFight = false;
-      bossIntro = false;
-      lvl.arenaY = 0;
-      bossIntroFrames = 0;
-      bossFloatY = 0;
-      zoomScale = 1;
-      b.reset();
-      clearBossAttackState();
+      dkvBossOff(b);
     }
   };
   // [v1.13] a boss's intro, in step with the run's (it used to start over whenever the
@@ -47439,6 +47507,9 @@ function program() {
     }
     if (V.mode && V.mode !== "solo") {
       bits.push("multiplayer " + V.mode);
+    }
+    if (V.lag) {
+      bits.push("their game's clock fell " + (V.lag / 1000).toFixed(2) + "s behind"); // [2026-12-09] the steady check
     }
     var t2 = bits.join(" · ");
     if (DKV.minLine) {

@@ -1557,6 +1557,71 @@ test("DASH: runs already waiting for review are re-timed by the game's clock onc
   delete S.DB.boards["dash-1"][pid];
 });
 
+test("DASH steady check: a game clock that falls behind the server's sends the time to review; a steady one doesn't", async () => {
+  clockOn();
+  const fake = [];
+  try {
+    // 20 better times already on 1-1: these runs aren't top 20 on their own
+    S.DB.boards["dash-1"] = S.DB.boards["dash-1"] || {};
+    for (let i = 0; i < 20; i++) { const id = 880000 + i; fake.push(id); S.DB.players.list[id] = { id, name: "Fast_" + i, lc: "fast_" + i, at: Date.now() }; S.DB.boards["dash-1"][id] = [1000 + i, Date.now()]; }
+    const L = DS.LEVELS[0];
+    const level = async (name, rate) => {
+      const key = await named(name);
+      const s = await call("/api/timed/start", { game: "dash" }, key);
+      const P = dashPlayer(s, key);
+      await P.ev("go", null, { level: 0, paused: true, w: 0 });
+      wait(1500);
+      let g = 0;
+      await P.ev("resume", L.spawn, { gt: 0 });
+      // a check-in each second: the game's clock moves rate of a second each time
+      const to = [6200, -40], n = 18;
+      for (let i = 1; i <= n; i++) {
+        wait(1000); g += 1000 * rate;
+        // (one check-in late by 300 ms: the network; that alone isn't the game)
+        if (i === 9) wait(300);
+        await P.ev("cp", [L.spawn[0] + ((to[0] - L.spawn[0]) * i) / n, L.spawn[1] + ((to[1] - L.spawn[1]) * i) / n], { gt: (g * 60) / 1000 });
+        if (i === 9) { wait(-300); }
+      }
+      return (await P.ev("goal", P.at(), { level: 0, gt: (g * 60) / 1000, w: 0 })).j;
+    };
+    const steady = await level("Steady_Clock", 1);
+    assert.ok(steady.ok && !steady.denied, JSON.stringify(steady));
+    assert.ok(!steady.pending, "steady: straight on the board, as before");
+    const slow = await level("Slow_Clock", 0.95);
+    assert.ok(slow.ok, JSON.stringify(slow));
+    assert.strictEqual(slow.pending, true, "fell 0.9 s behind: to review");
+    const pid = Object.values(S.DB.players.list).find((p) => p.name === "Slow_Clock").id;
+    const e = Object.values(S.DB.review.list).find((x) => x.pid === pid);
+    assert.ok(e && e.lag >= 700 && e.lag <= 900, "lag " + (e && e.lag)); // (the last few check-ins are taken together: a little less than all 0.9 s)
+    assert.strictEqual((await call("/api/dash/rec/" + e.id)).j.lag, e.lag, "the reviewers see it");
+    S.dropReview(e);
+  } finally {
+    clockOff();
+    for (const id of fake) { delete S.DB.boards["dash-1"][id]; delete S.DB.players.list[id]; }
+  }
+});
+
+test("old DASH times: +0.5 s (boss levels +1.5 s) once, only those set before the game's clock", () => {
+  const pid = 777001, pid2 = 777002, old = S.DASH_CLOCK_LIVE - 3600000, fresh = S.DASH_CLOCK_LIVE + 1000;
+  S.DB.boards["dash-1"] = S.DB.boards["dash-1"] || {};
+  S.DB.boards["dash-8"] = S.DB.boards["dash-8"] || {};
+  S.DB.boards["dash-1"][pid] = [16060, old];
+  S.DB.boards["dash-1"][pid2] = [16500, fresh];
+  S.DB.boards["dash-8"][pid] = [124250, old];
+  S.DB.boards.wumpus = S.DB.boards.wumpus || {};
+  S.DB.boards.wumpus[pid] = [5, old];
+  fs.rmSync(path.join(process.env.DATA_DIR, "dash-nerf-20261209.done"), { force: true });
+  assert.strictEqual(S.nerfOldDash(), 2);
+  assert.deepStrictEqual(S.DB.boards["dash-1"][pid], [16560, old, 500]);
+  assert.deepStrictEqual(S.DB.boards["dash-1"][pid2], [16500, fresh], "set after the fix: as it was");
+  assert.deepStrictEqual(S.DB.boards["dash-8"][pid], [125750, old, 1500], "2-4 is a boss level");
+  assert.deepStrictEqual(S.DB.boards.wumpus[pid], [5, old], "other games: as they were");
+  assert.ok(fs.existsSync(path.join(process.env.DATA_DIR, "boards.before-nerf.json")));
+  assert.strictEqual(S.nerfOldDash(), 0, "only once");
+  assert.strictEqual(S.DB.boards["dash-1"][pid][0], 16560);
+  delete S.DB.boards["dash-1"][pid]; delete S.DB.boards["dash-1"][pid2]; delete S.DB.boards["dash-8"][pid]; delete S.DB.boards.wumpus[pid];
+});
+
 test("runs to review: one phone notice at 10 waiting, then at 20; again at 10 once the list got shorter", async () => {
   const pid = 424242;
   S.DB.players.list[pid] = S.DB.players.list[pid] || { id: pid, name: "Alert_Test", lc: "alert_test" };

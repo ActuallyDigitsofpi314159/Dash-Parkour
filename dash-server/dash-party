@@ -509,11 +509,23 @@ case "${1:-}" in
   stats) stats ;;
   notify) notify "${2:-}" ;;
   turn) turn "${2:-}" "${3:-}" ;;
-  bans) S cat "$DATA/bans.json" 2>/dev/null | jq -r '.[] | "\(.at)  \(.name)  (by \(.by))"' 2>/dev/null || echo "Nobody is banned." ;;
+  # [2026-12-09] /ban in the game bans the D&K account (the leaderboards' list, dk-scores
+  # banned): both lists, the old party one only if it has anyone
+  bans)
+    if S test -s "$DATA/bans.json" && [ "$(S jq 'length' "$DATA/bans.json" 2>/dev/null || echo 0)" != "0" ]; then
+      echo "${B}Party bans${N} ${D}(the old list)${N}"
+      S jq -r '.[] | "  \(.at)  \(.name)  (by \(.by))"' "$DATA/bans.json" 2>/dev/null
+      echo
+    fi
+    echo "${B}Banned accounts${N} ${D}(/ban in the game, and dk-scores ban)${N}"
+    if command -v dk-scores >/dev/null; then dk-scores banned; else echo "  (dk-scores isn't installed here)"; fi ;;
   unban)
     [ -z "${2:-}" ] && { echo "Use: dash-party unban NAME"; exit 1; }
     name="$(printf '%s' "$2" | tr 'A-Z' 'a-z' | tr -cd 'a-z0-9 _.-')"
-    S sh -c "jq --arg n '$name' '[.[] | select((.name | ascii_downcase) != \$n)]' $DATA/bans.json > $DATA/bans.json.tmp && mv $DATA/bans.json.tmp $DATA/bans.json && chown dashparty:dashparty $DATA/bans.json && chmod 600 $DATA/bans.json" && echo "Unbanned $2 (if they were banned)." ;;
+    if S test -s "$DATA/bans.json"; then
+      S sh -c "jq --arg n '$name' '[.[] | select((.name | ascii_downcase) != \$n)]' $DATA/bans.json > $DATA/bans.json.tmp && mv $DATA/bans.json.tmp $DATA/bans.json && chown dashparty:dashparty $DATA/bans.json && chmod 600 $DATA/bans.json"
+    fi
+    if command -v dk-scores >/dev/null; then dk-scores unban "$2"; else echo "Unbanned $2 (if they were banned)."; fi ;;
   restart) S systemctl restart dash-party dash-tunnel && echo "${G}Restarted.${N}" ;;
   fix) S /opt/dash-party/dash-watchdog; echo "Done. $(S tail -n 3 "$DATA/watchdog.log")" ;;
   update) curl -fsSL "https://raw.githubusercontent.com/ActuallyDigitsofpi314159/Dash-Parkour/main/dash-server/setup.sh" | bash ;;

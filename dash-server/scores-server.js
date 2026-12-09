@@ -274,6 +274,7 @@ function devOf(req) {
 // Per address (a whole school can share one, so these are wide): requests per 10 s, new
 // names and games per hour, wrong passwords per minute. Per game: moves per 3 s.
 const buckets = new Map();
+const OOPS = []; // [2026-12-09] the last 50 game errors (/api/oops), newest last
 function over(kind, who, max, ms) {
   const k = kind + "|" + who, t = now();
   let b = buckets.get(k);
@@ -374,7 +375,7 @@ function dashTime(board, p, ms, held, info) {
   const cur = DB.boards[board] && DB.boards[board][p.id];
   if (cur && ms >= cur[0]) { if (held) dropReview(held); return { recorded: false, pending: false }; }
   // ([2026-12-08] Digits's and Kineto's own runs go straight on: no review)
-  if (roleOf(p) === "dev" || !dashTop20(board, ms, p)) { if (held) dropReview(held); return { recorded: record(board, p, ms), pending: false }; }
+  if (roleOf(p) === "dev" || !dashTop20(board, ms, p) && !(info && info.lag)) { if (held) dropReview(held); return { recorded: record(board, p, ms), pending: false }; }
   const old = pendingOf(board, p.id);
   if (old && old !== held && old.ms <= ms) { if (held) dropReview(held); return { recorded: false, pending: true, entry: old }; }
   if (old && old !== held) dropReview(old);
@@ -796,6 +797,17 @@ async function handle(req, res) {
   if (req.method !== "POST") return fail(404, "Not found.");
   const b = await body(req, p0 === "/api/maze/done" ? 1600000 : p0 === "/api/dash/rec" ? REC_MAX * 1.4 + 4096 : p0 === "/api/save" ? SAVE_MAX + 4096 : 4096); // (a level's steps can be long)
 
+  // ---- [2026-12-09] a game hit an error in a frame (it keeps going now): to the journal,
+  // and the last 50 for the admin page, to find what froze people's games ----
+  if (p0 === "/api/oops") {
+    if (over("oops", ip, 10, 3600000)) return ok({ ok: false });
+    const t = (v, n) => String(v == null ? "" : v).replace(/[\u0000-\u001f]+/g, " ").slice(0, n);
+    const o = { at: now(), game: t(b.game, 20), msg: t(b.msg, 300), stack: t(b.stack, 1500), where: t(b.where, 300), n: Math.max(0, Math.min(1e6, Number(b.n) || 0)), who: me ? me.name : "" };
+    OOPS.push(o);
+    if (OOPS.length > 50) OOPS.shift();
+    console.log("[oops] " + o.game + " " + (o.who || "guest") + " | " + o.msg + " | " + o.where + " | " + o.stack.replace(/\s+/g, " ").slice(0, 600));
+    return ok({ ok: true });
+  }
   // ---- save a game's progress: only on top of the version this device last had (another
   // device saved meanwhile: 409 with theirs, to combine and send again) ----
   // ep counts the times it was erased (DASH Parkour's save files): a device that had it
@@ -1327,7 +1339,7 @@ function reviewView(e, nodata) {
   let data = null;
   if (e.rec && !nodata) { try { data = fs.readFileSync(recFile(e.id)).toString("base64"); } catch (er) {} }
   const top = ranked(e.board, null).slice(0, 20).map((x) => ({ name: x.name, s: x.s }));
-  return { id: e.id, board: e.board, what: BOARDS[e.board] && BOARDS[e.board].what, level: Number(e.board.slice(5)) - 1, name: p ? p.name : null, won: !!(p && p.dashWon), ms: e.ms, gt: e.gt, mode: e.mode, at: e.at, best: cur ? cur[0] : null, top, data, z: !!e.z };
+  return { id: e.id, board: e.board, what: BOARDS[e.board] && BOARDS[e.board].what, level: Number(e.board.slice(5)) - 1, name: p ? p.name : null, won: !!(p && p.dashWon), ms: e.ms, gt: e.gt, mode: e.mode, lag: e.lag || 0, at: e.at, best: cur ? cur[0] : null, top, data, z: !!e.z };
 }
 
 // ---------------- DASH Parkour runs ----------------
@@ -1381,11 +1393,64 @@ function retimeReviews() {
   if (n) log("DASH runs waiting for review re-timed by the game's clock:", n, gone ? "(" + gone + " no longer a best, taken off)" : "");
 }
 retimeReviews();
+// [2026-12-09] DASH times set before the game's clock timed runs (live Dec 9 03:15:50 UTC)
+// could be shorter than the run really took: once, each gets 0.5 s added (1.5 s on the
+// boss levels, 1-4 2-4 3-4 X-4), instead of wiping the boards. The added amount is kept
+// as the entry's third item; the boards as they were go to boards.before-nerf.json.
+const DASH_CLOCK_LIVE = Date.UTC(2026, 11, 9, 3, 15, 50);
+const DASH_NERF_DONE = path.join(DATA_DIR, "dash-nerf-20261209.done");
+function nerfOldDash() {
+  if (fs.existsSync(DASH_NERF_DONE)) return 0;
+  try { writeJson(path.join(DATA_DIR, "boards.before-nerf.json"), DB.boards); } catch (e) { log("nerf: backup failed, not done:", e.message); return 0; }
+  let n = 0;
+  for (let i = 1; i <= 16; i++) {
+    const b = DB.boards["dash-" + i];
+    if (!b) continue;
+    const add = i % 4 === 0 ? 1500 : 500;
+    for (const id of Object.keys(b)) {
+      const e = b[id];
+      if (!(e[1] < DASH_CLOCK_LIVE) || e[2]) continue;
+      e[0] += add;
+      e[2] = add;
+      n++;
+    }
+  }
+  save("boards");
+  flush();
+  fs.writeFileSync(DASH_NERF_DONE, new Date().toISOString() + " " + n + "\n", { mode: 0o600 });
+  log("DASH times set before the game's clock:", n, "got 0.5 s (boss levels 1.5 s) added");
+  return n;
+}
+nerfOldDash();
+// [2026-12-09] the steady check: the game's clock against the server's. Each check-in (cp,
+// about once a second) and the finish carry the game's clock (gt, in 60ths of a second).
+// Within a stretch of play (from a resume to the next pause) both clocks run together:
+// server time - game time stays the same, except that a check-in can arrive late (the
+// network, or one waiting behind another), which only ever adds. So the smallest of the
+// first few against the smallest of the last few is how far the game's clock fell behind
+// (a slowed or stopped game: the time it shows is shorter than the run took). More than
+// DASH_LAG_MS over the level: the time goes to Digits and Kineto to watch, with a note.
+const DASH_LAG_MS = 400, DASH_LAG_K = 5;
+function lagAdd(r, t, gt) {
+  const f = Number(gt);
+  if (!r.runAt || !Number.isFinite(f) || f < 0) return;
+  const o = t - (f * 1000) / 60;
+  const st = r.lagSt || (r.lagSt = { first: [], last: [] });
+  if (st.first.length < DASH_LAG_K) st.first.push(o);
+  st.last.push(o);
+  if (st.last.length > DASH_LAG_K) st.last.shift();
+}
+function lagEnd(r) {
+  const st = r.lagSt;
+  r.lagSt = null;
+  if (!st || st.first.length < 2) return;
+  r.lag = (r.lag || 0) + Math.max(0, Math.min(...st.last) - Math.min(...st.first));
+}
 function dashEvent(r, b, e, t, a, ok, fail) {
   if (e === "go") {
     const lv = Number(b.level);
     if (!(Number.isInteger(lv) && lv >= 0 && lv < 16)) return fail(400, "No such level.");
-    r.level = lv; r.act = 0; r.lvT0 = 0;
+    r.level = lv; r.act = 0; r.lvT0 = 0; r.lag = 0; r.lagSt = null;
     r.runAt = b.paused ? 0 : t;
     r.d = D.start(lv, t);
     r.mode = String(b.mode || "").slice(0, 10);
@@ -1395,10 +1460,11 @@ function dashEvent(r, b, e, t, a, ok, fail) {
   if (r.level === -1 || !r.d) return fail(409, "No level is going.", { level: -1 });
   const pos = dashPos(b);
   if (!pos) return fail(400, "Where is that?");
-  if (e === "pause") { if (r.runAt) { r.act = a; r.runAt = 0; } D.event(r.d, "pause", b, t, pos[0], pos[1]); return ok({ ok: true }); }
-  if (e === "resume") { if (!r.runAt) r.runAt = t; D.event(r.d, "resume", b, t, pos[0], pos[1]); return ok({ ok: true }); }
+  if (e === "pause") { lagAdd(r, t, b.gt); lagEnd(r); if (r.runAt) { r.act = a; r.runAt = 0; } D.event(r.d, "pause", b, t, pos[0], pos[1]); return ok({ ok: true }); }
+  if (e === "resume") { if (!r.runAt) r.runAt = t; lagEnd(r); lagAdd(r, t, b.gt); D.event(r.d, "resume", b, t, pos[0], pos[1]); return ok({ ok: true }); }
   if (e !== "goal") {
     if (!["cp", "touch", "launch", "spawn", "stage", "cut"].includes(e)) return fail(400, "Unknown event.");
+    if (e === "cp") lagAdd(r, t, b.gt);
     D.event(r.d, e, b, t, pos[0], pos[1]);
     return ok({ ok: true });
   }
@@ -1406,6 +1472,10 @@ function dashEvent(r, b, e, t, a, ok, fail) {
   if (lv !== r.level) return fail(409, "Out of step.", { level: r.level });
   D.step(r.d, t, pos[0], pos[1]);
   dashWon(r, b);
+  lagAdd(r, t, b.gt);
+  lagEnd(r);
+  const lag = Math.round(r.lag || 0);
+  r.lag = 0;
   const ms = dashMs(b.gt, a), board = "dash-" + (lv + 1);
   if (ms !== Math.round(a)) log("DASH time", r.id, "level", lv + 1, ms + "ms by the game's clock (the server's", Math.round(a) + "ms)");
   const why = r.d.bad || (D.atGoal(lv, r.d.stage, pos[0], pos[1]) ? "" : "not at the finish") || (ms < D.minMs(lv) ? "faster than the level allows" : "");
@@ -1422,12 +1492,13 @@ function dashEvent(r, b, e, t, a, ok, fail) {
   r.results[board] = Math.min(r.results[board] || Infinity, ms);
   const out = { ok: true, level: lv, ms, counted: !!p };
   const info = { run: r.id, gt, mode: r.mode };
+  if (lag > DASH_LAG_MS) { info.lag = lag; log("DASH steady check:", r.id, BOARDS[board].what, "the game's clock fell", lag + "ms behind the server's: to review"); }
   if (p) {
     const res = dashTime(board, p, ms, null, info);
     out.recorded = res.recorded;
     if (res.pending) { out.pending = true; out.pendingMs = res.entry.ms; if (res.entry.run === r.id && !res.entry.rec) out.rec = res.entry.id; }
     if (DB.boards[board] && DB.boards[board][p.id]) out.best = DB.boards[board][p.id][0];
-  } else if (dashTop20(board, ms, null)) {
+  } else if (dashTop20(board, ms, null) || info.lag) {
     // (a top-20 time before a name is set: its recording is kept until the go is claimed)
     const held = r.held && r.held[board] && DB.review.list[r.held[board]];
     if (!held || ms < held.ms) {
@@ -1534,6 +1605,7 @@ function adminCmd(a, b, q, post, by) {
     return R(200, { ok: true, n });
   }
   if (a === "/unban") return R(200, { ok: true, was: unbanName(b.name, by) });
+  if (a === "/oops") return R(200, { oops: OOPS.slice().reverse() });
   if (a === "/banned") return R(200, { banned: Object.values(DB.banned.names) });
   const p = findPlayer(b.name);
   if (!p) return R(404, { error: "No player called " + b.name });
@@ -1614,4 +1686,4 @@ if (require.main === module) {
   server.listen(PORT, HOST, () => log("D&K scores on http://" + HOST + ":" + PORT + PREFIX));
   admin.listen(ADMIN_PORT, "127.0.0.1", () => log("admin on 127.0.0.1:" + ADMIN_PORT));
 }
-module.exports = { server, admin, flush, DB, runs, mazeRuns, timedRuns, saveRuns, loadRuns, sweepRuns, dayKey, BOARDS, dashTime, dashMs, retimeReviews, reviewNotice, dropReview };
+module.exports = { nerfOldDash, DASH_CLOCK_LIVE, server, admin, flush, DB, runs, mazeRuns, timedRuns, saveRuns, loadRuns, sweepRuns, dayKey, BOARDS, dashTime, dashMs, retimeReviews, reviewNotice, dropReview };
