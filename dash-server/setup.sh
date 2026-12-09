@@ -171,6 +171,8 @@ if [ -f "$SRC/server.js" ]; then
     sudo install -m 644 "$SRC/scores-maze.js" "$APP/scores-maze.js"
     sudo install -m 644 "$SRC/scores-timed.js" "$APP/scores-timed.js"
     sudo install -m 644 "$SRC/scores-dash.js" "$APP/scores-dash.js"
+    [ -f "$SRC/scores-geo.js" ] && sudo install -m 644 "$SRC/scores-geo.js" "$APP/scores-geo.js"
+    [ -f "$SRC/dk-geoip" ] && sudo install -m 755 "$SRC/dk-geoip" /usr/local/bin/dk-geoip
     sudo install -m 755 "$SRC/dk-scores" /usr/local/bin/dk-scores
     sudo mkdir -p /var/lib/dk-scores
     sudo chown "$SVC_USER:$SVC_USER" /var/lib/dk-scores; sudo chmod 700 /var/lib/dk-scores
@@ -435,6 +437,9 @@ if [ -f /etc/systemd/system/dk-scores.service ] && ! sudo test -f "$ETC/moved-to
   for _ in $(seq 1 15); do curl -fsS -m 3 http://127.0.0.1:8792/scores/api/health 2>/dev/null | grep -q '"D&K scores"' && break; sleep 1; done
   if curl -fsS -m 3 http://127.0.0.1:8792/scores/api/health 2>/dev/null | grep -q '"D&K scores"'; then ok "Leaderboards running (https://$PARTY_HOST/scores)"
   else bad "The leaderboards server didn't start (see: dk-scores log)"; fi
+  # [2026-12-09] where players' addresses are (the admin Players tab): DB-IP's free City Lite
+  # database, downloaded in the background (60 MB); the watchdog gets each month's after
+  if [ -x /usr/local/bin/dk-geoip ]; then (sudo nohup nice -n 15 /usr/local/bin/dk-geoip auto >/dev/null 2>&1 &); ok "GeoIP database: downloading in the background (dk-geoip status)"; fi
 fi
 if sudo test -s "$ETC/tunnel.json"; then
   sudo systemctl enable dash-tunnel.service >>"$LOG" 2>&1

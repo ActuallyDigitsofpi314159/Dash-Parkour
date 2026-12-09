@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# dk-geoip: the GeoIP database the leaderboards server uses to show roughly where an
+# account's internet address is (the admin page's Players tab, Digitsofpi and Kineto
+# only). It's DB-IP's free "IP to City Lite" (https://db-ip.com, CC BY 4.0), a new one
+# every month. Only the database is downloaded: no address is ever sent anywhere.
+#   dk-geoip          download this month's (if it isn't here yet)
+#   dk-geoip auto     the same, but quietly and only once a month (the watchdog runs it)
+#   dk-geoip status   which one is here
+set -u
+DIR=/var/lib/dk-scores/geo
+FILE="$DIR/dbip-city-lite.mmdb"
+SVC_USER=dashparty
+LOCK=/run/dk-geoip.lock
+S() { if [ "$(id -u)" = 0 ]; then "$@"; else sudo -n "$@" 2>/dev/null || sudo "$@"; fi; }
+
+case "${1:-}" in
+  status)
+    if S test -s "$FILE"; then echo "GeoIP database: $(S stat -c '%y' "$FILE" | cut -d. -f1), $(( $(S stat -c '%s' "$FILE") / 1048576 )) MB"; else echo "No GeoIP database yet (dk-geoip downloads it)."; fi
+    exit 0 ;;
+  ""|auto) ;;
+  *) echo "Use: dk-geoip [auto|status]"; exit 1 ;;
+esac
+auto="${1:-}"
+# (auto: only when the one here is from before this month, and at most one try a day)
+month="$(date -u +%Y-%m)"
+if [ "$auto" = auto ]; then
+  S test -s "$FILE" && [ "$(S date -u -r "$FILE" +%Y-%m)" = "$month" ] && exit 0
+  S test -f "$DIR/.tried" && [ $(( $(date +%s) - $(S stat -c %Y "$DIR/.tried") )) -lt 86400 ] && exit 0
+fi
+exec 9>"$LOCK" 2>/dev/null || exit 0
+flock -n 9 || { [ "$auto" = auto ] || echo "Already downloading."; exit 0; }
+S mkdir -p "$DIR"
+S touch "$DIR/.tried"
+tmp="$(S mktemp "$DIR/.new.XXXXXX")"
+ok=no
+# this month's, or last month's at the start of a month (before the new one is out)
+for m in "$month" "$(date -u -d "$(date -u +%Y-%m-01) -1 day" +%Y-%m)"; do
+  if S sh -c "curl -fsSL --max-time 900 'https://download.db-ip.com/free/dbip-city-lite-$m.mmdb.gz' | gunzip > '$tmp'" && S test -s "$tmp"; then ok=yes; break; fi
+done
+if [ "$ok" = yes ] && S sh -c "tail -c 131072 '$tmp' | grep -q 'MaxMind.com'"; then
+  S chown "$SVC_USER:$SVC_USER" "$tmp" "$DIR" 2>/dev/null
+  S chmod 600 "$tmp"
+  S mv -f "$tmp" "$FILE"
+  [ "$auto" = auto ] || echo "GeoIP database updated ($m)."
+  exit 0
+fi
+S rm -f "$tmp"
+[ "$auto" = auto ] || echo "Couldn't download the GeoIP database (will try again tomorrow)."
+exit 1

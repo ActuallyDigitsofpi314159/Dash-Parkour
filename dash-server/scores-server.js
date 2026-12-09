@@ -37,6 +37,9 @@ const W = require("./scores-wumpus");
 const M = require("./scores-maze");
 const T = require("./scores-timed");
 const D = require("./scores-dash");
+// (an older watchdog installs only the files it knew: without this one there are no places)
+let GEO;
+try { GEO = require("./scores-geo"); } catch (e) { GEO = { open: () => false, lookup: () => null, info: () => null }; }
 
 // (not 8790/8791: the news server has those on the same Pi)
 const PORT = Number(process.env.PORT) || 8792;
@@ -281,6 +284,45 @@ function devOf(req) {
 // Per address (a whole school can share one, so these are wide): requests per 10 s, new
 // names and games per hour, wrong passwords per minute. Per game: moves per 3 s.
 const buckets = new Map();
+// [2026-12-09] each account's last few internet addresses (90 days), for Digitsofpi and
+// Kineto only (the Players tab: spam accounts, where players are): p.ips = [{ ip, first,
+// last, n }], newest last. The site's account box says so. Where an address is comes from
+// the GeoIP database on the Pi (scores-geo.js; dk-geoip downloads it): nothing is sent away.
+const IPS_KEEP = 5, IPS_DAYS = 90, IPS_EVERY = 10 * 60000;
+function ipSeen(p, ip) {
+  if (!p || !ip || ip === "?" || /^(127\.|::1$|::ffff:127\.)/.test(ip)) return;
+  const t = now(), list = (p.ips = p.ips || []);
+  let e = list.find((x) => x.ip === ip);
+  if (e && t - e.last < IPS_EVERY) return; // (not every request: once in a while is enough)
+  if (!e) { e = { ip, first: t, last: t, n: 0 }; list.push(e); }
+  e.last = t; e.n++;
+  list.sort((a, b) => a.last - b.last);
+  while (list.length > IPS_KEEP) list.shift();
+  save("players");
+}
+function ipsPrune() {
+  const old = now() - IPS_DAYS * 86400000;
+  let n = 0;
+  for (const p of Object.values(DB.players.list)) {
+    if (!p.ips) continue;
+    const keep = p.ips.filter((x) => x.last >= old);
+    if (keep.length !== p.ips.length) { n += p.ips.length - keep.length; p.ips = keep; }
+    if (!p.ips.length) delete p.ips;
+  }
+  if (n) save("players");
+}
+ipsPrune();
+setInterval(ipsPrune, 3600000).unref();
+const GEO_FILE = process.env.GEOIP_FILE || path.join(DATA_DIR, "geo", "dbip-city-lite.mmdb");
+GEO.open(GEO_FILE);
+fs.watchFile(GEO_FILE, { interval: 60000 }, () => GEO.open(GEO_FILE)).unref(); // (dk-geoip put a new one in)
+function geoOf(ip) { const g = GEO.lookup(ip); return g ? g : null; }
+// the accounts that used an address (in the last 90 days)
+function ipOwners() {
+  const m = new Map();
+  for (const p of Object.values(DB.players.list)) for (const x of p.ips || []) { if (!m.has(x.ip)) m.set(x.ip, []); m.get(x.ip).push(p); }
+  return m;
+}
 const OOPS = []; // [2026-12-09] the last 50 game errors (/api/oops), newest last
 function over(kind, who, max, ms) {
   const k = kind + "|" + who, t = now();
@@ -802,6 +844,7 @@ async function handle(req, res) {
 
   const me = playerFor(req);
   const device = devOf(req);
+  if (me) ipSeen(me, ip);
   if (req.method === "GET" && p0 === "/api/me") return ok({ player: pub(me) });
 
   if (req.method === "GET" && p0.startsWith("/api/board/")) {
@@ -1660,6 +1703,36 @@ function adminCmd(a, b, q, post, by) {
     return R(200, { ok: true, n });
   }
   if (a === "/unban") return R(200, { ok: true, was: unbanName(b.name, by) });
+  // [2026-12-09] one account in full (the Players tab): its addresses (where, and which other
+  // accounts used them), email, playtime by game
+  if (a === "/player") {
+    const p = findPlayer(b.name);
+    if (!p) return R(404, { error: "There's no D&K account called " + String(b.name || "").slice(0, 16) + "." });
+    const own = ipOwners();
+    const ips = (p.ips || []).slice().reverse().map((x) => ({ ...x, geo: geoOf(x.ip), others: (own.get(x.ip) || []).filter((o) => o.id !== p.id).map((o) => o.name) }));
+    const games = Object.keys(GAME_NAMES).map((g) => { const r = playOf(g).p[p.id]; return { game: g, name: GAME_NAMES[g], ms: r ? r.all : 0, last: r ? r.at : 0 }; }).filter((x) => x.ms > 0).sort((x, y) => y.ms - x.ms);
+    let boards = 0;
+    for (const k of Object.keys(DB.boards)) if (DB.boards[k][p.id]) boards++;
+    return R(200, { name: p.name, email: p.email || "", at: p.at, role: roleOf(p), hide: !!p.hide, won: !!p.dashWon, devices: (p.keys || []).length, ips, games, playMs: games.reduce((t, x) => t + x.ms, 0), boards, geoDb: GEO.info() });
+  }
+  // the map: where the accounts are (each address's place, counted once per account), and
+  // the addresses several accounts used
+  if (a === "/geo") {
+    const own = ipOwners(), places = new Map(), shared = [];
+    for (const [ip, ps] of own) {
+      const g = geoOf(ip);
+      if (ps.length > 1) shared.push({ ip, names: ps.map((x) => x.name), geo: g });
+      if (!g || g.lat == null) continue;
+      const k = g.lat + "," + g.lon;
+      const pl = places.get(k) || { lat: g.lat, lon: g.lon, city: g.city, region: g.region, country: g.country, ids: new Set() };
+      for (const x of ps) pl.ids.add(x.id);
+      places.set(k, pl);
+    }
+    const out = [...places.values()].map(({ ids, ...x }) => ({ ...x, n: ids.size, names: [...ids].slice(0, 12).map((id) => DB.players.list[id].name) })).sort((x, y) => y.n - x.n);
+    shared.sort((x, y) => y.names.length - x.names.length);
+    const withIp = Object.values(DB.players.list).filter((p) => p.ips && p.ips.length).length;
+    return R(200, { places: out, shared: shared.slice(0, 50), accounts: withIp, geoDb: GEO.info() });
+  }
   // [2026-12-09] the reports: open ones first, then the last 30 days' decided ones
   if (a === "/reports") {
     const all = Object.values(DB.reports.list).sort((x, y) => (x.state === "open" ? 0 : 1) - (y.state === "open" ? 0 : 1) || y.at - x.at);
@@ -1766,4 +1839,4 @@ if (require.main === module) {
   server.listen(PORT, HOST, () => log("D&K scores on http://" + HOST + ":" + PORT + PREFIX));
   admin.listen(ADMIN_PORT, "127.0.0.1", () => log("admin on 127.0.0.1:" + ADMIN_PORT));
 }
-module.exports = { nerfOldDash, DASH_CLOCK_LIVE, server, admin, flush, DB, runs, mazeRuns, timedRuns, saveRuns, loadRuns, sweepRuns, dayKey, BOARDS, dashTime, dashMs, retimeReviews, reviewNotice, dropReview };
+module.exports = { ipsPrune, nerfOldDash, DASH_CLOCK_LIVE, server, admin, flush, DB, runs, mazeRuns, timedRuns, saveRuns, loadRuns, sweepRuns, dayKey, BOARDS, dashTime, dashMs, retimeReviews, reviewNotice, dropReview };

@@ -14,6 +14,8 @@ fs.writeFileSync(path.join(DIR, "admins.json"), JSON.stringify([{ name: "kineto"
 process.env.DATA_DIR = path.join(DIR, "data");
 process.env.ADMINS_FILE = path.join(DIR, "admins.json");
 process.env.QUIET = "1";
+// (the GeoIP database, if this computer has a copy: GEOIP_TEST=/path/to/dbip-city-lite.mmdb)
+if (process.env.GEOIP_TEST) process.env.GEOIP_FILE = process.env.GEOIP_TEST;
 // phone notices go to a stand-in for ntfy, to see what Digits and Kineto would get
 const http = require("http");
 const NOTES = [];
@@ -1662,6 +1664,33 @@ test("/report: a helper sends a player's chat lines; only Digits and Kineto see 
   assert.strictEqual((await call("/api/admin/report", { id: e.id, ban: false }, await kin())).code, 409, "only once");
   assert.ok(!Object.values(S.DB.players.list).some((p) => p.name === "Report_Target"));
   await adm("/unban", { name: "Report_Target" });
+});
+
+test("IP addresses: each account's last few (90 days), where they are, and who shares one: Digits and Kineto only", async () => {
+  const k1 = await named("Ip_One", undefined), k2 = await named("Ip_Two");
+  // (as the website's requests come: through Cloudflare, from this computer)
+  await call("/api/me", undefined, k1, "8.8.8.8");
+  await call("/api/me", undefined, k2, "8.8.8.8");
+  await call("/api/me", undefined, k1, "81.2.69.142");
+  const p1 = Object.values(S.DB.players.list).find((p) => p.name === "Ip_One");
+  assert.deepStrictEqual(p1.ips.map((x) => x.ip), ["8.8.8.8", "81.2.69.142"]);
+  assert.ok(!("ips" in (await call("/api/me", undefined, k1, "81.2.69.142")).j.player), "never sent to the player");
+  assert.strictEqual((await call("/api/admin/player", { name: "Ip_One" }, k2)).code, 403);
+  const d = await call("/api/admin/player", { name: "ip_one" }, await kin());
+  assert.strictEqual(d.code, 200, JSON.stringify(d.j));
+  assert.strictEqual(d.j.ips[0].ip, "81.2.69.142", "newest first");
+  assert.deepStrictEqual(d.j.ips[1].others, ["Ip_Two"]);
+  assert.strictEqual(d.j.email, "tester@example.com");
+  if (process.env.GEOIP_TEST) {
+    assert.strictEqual(d.j.ips[0].geo.city, "London");
+    const g = await call("/api/admin/geo", {}, await kin());
+    assert.ok(g.j.places.find((x) => x.city === "Mountain View" && x.n >= 2));
+    assert.ok(g.j.shared.find((x) => x.ip === "8.8.8.8" && x.names.includes("Ip_Two")));
+  }
+  // older than 90 days: gone
+  p1.ips[0].last = Date.now() - 91 * 86400000;
+  S.ipsPrune();
+  assert.deepStrictEqual(p1.ips.map((x) => x.ip), ["81.2.69.142"]);
 });
 
 test("old DASH times: +0.5 s (boss levels +1.5 s) once, only those set before the game's clock", () => {
