@@ -379,6 +379,10 @@ working without the relay.
 - **Limits per home connection** (IPv4 address or IPv6 /64): 3 parties open at
   once, 12 made an hour, 12 join requests a minute, 4 joins waiting at once. Plus
   the general limit on requests (150 every 10 s) and bans.
+- **One account once in a party**: a join from an account already in that party (the
+  host, or a name on the host's list of players) is refused, so a second tab or device
+  can't add the same player again. Someone who just dropped out may have to wait a few
+  seconds, until the host's game notices they left.
 - **In the game**, the host drops a player whose game floods it (far more messages
   than a game sends), passes on at most 5 chat lines every 8 s from one player, and
   cuts chat lines to 200 characters.

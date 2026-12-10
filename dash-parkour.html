@@ -43701,6 +43701,35 @@ function program() {
       p.initiateFinalBoss();
     }
   };
+  // [2026-12-10] X-4's chase: a death there sends the player back to the vortex while the level
+  // stays 16 (finalBossReset, then the Master X cutscene). A replay or a spectator follows
+  // the player there (st: their state), and back into the chase once they win it again.
+  // True when it just went to the vortex.
+  var chaseVortexFollow = function chaseVortexFollow(st) {
+    if (currentLevel !== 16 || !st || st.lv !== 16 || screenWipeActive) {
+      return false;
+    }
+    if ((st.fb === 2 || st.fb === 3) && finalBossPhase !== 3) {
+      world = 4;
+      masterXScroll = 0;
+      finalBossPhase = 3; // (what the end of the Master X cutscene does)
+      FinalPhase.reset();
+      p.normalize();
+      p.clearStatus();
+      p.initiateFinalBoss();
+      p.vx = 0;
+      p.vy = 0;
+      finalPlayerInit = true;
+      bossScreenOpacity = 0;
+      return true;
+    }
+    if (st.fb === 4 && finalBossPhase === 3) {
+      finalBossPhase = 4;
+      finalChallengeInit = false; // (the level loop starts the chase again)
+      masterXScroll = 0;
+    }
+    return false;
+  };
   // Trigger logic block to run at any moment
   var triggerScreenWipe = function triggerScreenWipe() {
     initWipePlatforms();
@@ -44885,6 +44914,7 @@ function program() {
   var areaSelectBck;
   var aSelectX = 610;
   var aSelectXGoal = 265;
+  var mapBgA = 0, mapBgArea = -1; // [2026-12-10] (the world map's area background, fading in)
   var arrowToGo = [0, 0];
   var areaSelectButton = function areaSelectButton(x, y, baseSize, world) {
     // Create unique state for each button
@@ -46991,26 +47021,49 @@ function program() {
     }
   };
   // [2026-12-08] each recording is fetched once (kept for this visit: 40 at most), in turn
+  // [2026-12-10] the waiting runs are fetched one after another (later), but the run opened
+  // is fetched at once: it used to wait its turn behind every run before it (big X-4
+  // recordings), so it seemed not to load, and was there when opened again later
   var dkvFetch = function dkvFetch(id, later) {
     var C = DKV.cache = DKV.cache || { m: {}, order: [], chain: Promise.resolve() };
-    if (C.m[id]) {
-      return C.m[id];
+    var e = C.m[id];
+    if (e) {
+      if (!later) {
+        e.go(); // (still waiting its turn: now)
+      }
+      return e.pr;
     }
-    var get = function get() {
-      return window.DKScores.call("/dash/rec/" + encodeURIComponent(id), undefined, 30000);
+    e = { started: false };
+    e.pr = new Promise(function (ok, no) {
+      e.ok = ok;
+      e.no = no;
+    });
+    e.go = function () {
+      if (!e.started) {
+        e.started = true;
+        e.real = window.DKScores.call("/dash/rec/" + encodeURIComponent(id), undefined, 30000);
+        e.real.then(e.ok, e.no);
+      }
+      return e.real;
     };
-    var pr = later ? C.chain = C.chain.then(get, get) : get();
-    pr.catch(function () {
-      if (C.m[id] === pr) {
+    if (later) {
+      C.chain = C.chain.then(function () {
+        return e.go().catch(function () {});
+      });
+    } else {
+      e.go();
+    }
+    e.pr.catch(function () {
+      if (C.m[id] === e) {
         delete C.m[id]; // (not kept: tried again next time)
       }
     });
-    C.m[id] = pr;
+    C.m[id] = e;
     C.order.push(id);
     if (C.order.length > 40) {
       delete C.m[C.order.shift()];
     }
-    return pr;
+    return e.pr;
   };
   var dkvLoad = function dkvLoad() {
     dkvUi();
@@ -47432,6 +47485,9 @@ function program() {
       finalBossPhase = 4;
       finalChallengeInit = false; // (the level loop moves on to the chase)
       masterXScroll = 0;
+    }
+    if (chaseVortexFollow(S)) {
+      return;
     }
     if (currentLevel % 4 === 3 && currentLevel !== 15 && S.lv === currentLevel && !levelEnd) {
       dkvBoss(S);
@@ -49958,10 +50014,30 @@ function program() {
                 aSelectX = __p.lerp(aSelectX, 610 + widePad, dtLerp(0.2));
               }
               __p.background(255);
+              // [2026-12-10] the area's background fades in (and out) instead of popping in
+              var bgOn = -1;
+              for (var i = 0; i < areaSelected.length; i++) {
+                if (areaSelected[i] === true) {
+                  bgOn = i;
+                }
+              }
+              if (bgOn >= 0) {
+                mapBgArea = bgOn;
+              }
+              mapBgA = __p.lerp(mapBgA, bgOn >= 0 ? 1 : 0, dtLerp(0.15));
+              if (mapBgA > 0.99) {
+                mapBgA = 1;
+              }
+              if (mapBgA > 0.01 && mapBgArea >= 0) {
+                var mbCtx = __p.externals.context;
+                mbCtx.save();
+                mbCtx.globalAlpha = mapBgA;
+                worldBackground(-__p.frameCount / 3, 0, mapBgArea + 1);
+                mbCtx.restore();
+              }
               for (var i = 0; i < areaSelected.length; i++) {
                 if (areaSelected[i] === true) {
                   areaSelect = i;
-                  worldBackground(-__p.frameCount / 3, 0, areaSelect + 1);
                   __p.strokeWeight(4);
                   __p.stroke(0);
                   __p.fill(255);
@@ -58460,6 +58536,9 @@ function program() {
       finalBossPhase = 4;
       finalChallengeInit = false; // (the level loop moves on to the chase)
       masterXScroll = 0;
+    }
+    if (!cutsceneIs) {
+      chaseVortexFollow(pl2.st); // [2026-12-10] (they died in the chase: back to the vortex)
     }
     // [v1.6] the other boss levels: their fight starts (and resets, when they die)
     // here too, so what you watch is the fight they are in

@@ -1959,9 +1959,17 @@ async function handle(req, res) {
     p.hist.tries++;
     let waiting = 0;
     for (const r of requests.values()) if (r.party === p.id && !r.done) waiting++;
-    if ((await accountOf(body)) === "") {
+    const jacct = await accountOf(body);
+    if (jacct === "") {
       hEvent(p, "noaccount", jname);
       return fail(res, 403, NO_ACCOUNT_MSG, { account: false });
+    }
+    // [2026-12-10] one account once in a party: a second tab (or device) signed in to the
+    // same account can't join where it already is (the names are the account's username)
+    const jlc = norm(jacct || jname);
+    if (jlc && [p.host].concat((p.roster || []).map((x) => x.name)).some((n) => norm(n) === jlc)) {
+      hEvent(p, "twice", jname);
+      return fail(res, 409, "You're already in this party (in another tab or on another device). If you just left it, wait a few seconds and try again.", { twice: true });
     }
     if (blockedName(jname)) {
       hEvent(p, "badname", jname);
