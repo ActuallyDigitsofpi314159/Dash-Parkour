@@ -510,9 +510,12 @@ function reviewDecide(e, okay, by) {
   dropReview(e);
   if (!p) return { done: "gone" };
   if (okay) {
-    const recorded = record(e.board, p, e.ms);
-    log("DASH run approved by", by, p.name, e.board, e.ms + "ms");
-    return { done: "approved", recorded };
+    // [2026-12-09] a run whose game clock fell behind (the steady check) goes on with the
+    // time it really took: the game's time plus how far its clock fell behind
+    const lag = e.lag > 0 ? Math.round(e.lag) : 0;
+    const recorded = record(e.board, p, e.ms + lag);
+    log("DASH run approved by", by, p.name, e.board, e.ms + lag + "ms" + (lag ? " (the game's " + e.ms + "ms + " + lag + "ms its clock fell behind)" : ""));
+    return { done: "approved", recorded, ms: e.ms + lag, lag };
   }
   deny(e.board, p, e.ms, "didn't pass the review");
   log("DASH run denied by", by, p.name, e.board, e.ms + "ms");
@@ -1739,9 +1742,13 @@ function adminCmd(a, b, q, post, by) {
     const own = ipOwners();
     const ips = (p.ips || []).slice().reverse().map((x) => ({ ...x, geo: geoOf(x.ip), others: (own.get(x.ip) || []).filter((o) => o.id !== p.id).map((o) => o.name) }));
     const games = Object.keys(GAME_NAMES).map((g) => { const r = playOf(g).p[p.id]; return { game: g, name: GAME_NAMES[g], ms: r ? r.all : 0, last: r ? r.at : 0 }; }).filter((x) => x.ms > 0).sort((x, y) => y.ms - x.ms);
-    let boards = 0;
-    for (const k of Object.keys(DB.boards)) if (DB.boards[k][p.id]) boards++;
-    return R(200, { name: p.name, email: p.email || "", at: p.at, role: roleOf(p), hide: !!p.hide, won: !!p.dashWon, devices: (p.keys || []).length, ips, games, playMs: games.reduce((t, x) => t + x.ms, 0), boards, geoDb: GEO.info() });
+    // ([2026-12-09] each of their scores, for Remove on the admin page's Players tab)
+    const scores = [];
+    for (const k of Object.keys(DB.boards)) {
+      const e = DB.boards[k][p.id], B = BOARDS[k];
+      if (e && B && !B.rows) scores.push({ board: k, game: B.game, what: B.what, s: e[0], at: e[1], time: !!B.time, dur: !!B.dur });
+    }
+    return R(200, { name: p.name, email: p.email || "", at: p.at, role: roleOf(p), hide: !!p.hide, won: !!p.dashWon, devices: (p.keys || []).length, ips, games, playMs: games.reduce((t, x) => t + x.ms, 0), boards: scores.length, scores, geoDb: GEO.info() });
   }
   // the map: where the accounts are (each address's place, counted once per account), and
   // the addresses several accounts used

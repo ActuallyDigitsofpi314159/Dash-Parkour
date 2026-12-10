@@ -1597,7 +1597,13 @@ test("DASH steady check: a game clock that falls behind the server's sends the t
     const e = Object.values(S.DB.review.list).find((x) => x.pid === pid);
     assert.ok(e && e.lag >= 700 && e.lag <= 900, "lag " + (e && e.lag)); // (the last few check-ins are taken together: a little less than all 0.9 s)
     assert.strictEqual((await call("/api/dash/rec/" + e.id)).j.lag, e.lag, "the reviewers see it");
-    S.dropReview(e);
+    // [2026-12-09] approved: on the board with the lag added (the time the run really took)
+    const ms = e.ms, lag = e.lag;
+    const ap = await adm("/review", { id: e.id, ok: true });
+    assert.strictEqual(ap.code, 200, JSON.stringify(ap.j));
+    assert.strictEqual(ap.j.ms, ms + lag);
+    assert.strictEqual(S.DB.boards["dash-1"][pid][0], ms + lag);
+    delete S.DB.boards["dash-1"][pid];
   } finally {
     clockOff();
     for (const id of fake) { delete S.DB.boards["dash-1"][id]; delete S.DB.players.list[id]; }

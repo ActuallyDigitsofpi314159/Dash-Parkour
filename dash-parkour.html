@@ -50,6 +50,17 @@ var dashServerMode = window.dashServerMode || { on: "auto", url: "https://party.
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="theme-color" content="#000000">
 <title>DASH Parkour</title>
+<!-- [2026-12-09] for browsers and search engines -->
+<meta name="description" content="DASH Parkour: a 2D platformer by Digits &amp; Kineto with tight jumps, deadly traps, enemies and boss battles, unlockable skins, speedrun leaderboards and online multiplayer.">
+<link rel="canonical" href="https://digitsandkineto.com/dash-parkour/">
+<meta property="og:site_name" content="Digits &amp; Kineto">
+<meta property="og:type" content="website">
+<meta property="og:title" content="DASH Parkour">
+<meta property="og:description" content="DASH Parkour: a 2D platformer by Digits &amp; Kineto with tight jumps, deadly traps, enemies and boss battles, unlockable skins, speedrun leaderboards and online multiplayer.">
+<meta property="og:url" content="https://digitsandkineto.com/dash-parkour/">
+<meta property="og:image" content="https://digitsandkineto.com/games/dash-parkour/banner.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"VideoGame","name":"DASH Parkour","description":"DASH Parkour: a 2D platformer by Digits & Kineto with tight jumps, deadly traps, enemies and boss battles, unlockable skins, speedrun leaderboards and online multiplayer.","url":"https://digitsandkineto.com/dash-parkour/","image":"https://digitsandkineto.com/games/dash-parkour/banner.jpg","playMode":"MultiPlayer","gamePlatform":"Web browser","applicationCategory":"Game","operatingSystem":"Any","author":{"@type":"Organization","name":"Digits & Kineto","url":"https://digitsandkineto.com/"}}</script>
 <script src="../assets/no-zoom.js"></script>
 <!-- [v1.11] the D&K leaderboards (on the website only: elsewhere it isn't there, and nothing counts) -->
 <script src="../assets/dk-scores.js"></script>
@@ -28973,6 +28984,7 @@ function program() {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     var u = cv.height / 600,
       seen = {};
+    hbHud(ctx, cv, u);
     for (i = 0; i < q.length; i++) {
       seen[q[i].k] = 1;
     }
@@ -28995,6 +29007,43 @@ function program() {
       ctx.fillText(rows[i][1], 32 * u, ry);
     }
     ctx.restore();
+  };
+  // [2026-12-09] the essentials over the hitbox view: Dash's health, the boss's lives (or the
+  // final fight's), and the run's time
+  var hbHud = function hbHud(ctx, cv, u) {
+    var x = cv.width / 2,
+      y = 12 * u,
+      bw = 200 * u,
+      bh = 14 * u;
+    var hp = __p.constrain(+p.health || 0, 0, 100);
+    ctx.fillStyle = "rgba(255,255,255,0.9)";
+    ctx.fillRect(x - bw / 2 - 8 * u, y - 4 * u, bw + 16 * u, 58 * u);
+    ctx.fillStyle = "#ddd";
+    ctx.fillRect(x - bw / 2, y, bw, bh);
+    ctx.fillStyle = hp > 50 ? "#2c2" : hp > 25 ? "#e90" : "#e22";
+    ctx.fillRect(x - bw / 2, y, bw * hp / 100, bh);
+    ctx.strokeStyle = "#111";
+    ctx.lineWidth = Math.max(1, u);
+    ctx.strokeRect(x - bw / 2, y, bw, bh);
+    ctx.font = "bold " + Math.round(11 * u) + "px sans-serif";
+    ctx.textBaseline = "middle";
+    ctx.textAlign = "center";
+    ctx.fillStyle = "#111";
+    ctx.fillText(Math.ceil(hp) + " HP", x, y + bh / 2 + 0.5);
+    var bits = [];
+    try {
+      bits.push(framesToTime(speedClock.getSeconds()));
+    } catch (e) {}
+    var hb = typeof bosses !== "undefined" && bosses ? bosses[world - 1] : null; // (the fight's boss, as the game finds it)
+    if (bossFight && !levelEnd && hb && hb.maxWaves) {
+      bits.push("Boss lives " + __p.max(0, hb.maxWaves - hb.wave + 1) + "/" + hb.maxWaves);
+    }
+    if (finalBossPhase === 4 && FinalPhase && FinalPhase.livesRemaining !== undefined) {
+      bits.push("Final lives " + FinalPhase.livesRemaining);
+    }
+    ctx.font = "bold " + Math.round(13 * u) + "px sans-serif";
+    ctx.fillText(bits.join("   \u2022   "), x, y + bh + 20 * u);
+    ctx.textAlign = "left";
   };
   window.__dashAfterDraw = function () {
     if (hbView || hbQ.length) {
@@ -47694,7 +47743,7 @@ function program() {
       bits.push("multiplayer " + V.mode);
     }
     if (V.lag) {
-      bits.push("their game's clock fell " + (V.lag / 1000).toFixed(2) + "s behind"); // [2026-12-09] the steady check
+      bits.push("their game's clock fell " + (V.lag / 1000).toFixed(2) + "s behind: Approve adds it"); // [2026-12-09] the steady check
     }
     var t2 = bits.join(" · ");
     if (DKV.minLine) {
@@ -47852,7 +47901,8 @@ function program() {
     });
   };
   // [v1.11] On the website your progress is kept with your D&K username: every device
-  // signed in to the name has the same. Two devices' progress combine as the best of
+  // signed in to the name has the same ([2026-12-09] and it is the account's: signing in puts
+  // the account's progress in place of this device's, see dashAcctOwn). Two devices' progress combine as the best of
   // both: every level, area, skin and achievement either one has, each level's faster
   // time, the higher coin count (and deaths). Settings and the skin you wear stay this
   // device's. (Not on a review page: nothing done there is saved.)
@@ -47914,9 +47964,62 @@ function program() {
       dashStoreSave(MOBILE.lastSave);
     } catch (e) {}
   };
+  // [2026-12-09] whose progress each save file on this device is: "dashparkour-acct-N" (an
+  // account, lowercase; none: the device's own), and the device's own, set aside while an
+  // account's is there: "dashparkour-offline-N" ({ c: its save code, or "" for none})
+  var dashAcctOf = function dashAcctOf(n) {
+    try {
+      return window.localStorage.getItem("dashparkour-acct-" + n) || "";
+    } catch (e) {
+      return "";
+    }
+  };
+  var dashAcctOwn = function dashAcctOwn(n, who) {
+    try {
+      var ls = window.localStorage;
+      if (!dashAcctOf(n) && ls.getItem("dashparkour-offline-" + n) === null) {
+        ls.setItem("dashparkour-offline-" + n, JSON.stringify({ c: ls.getItem(dashSaveKey(n)) || "" }));
+      }
+      ls.setItem("dashparkour-acct-" + n, String(who));
+    } catch (e) {}
+  };
+  var dashAcctOut = function dashAcctOut() {
+    var changed = false;
+    try {
+      var ls = window.localStorage;
+      for (var n = 1; n <= 3; n++) {
+        var off = ls.getItem("dashparkour-offline-" + n);
+        if (off !== null) {
+          var c = "";
+          try {
+            c = String(JSON.parse(off).c || "");
+          } catch (e) {}
+          if (c) {
+            ls.setItem(dashSaveKey(n), c);
+          } else {
+            ls.removeItem(dashSaveKey(n));
+          }
+          ls.removeItem("dashparkour-offline-" + n);
+          changed = true;
+        }
+        if (ls.getItem("dashparkour-acct-" + n) !== null) {
+          ls.removeItem("dashparkour-acct-" + n);
+          changed = true;
+        }
+      }
+    } catch (e) {}
+    if (changed) {
+      dashRestart();
+    }
+  };
   // (started once the game and its save are loaded) [v1.11] each save file on its own
   var dkSaveTick = function dkSaveTick() {
     if (dkSync || DKV.id || loading || window.__dashBootHold || window.__dashFresh || !(window.DKScores && window.DKScores.sync)) {
+      return;
+    }
+    // ([2026-12-09] signed out somewhere else, e.g. on the Account page: this device's own back)
+    if (!window.DKScores.player && (dashAcctOf(1) || dashAcctOf(2) || dashAcctOf(3))) {
+      dashAcctOut();
       return;
     }
     dkSync = window.DKScores.sync(dashSyncGame(), {
@@ -47924,6 +48027,22 @@ function program() {
         return window.__dashFresh ? "" : generateSaveString();
       },
       merge: dkSaveMerge,
+      // [2026-12-09] the progress belongs to the account: signing in to an account that has
+      // some puts it in this file's place (this device's own is set aside), a new account
+      // takes this device's, and signing out brings this device's own back
+      owner: function () {
+        return dashAcctOf(dashFileNo());
+      },
+      own: function (who) {
+        dashAcctOwn(dashFileNo(), who);
+      },
+      replace: function (code) {
+        try {
+          window.localStorage.setItem(dashSaveKey(), String(code));
+        } catch (e) {}
+        dashRestart();
+      },
+      signedOut: dashAcctOut,
       // erased on another device since this one last had it: this file starts over here too
       ep: function (ep) {
         var pl = window.DKScores.player,
@@ -54854,6 +54973,7 @@ function program() {
       }
     };
   };
+  var mpChatSeq = 0;
   var mpChatLine = function mpChatLine(name, text, colorIdx, ch, dv) {
     var raw = String(text).slice(0, 200);
     if (name) {
@@ -54868,6 +54988,7 @@ function program() {
       c: colorIdx,
       ch: !!ch,
       dv: dv || "",
+      k: ++mpChatSeq, // [2026-12-09] (each line's own: its alive name moves on its own)
       t: 0
     };
     if (C.line) {
@@ -60560,6 +60681,14 @@ function program() {
       cx += cw;
       var k = site + "|" + who + "|" + i;
       var st = aliveSt[k] || (aliveSt[k] = { x: 0, y: 0, vx: 0, vy: 0, f: -1 });
+      if (__p.frameCount % 600 === 0 && i === 0) {
+        // (the letters of names no longer shown: gone)
+        for (var ok in aliveSt) {
+          if (aliveSt.hasOwnProperty(ok) && __p.frameCount - aliveSt[ok].f > 600) {
+            delete aliveSt[ok];
+          }
+        }
+      }
       if (st.f !== __p.frameCount) {
         // (once a frame: a spring towards where the mouse wants the letter)
         st.f = __p.frameCount;
@@ -60571,7 +60700,14 @@ function program() {
             d = Math.sqrt(dx * dx + dy * dy) || 1,
             reach = sz * 3.6;
           if (d < reach) {
-            var pw = (1 - d / reach) * sz * (push < 0 ? 0.42 : 0.3);
+            // [2026-12-09] gentler up close: the push fades out right under the mouse (it
+            // used to be strongest there, and the letters jumped as the mouse crossed them),
+            // and a letter pulled in never goes past the mouse
+            var f = 1 - d / reach,
+              pw = f * f * sz * (push < 0 ? 0.36 : 0.26) * __p.min(1, d / (sz * 0.9));
+            if (push > 0) {
+              pw = __p.min(pw, d * 0.45);
+            }
             tx = push * dx / d * pw;
             ty = push * dy / d * pw;
           }
@@ -60586,6 +60722,15 @@ function program() {
       __p.pushMatrix();
       __p.translate(lx + st.x, y + sway + st.y);
       __p.rotate(rot);
+      // [2026-12-09] a thin dark outline in its own colour, so it reads on light backgrounds
+      // too (the players tab, the teams screen, bright levels)
+      ctx.shadowBlur = 0;
+      __p.fill(col[0] * 0.32, col[1] * 0.32, col[2] * 0.32, 235 * a);
+      var ol = __p.max(0.8, sz * 0.07);
+      for (var oi = 0; oi < 8; oi++) {
+        __p.text(c, Math.round(Math.cos(oi * 0.785) * 10) / 10 * ol, Math.round(Math.sin(oi * 0.785) * 10) / 10 * ol);
+      }
+      ctx.shadowBlur = sz * 0.55 * scl;
       __p.fill(col[0], col[1], col[2], 255 * a);
       __p.text(c, 0, 0);
       // (a lighter core over the glow, so it reads as lit)
@@ -61294,7 +61439,7 @@ function program() {
     }
     var ly = y + 112,
       rh = 46,
-      maxRows = admOn() ? 6 : 7;
+      maxRows = 6; // ([2026-12-09] 6 fit above DONE and the "1-6 of N" line)
     var list = I.list || [];
     if (I.err) {
       mpParagraph(I.err, x + 24, ly + 6, w - 48, 14, __p.color(200, 40, 0));
@@ -61308,12 +61453,18 @@ function program() {
       }
     }
     SRV.invSent = SRV.invSent || {};
-    for (var i = 0; i < list.length && i < maxRows; i++) {
+    // [2026-12-09] the list scrolls (the mouse wheel or touchpad, or the arrows) to show everyone
+    var top = __p.constrain(Math.round(I.scroll || 0), 0, __p.max(0, list.length - maxRows));
+    I.scroll = top;
+    I.maxRows = maxRows;
+    var more = list.length > maxRows,
+      rowW = more ? w - 48 - 40 : w - 48;
+    for (var i = top; i < list.length && i < top + maxRows; i++) {
       var pl = list[i],
-        ry = ly + i * rh;
+        ry = ly + (i - top) * rh;
       __p.noStroke();
       __p.fill(i % 2 ? 245 : 235);
-      __p.rect(x + 24, ry, w - 48, rh - 6, 10);
+      __p.rect(x + 24, ry, rowW, rh - 6, 10);
       __p.fill(20);
       __p.textFont(mpSans, 16);
       __p.textAlign(__p.LEFT, __p.CENTER);
@@ -61329,15 +61480,37 @@ function program() {
       var wait = since < 15000;
       var lab = since < 2000 ? "INVITED!" : wait ? "WAIT " + __p.ceil((15000 - since) / 1000) : "INVITE";
       MP.click = click;
-      if (mpButton(x + w - 24 - 120, ry + 4, 116, rh - 14, lab, since < 2000 ? __p.color(0, 170, 90) : __p.color(0, 120, 255), !wait)) {
+      if (mpButton(x + 24 + rowW - 120, ry + 4, 116, rh - 14, lab, since < 2000 ? __p.color(0, 170, 90) : __p.color(0, 120, 255), !wait)) {
         mpInvSend(pl);
         click = false;
       }
     }
-    if (list.length > maxRows) {
-      mpArcLine("+" + (list.length - maxRows) + " more: search for a name", 300, ly + maxRows * rh + 2, 5.5, 110, __p.CENTER);
-    }
     MP.click = click;
+    if (more) {
+      // the arrows, and a bar showing where in the list this is
+      var sx = x + w - 24 - 34,
+        trackY = ly + 40,
+        trackH = maxRows * rh - 6 - 80;
+      var dnY = ly + maxRows * rh - 6 - 34;
+      if (mpButton(sx, ly, 34, 34, "", __p.color(0, 120, 255), top > 0)) {
+        I.scroll = top - 1;
+      }
+      if (mpButton(sx, dnY, 34, 34, "", __p.color(0, 120, 255), top < list.length - maxRows)) {
+        I.scroll = top + 1;
+      }
+      __p.noStroke();
+      __p.fill(255);
+      __p.triangle(sx + 17, ly + 10, sx + 8, ly + 24, sx + 26, ly + 24);
+      __p.triangle(sx + 17, dnY + 24, sx + 8, dnY + 10, sx + 26, dnY + 10);
+      __p.noStroke();
+      __p.fill(230);
+      __p.rect(sx + 12, trackY, 10, trackH, 5);
+      var thumbH = __p.max(24, trackH * maxRows / list.length),
+        thumbY = trackY + (trackH - thumbH) * (top / (list.length - maxRows));
+      __p.fill(0, 120, 255);
+      __p.rect(sx + 12, thumbY, 10, thumbH, 5);
+      mpArcLine((top + 1) + "-" + __p.min(list.length, top + maxRows) + " of " + list.length, 300, ly + maxRows * rh + 2, 5.5, 110, __p.CENTER);
+    }
     // Digitsofpi and Kineto: everyone at once
     if (admOn()) {
       var invWait = SRV.invitedAt && Date.now() - SRV.invitedAt < 30000;
@@ -62179,7 +62352,7 @@ function program() {
         if (aliveWho(R.L.dv)) {
           // [2026-12-09] "<", the name alive, ">"
           __p.text("<", nx, ly - 3);
-          aliveName("chat" + R.L.n, R.L.dv, R.L.n, nx + __p.textWidth("<"), ly - 3, __p.LEFT, __p.BOTTOM, R.a / 255);
+          aliveName("chat" + R.L.k, R.L.dv, R.L.n, nx + __p.textWidth("<"), ly - 3, __p.LEFT, __p.BOTTOM, R.a / 255);
           __p.fill(c[0], c[1], c[2], R.a);
           __p.text(">", nx + __p.textWidth("<" + R.L.n), ly - 3);
         } else {
@@ -66945,6 +67118,11 @@ function program() {
     e.preventDefault();
   };
   __p.mouseScrolled = function mouseScrolled() {
+    if (typeof MP !== "undefined" && MP.invPanel) {
+      // [2026-12-09] the invite list scrolls a row at a time
+      MP.invPanel.scroll = (MP.invPanel.scroll || 0) + (__p.mouseScroll > 0 ? -1 : __p.mouseScroll < 0 ? 1 : 0);
+      return;
+    }
     if (typeof MP !== "undefined" && MP.chatOpen) {
       // [v1.7] the chat scrolls back through older messages
       MP.chatScroll = __p.max(0, (MP.chatScroll || 0) + (__p.mouseScroll > 0 ? 2 : __p.mouseScroll < 0 ? -2 : 0));

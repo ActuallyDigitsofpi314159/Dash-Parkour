@@ -112,20 +112,20 @@ Digitsofpi and Kineto sign in with their D&K accounts (the website's account box
 everything there: **Runs** (the DASH runs waiting for review, grouped by game, the game with
 the most first and each game's oldest run first: watch one right in the page, with a speed
 slider from 0.25x to 6x, then Approve or Deny; a run whose game clock fell behind the
-server's says so), **Online** (the party server and every party with its players: Kick),
-**Stats** (only to look at: players now, by day and by hour, accounts and boards, playtime and
-deaths per game, runs and reports waiting, and the Cloudflare relay's usage), **Players**
-(find an account: ban, helper, hide, rename, erase its DASH runs; unban usernames; click a
-name for its email, playtime, top games, board scores and internet addresses, with where
-each one is and which other accounts use it, and a world map of where everyone plays),
-**Helpers** (appoint a helper by username, or take it away), **Resets** (password reset
-requests), **Reports** (a helper's `/report`: the player's chat lines, Ban or Dismiss),
-**Scores** (counts, any board with Remove, wiping every board) and **Pi** (the console's
-commands below, and the Cloudflare relay's setup at the bottom). The phone notices for a
+server's says so, and Approve puts it on the board with that lag added), **Stats** (players
+now, with the parties open and Kick, the only thing to change there; players by day and by
+hour, accounts and boards, playtime and deaths per game, runs and reports waiting, and the
+Cloudflare relay's usage), **Players** (find an account: ban, helper, hide, rename, erase its
+DASH runs; unban usernames; click a name for a dropdown with its email, playtime, top games,
+board scores with Remove, and internet addresses, with where each one is and which other
+accounts use it, and a world map of where everyone plays), **Helpers** (appoint a helper by
+username, or take it away), **Resets** (password reset requests), **Reports** (a helper's
+`/report`: the player's chat lines, Ban or Dismiss) and **Pi** (the console's commands below,
+the Cloudflare relay's setup, and wiping every board at the bottom). The phone notices for a
 run, a reset or a report open it there (`?run=ID`, `?reset=ID`, `?report=ID`).
 
 **Helpers** (appointed on the admin page or with `dk-scores helper NAME`) sign in the same
-way and see only Runs, Online and Stats: they approve or deny runs, kick players (also `/kick`
+way and see only Runs and Stats: they approve or deny runs, kick players (also `/kick`
 in DASH, where their name shows a green **ADMIN** tag) and report them (`/report NAME` in
 DASH). They can't ban or change anything on Stats, and they don't get the developer tools
 in DASH.
@@ -555,7 +555,7 @@ The scores server (`scores-server.js`) keeps the D&K accounts (one per player, f
 
 - **Game errors** (`POST /api/oops`): when DASH hits an error while drawing a frame it now keeps going (it puts the drawing back in order and draws the next frame) instead of freezing, and sends the error once per visit (at most 5 different ones, 10 an hour per address) with where it happened: the scene, level, boss, menu, multiplayer and Dash's position. They're in the journal as `[oops]` (`journalctl -u dk-scores | grep oops`) and the last 50 on the admin `/oops` command. Use these to find the cause of a freeze.
 - **Old times got slower** (once, on the update after Dec 9, 2026): DASH times set before the game's clock fix (`DASH_CLOCK_LIVE`, Dec 9 03:15:50 UTC) got 0.5 s added, 1.5 s on the boss levels (1-4, 2-4, 3-4, X-4), so newer, fairly timed runs can beat them without wiping the boards. The boards from before are kept in `boards.before-nerf.json`, and `dash-nerf-20261209.done` stops it running twice.
-- **The steady check**: the game sends its own run clock with every pause, resume, checkpoint and finish. If it falls more than 0.4 s behind the server's clock (`DASH_LAG_MS`, 5 samples or more), the run goes to review whatever its place, and the review says how far it fell behind. A browser can't be trusted for tenths of a millisecond (the game counts in 60ths of a second), so the server's own clock is the time, and this catches a game slowed down on purpose.
+- **The steady check**: the game sends its own run clock with every pause, resume, checkpoint and finish. If it falls more than 0.4 s behind the server's clock (`DASH_LAG_MS`, 5 samples or more), the run goes to review whatever its place, and the review says how far it fell behind. Approving it puts it on the board with that lag added (the time the player really took). A browser can't be trusted for tenths of a millisecond (the game counts in 60ths of a second), so the server's own clock is the time, and this catches a game slowed down on purpose.
 - **Reserved names**: `NAME_ALIASES` in `scores-server.js` gives a name to another account without showing it (`digitsofpi314159` signs in to Digitsofpi). Nobody else can take it or rename to it.
 - **Search** (`GET /api/find?q=`, 40 per 10 s): up to 8 players matching the text, with their 3 best places; the leaderboard page's search uses it.
 
