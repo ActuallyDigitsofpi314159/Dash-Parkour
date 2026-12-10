@@ -55685,6 +55685,9 @@ function program() {
     MP.isHost = false;
     MP.invite = null;
     MP.join = null;
+    if (typeof SRV !== "undefined") {
+      SRV.join = null; // [2026-12-09] (see srvAskJoin)
+    }
     MP.screen = "home";
     MP.gates = {};
     MP.gateSent = {};
@@ -65253,6 +65256,9 @@ function program() {
     }
     MP.modal = null;
     mpStartJoin();
+    // [2026-12-09] (the last join's request is over: left alone, the new join was checked
+    // against its start time and "gave up" at once, before the server even had the request)
+    SRV.join = null;
     var j = MP.join;
     j.server = true;
     j.party = party.name;

@@ -340,8 +340,8 @@ made by hand, but without the account token there is no key-deleting hard stop.)
   no longer knows about. It makes a new key by itself once the relay is allowed again.
   New logins stop earlier: at 97% of either limit, or 3 minutes without a meter reading.
 - **Who gets a login:** only a game hosting a party (with its party token) or asking to
-  join one (with its join request). Each login lasts 3 hours, and there are at most 8 a
-  day per address, 10 a day for one party's joiners, and 200 a day overall. A login that
+  join one (with its join request). Each login lasts 3 hours. There's no limit on how
+  many (a whole school shares one address); the traffic limits above guard the cost. A login that
   moves over 300 MB is cancelled (an evening of DASH through the relay is about 50 MB).
   When the host closes a party, its logins are cancelled.
 - The logins given out are kept in `turn-issued.json`, so a restart can still cancel them.
@@ -382,8 +382,8 @@ working without the relay.
 - **In the game**, the host drops a player whose game floods it (far more messages
   than a game sends), passes on at most 5 chat lines every 8 s from one player, and
   cuts chat lines to 200 characters.
-- **Relay logins** only go to a game hosting a party or asking to join one, with a
-  daily cap overall and per address.
+- **Relay logins** only go to a game hosting a party or asking to join one (no daily
+  limit: the relay's traffic budget guards the cost).
 
 ## Joins that don't link up
 

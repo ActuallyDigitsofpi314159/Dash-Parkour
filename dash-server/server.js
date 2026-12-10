@@ -823,16 +823,14 @@ const publicParty = (p) => ({ id: p.id, name: p.name, priv: p.priv, n: p.n, max:
 //    so it can never charge: past its free amount it simply stops for the month and
 //    games link directly only). dash-party turn metered sets it up.
 // Bot protection: logins only go to a game that is hosting a party (its party token)
-// or asking to join one (its join request), each gets its own login, a few a day per
-// address and a cap per day overall, and a login that moves more than 1 GB (no game
+// or asking to join one (its join request), each gets its own login ([2026-12-09] no limit on
+// how many: a school shares one address, and 8 a day there left its players without the
+// relay; the traffic budget below is what guards the cost), and a login that moves more than 1 GB (no game
 // comes close) is cancelled.
 const TURN_FILE = path.join(DATA_DIR, "turn.json");
 const TURN_USE_FILE = path.join(DATA_DIR, "turn-usage.json");
 const TURN_ISSUED_FILE = path.join(DATA_DIR, "turn-issued.json");
 const TURN_TTL = 3 * 3600; // seconds each login works for (longer than a party session)
-const TURN_DAY_CAP = 200; // logins a day, everyone together
-const TURN_IP_CAP = 8; // logins a day from one address
-const TURN_PARTY_CAP = 10; // [v1.8] logins a day for one party's join requests
 const TURN_LOGIN_MAX = 300e6; // bytes one login may move (an evening of DASH through the relay is ~50 MB)
 // [v1.8] Cloudflare's free relay traffic is 1,000 GB a month. The guard (see readTurnMeter):
 //  * the meter is Cloudflare's own (it shows traffic about 30 s after it happens), read
@@ -1140,7 +1138,7 @@ function getIce(owner, ip, partyId) {
   const ipKey = netKey(ip) || ip;
   const ipN = turnDay.ips.get(ipKey) || 0;
   const ptN = (partyId && turnDay.parties.get(partyId)) || 0;
-  if (turnDay.n >= TURN_DAY_CAP || ipN >= TURN_IP_CAP || ptN >= TURN_PARTY_CAP) return Promise.resolve([]);
+  // ([2026-12-09] counted for the stats only: no limits, the traffic budget guards the cost)
   turnDay.n++;
   turnDay.ips.set(ipKey, ipN + 1);
   if (partyId) turnDay.parties.set(partyId, ptN + 1);
