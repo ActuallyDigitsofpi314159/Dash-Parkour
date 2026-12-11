@@ -1750,6 +1750,10 @@ test("the Stats tab: helpers can see the numbers (only numbers)", async () => {
   assert.strictEqual(r.code, 200, JSON.stringify(r.j));
   assert.ok(r.j.accounts > 0 && r.j.days.length === 14 && r.j.games.length === 5);
   assert.ok(!JSON.stringify(r.j).includes("Stats_Helper"), "no names");
+  // ([2026-12-10] accounts used today: the different accounts with playtime today, any game)
+  const today = r.j.days[r.j.days.length - 1], ids = new Set();
+  for (const g of Object.keys(S.DB.play).filter((k) => !k.includes(":"))) for (const [id, x] of Object.entries((S.DB.play[g] || { p: {} }).p)) if (x.d && x.d[today.day] > 0) ids.add(id);
+  assert.strictEqual(today.used, ids.size);
   assert.strictEqual((await call("/api/admin/status", {}, hk)).code, 403, "the rest: still Digits and Kineto only");
   assert.strictEqual((await call("/api/admin/stats", {}, await named("Stats_Nobody"))).code, 403);
 });

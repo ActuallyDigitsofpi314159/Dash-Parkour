@@ -114,7 +114,7 @@ the most first and each game's oldest run first: watch one right in the page, wi
 slider from 0.25x to 6x, then Approve or Deny; a run whose game clock fell behind the
 server's says so, and Approve puts it on the board with that lag added), **Stats** (players
 now, with the parties open and Kick, the only thing to change there; players by day and by
-hour, accounts and boards, playtime and deaths per game, runs and reports waiting, and the
+hour, accounts and boards (with the accounts used each day: the different accounts that played signed in), playtime and deaths per game, runs and reports waiting, and the
 Cloudflare relay's usage), **Players** (find an account: ban, helper, hide, rename, erase its
 DASH runs; unban usernames; click a name for a dropdown with its email, playtime, top games,
 board scores with Remove, and internet addresses, with where each one is and which other

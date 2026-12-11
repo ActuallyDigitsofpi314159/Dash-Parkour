@@ -1662,9 +1662,16 @@ function adminCmd(a, b, q, post, by) {
   if (a === "/stats") {
     const t = now(), list = Object.values(DB.players.list);
     const days = [];
+    // [2026-12-10] accounts used that day: the different accounts that played any game signed in
+    // (every game checks in while it's played, under the account)
+    const usedOn = (k) => {
+      const ids = new Set();
+      for (const g of Object.keys(GAME_NAMES)) for (const [id, r] of Object.entries((DB.play[g] || { p: {} }).p)) if (r.d && r.d[k] > 0) ids.add(id);
+      return ids.size;
+    };
     for (let i = 13; i >= 0; i--) {
       const k = dayKey(t - i * 86400000);
-      days.push({ day: k, accounts: list.filter((p) => dayKey(p.at) === k).length });
+      days.push({ day: k, accounts: list.filter((p) => dayKey(p.at) === k).length, used: usedOn(k) });
     }
     const games = Object.keys(GAME_NAMES).map((g) => {
       const G = DB.play[g] || { p: {} }, recs = Object.values(G.p), d7 = new Set(Array.from({ length: 7 }, (_, i) => dayKey(t - i * 86400000)));
