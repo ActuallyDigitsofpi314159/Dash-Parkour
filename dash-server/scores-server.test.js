@@ -886,6 +886,41 @@ function dashPlayer(s, key) {
 async function named(name, extra) {
   return (await call("/api/name", { name, pass: PW, ...extra })).j.key;
 }
+test("DASH: Digitsofpi's or Kineto's level with admin tools that help doesn't count; anyone else's adm is ignored", async () => {
+  clockOn();
+  try {
+    const level1 = async (key, extra) => {
+      const s = await call("/api/timed/start", { game: "dash" }, key);
+      assert.strictEqual(s.code, 200);
+      const P = dashPlayer(s, key);
+      const L = DS.LEVELS[0];
+      assert.strictEqual((await P.ev("go", null, { level: 0, paused: true, w: 0 })).code, 200);
+      wait(1500);
+      await P.ev("resume", L.spawn);
+      let ms = await P.run([2000, 560], 350);
+      ms += await P.run([3000, 560], 350);
+      await P.ev("touch", [3000, 565], { i: 0 });
+      ms += await P.run([3800, 560], 350);
+      ms += await P.run([6200, -40], 350);
+      return (await P.ev("goal", P.at(), { level: 0, gt: (ms * 60) / 1000, w: 0, ...extra })).j;
+    };
+    const dev = await level1(await kin(), { adm: "fly,noclip" });
+    assert.strictEqual(dev.denied, true, JSON.stringify(dev));
+    assert.match(dev.why, /admin tools used \(fly, noclip\)/);
+    const other = await level1(await named("Adm_Faker"), { adm: "fly" });
+    assert.ok(other.ok && !other.denied, JSON.stringify(other));
+    const devClean = await level1(await kin(), {});
+    assert.ok(devClean.ok && !devClean.denied, JSON.stringify(devClean));
+  } finally {
+    clockOff();
+    // (the times above leave the board as the next test expects it)
+    for (const p of Object.values(S.DB.players.list)) if (p.name === "Kineto" || p.name === "Adm_Faker") {
+      if (S.DB.boards["dash-1"]) delete S.DB.boards["dash-1"][p.id];
+      if (S.DB.denied["dash-1"]) delete S.DB.denied["dash-1"][p.id];
+      for (const e of Object.values(S.DB.review.list)) if (e.pid === p.id) delete S.DB.review.list[e.id];
+    }
+  }
+});
 test("DASH: a level timed by the server, without pauses or deaths; shown before the game is beaten", async () => {
   clockOn();
   try {

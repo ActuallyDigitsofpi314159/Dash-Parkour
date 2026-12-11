@@ -1579,8 +1579,12 @@ function dashEvent(r, b, e, t, a, ok, fail) {
   r.lag = 0;
   const ms = dashMs(b.gt, a), board = "dash-" + (lv + 1);
   if (ms !== Math.round(a)) log("DASH time", r.id, "level", lv + 1, ms + "ms by the game's clock (the server's", Math.round(a) + "ms)");
-  const why = r.d.bad || (D.atGoal(lv, r.d.stage, pos[0], pos[1]) ? "" : "not at the finish") || (ms < D.minMs(lv) ? "faster than the level allows" : "");
   const p = r.pid && DB.players.list[r.pid];
+  // [2026-12-10] Digitsofpi or Kineto used admin tools that help (fly, noclip, invincible...,
+  // or the orbital cannon on a boss) in this level: they were testing, so it doesn't count
+  const adm = String(b.adm || "").split(",").map((x) => x.replace(/[^a-z]/g, "")).filter(Boolean).slice(0, 12);
+  const admWhy = adm.length && p && roleOf(p) === "dev" ? "admin tools used (" + adm.join(", ") + ")" : "";
+  const why = r.d.bad || (D.atGoal(lv, r.d.stage, pos[0], pos[1]) ? "" : "not at the finish") || (ms < D.minMs(lv) ? "faster than the level allows" : "") || admWhy;
   r.level = -1;
   const gt = Math.round(Number(b.gt) || 0);
   if (why) {

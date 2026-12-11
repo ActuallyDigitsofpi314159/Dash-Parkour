@@ -46658,6 +46658,7 @@ function program() {
       return; // (relay runs don't count)
     }
     DKR.lv = currentLevel;
+    DKR.adm = {}; // [2026-12-10] the admin tools that help, used in this level
     DKR.running = false;
     DKR.lastT = speedClock.getSeconds();
     DKR.cpAt = 0;
@@ -46845,7 +46846,12 @@ function program() {
     DKR.result = { state: "wait", lv: index };
     var res = DKR.result;
     // (gt: the game's clock in 60ths of a second; it is the level's time on the board: [2026-12-08])
-    var pr = dkEv("goal", { level: index, gt: Math.round(speedClock.getSeconds() * 1000) / 1000, w: lvlUnlock > 16 ? 1 : 0 });
+    var goal = { level: index, gt: Math.round(speedClock.getSeconds() * 1000) / 1000, w: lvlUnlock > 16 ? 1 : 0 };
+    var admUsed = Object.keys(DKR.adm || {});
+    if (admUsed.length) {
+      goal.adm = admUsed.join(","); // [2026-12-10] (Digitsofpi or Kineto testing: the server denies the time)
+    }
+    var pr = dkEv("goal", goal);
     if (!pr) {
       DKR.result = null;
       return;
@@ -48030,11 +48036,74 @@ function program() {
       return "";
     }
   };
-  var dashAcctOwn = function dashAcctOwn(n, who) {
+  // (two saves with the same progress, written differently or not)
+  var dashSameSave = function dashSameSave(a, b) {
+    if (!a || !b) {
+      return false;
+    }
+    if (String(a) === String(b)) {
+      return true;
+    }
+    try {
+      var da = decodeAnySave(String(a)),
+        db = decodeAnySave(String(b));
+      return !!da && !!db && JSON.stringify(da) === JSON.stringify(db);
+    } catch (e) {
+      return false;
+    }
+  };
+  // (the save has this username in it: it was played signed in to that account)
+  var dashSaveNamed = function dashSaveNamed(a, who) {
+    try {
+      var d = decodeAnySave(String(a || ""));
+      return !!d && !!who && String(d.playerName || "").toLowerCase() === String(who).toLowerCase();
+    } catch (e) {
+      return false;
+    }
+  };
+  // (everything in save a is in save b already: levels, achievements, skins, best times)
+  var dashSaveWithin = function dashSaveWithin(a, b) {
+    try {
+      var da = decodeAnySave(String(a || "")),
+        db = decodeAnySave(String(b || ""));
+      if (!da || !db) {
+        return false;
+      }
+      for (var k in da) {
+        if (da[k] === true && (k in achievementStates || /^skin_|Unlocked$|Complete$/.test(k)) && db[k] !== true) {
+          return false;
+        }
+      }
+      if ((+da.lvlUnlock || 0) > (+db.lvlUnlock || 0) || (Math.floor(+da.mpModes || 0) & ~Math.floor(+db.mpModes || 0) & 31)) {
+        return false;
+      }
+      if (da.speedruns) {
+        var ta = unpackTimes(da.speedruns),
+          tb = db.speedruns ? unpackTimes(db.speedruns) : [];
+        for (var i = 0; i < ta.length; i++) {
+          if (ta[i] > 0 && !(tb[i] > 0 && tb[i] <= ta[i])) {
+            return false;
+          }
+        }
+      }
+      return true;
+    } catch (e) {
+      return false;
+    }
+  };
+  var dashAcctOwn = function dashAcctOwn(n, who, acctData) {
     try {
       var ls = window.localStorage;
       if (!dashAcctOf(n) && ls.getItem("dashparkour-offline-" + n) === null) {
-        ls.setItem("dashparkour-offline-" + n, JSON.stringify({ c: ls.getItem(dashSaveKey(n)) || "" }));
+        var mine = ls.getItem(dashSaveKey(n)) || "";
+        // [2026-12-10] a device that was signed in before (its copy is the account's
+        // progress already, give or take what it earned since: the account's name is in
+        // it, and nothing the account hasn't) has nothing of its own: signing out starts
+        // from scratch
+        if (dashSameSave(mine, acctData) || dashSaveNamed(mine, who) && dashSaveWithin(mine, acctData)) {
+          mine = "";
+        }
+        ls.setItem("dashparkour-offline-" + n, JSON.stringify({ c: mine, v: 2 }));
       }
       ls.setItem("dashparkour-acct-" + n, String(who));
     } catch (e) {}
@@ -48046,10 +48115,18 @@ function program() {
       for (var n = 1; n <= 3; n++) {
         var off = ls.getItem("dashparkour-offline-" + n);
         if (off !== null) {
-          var c = "";
+          var c = "",
+            ov = 0;
           try {
             c = String(JSON.parse(off).c || "");
+            ov = JSON.parse(off).v || 0;
           } catch (e) {}
+          // [2026-12-10] set aside by the first version (Dec 9): on a device already signed
+          // in (most of them) that was the account's own progress, not the device's, so it
+          // isn't brought back (the device starts from scratch)
+          if (!ov) {
+            c = "";
+          }
           if (c) {
             ls.setItem(dashSaveKey(n), c);
           } else {
@@ -48089,8 +48166,8 @@ function program() {
       owner: function () {
         return dashAcctOf(dashFileNo());
       },
-      own: function (who) {
-        dashAcctOwn(dashFileNo(), who);
+      own: function (who, acctData) {
+        dashAcctOwn(dashFileNo(), who, acctData);
       },
       replace: function (code) {
         try {
@@ -63533,10 +63610,26 @@ function program() {
   };
   // ---- per-frame admin work (from mpTick) ----
   var admTick = function admTick() {
-    if (scene === "Multiplayer") {
+    // ([2026-12-10] and anywhere once signed in to Digitsofpi's or Kineto's account: the tools
+    // only turned on after a visit to the multiplayer screen, so single player had none)
+    var admStaff = dkStaff();
+    if (scene === "Multiplayer" || admStaff && admStaff.role === "dev" && !DKV.id) {
       admCheckName();
     }
     var nowOn = admOn();
+    // [2026-12-10] the tools that help a run, noted for this level's time (it won't count);
+    // the rainbow trail, freecam (Dash waits) and spectating don't help
+    if (nowOn && scene === "game" && DKR.lv >= 0) {
+      DKR.adm = DKR.adm || {};
+      ["fly", "noclip", "invincible", "airJump", "invert", "slowmo"].forEach(function (k) {
+        if (ADM[k]) {
+          DKR.adm[k] = 1;
+        }
+      });
+      if (ADM.beam) {
+        DKR.adm.teleport = 1;
+      }
+    }
     if (nowOn && !ADM.wasOn) {
       currentSkin = ADM_NAMES[ADM.who].skin; // [v5] always start in your own costume
     }
@@ -63759,6 +63852,10 @@ function program() {
         admBurst(b.x, b.visualY, b.variant && b.variant.col !== undefined ? [__p.red(b.variant.col), __p.green(b.variant.col), __p.blue(b.variant.col)] : [255, 0, 0], 70);
         b.wave = b.maxWaves + 1;
         b.dead = true;
+        if (DKR.lv >= 0) {
+          DKR.adm = DKR.adm || {};
+          DKR.adm.strike = 1; // [2026-12-10] (a boss beaten by the orbital cannon: the time won't count)
+        }
       }
     }
   };
