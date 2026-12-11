@@ -1687,7 +1687,15 @@ test("/report: a helper sends a player's chat lines; only Digits and Kineto see 
   await named("Report_Target");
   await adm("/helper", { name: "Report_Helper", on: true });
   const plain = await named("Report_Plain");
-  assert.strictEqual((await call("/api/report", { name: "Report_Target", lines: ["hi"] }, plain)).code, 403, "not staff");
+  // ([2026-12-10] any signed-in player can report: once a player every 30 minutes, 5 an hour; not themselves)
+  assert.strictEqual((await call("/api/report", { name: "Report_Other", lines: ["hi"] })).code, 401, "signed in only");
+  const pr = await call("/api/report", { name: "Report_Other", lines: ["hi"] }, plain);
+  assert.strictEqual(pr.code, 200, JSON.stringify(pr.j));
+  assert.match(pr.j.text, /^Reported Report_Other/);
+  assert.match((await call("/api/report", { name: "report_other", lines: ["hi"] }, plain)).j.text, /a moment ago/, "once every 30 minutes");
+  assert.strictEqual((await call("/api/report", { name: "Report_Plain" }, plain)).code, 400, "not themselves");
+  for (let i = 0; i < 4; i++) assert.strictEqual((await call("/api/report", { name: "Report_X" + i }, plain)).code, 200);
+  assert.strictEqual((await call("/api/report", { name: "Report_X9" }, plain)).code, 429, "5 an hour");
   const r = await call("/api/report", { name: "report_target", lines: ["you all stink", "x".repeat(400)], party: "ABCD" }, hk);
   assert.strictEqual(r.code, 200, JSON.stringify(r.j));
   assert.match(r.j.text, /Reported Report_Target with their last 2 chat lines/);
@@ -1697,7 +1705,8 @@ test("/report: a helper sends a player's chat lines; only Digits and Kineto see 
   assert.strictEqual((await call("/api/admin/reports", {}, hk)).code, 403);
   const list = await call("/api/admin/reports", {}, await kin());
   const e = list.j.reports.find((x) => x.name === "Report_Target");
-  assert.ok(e && e.state === "open" && e.by === "Report_Helper" && e.account);
+  assert.ok(e && e.state === "open" && e.by === "Report_Helper" && e.byRole === "helper" && e.account);
+  assert.strictEqual(list.j.reports.find((x) => x.name === "Report_Other").byRole, "player");
   assert.strictEqual(e.lines[1].length, 300);
   const d = await call("/api/admin/report", { id: e.id, ban: true }, await kin());
   assert.strictEqual(d.code, 200, JSON.stringify(d.j));

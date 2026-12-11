@@ -83,7 +83,7 @@ function writeJson(f, data) {
 // denied: { boardId: { id: [score, at, why] } }   (shown to that player for 24 hours)
 // play: { dash: { p: { id: rec }, dev: { deviceHash: rec } } }, rec = { all, d: { day: ms }, at }
 // review: { list: { id: { id, board, pid, ms, at, run, rec, z, gt, mode, notified } } }   (DASH runs to watch)
-// reports: { list: { id: { id, at, by, name, pid, lines: [text], party, state, decidedBy, decidedAt } } }
+// reports: { list: { id: { id, at, by, byRole, name, pid, lines: [text], party, state, decidedBy, decidedAt } } }
 //   ([2026-12-09] a helper's /report in DASH: the player and their chat lines, for Digits and
 //   Kineto to ban or dismiss; kept 30 days)
 // saves: { playerId: { game: { d, v, at } } }   (each player's game progress: the same on every
@@ -1363,17 +1363,21 @@ async function handle(req, res) {
     if (!e || !e.pid) return fail(404, GONE, { gone: true });
     return ok(reviewInfo(e));
   }
-  // [2026-12-09] /report NAME in DASH (helpers, Digits and Kineto): the player's name and
-  // their chat lines go to Digits and Kineto (the admin page's Reports, and a phone notice)
+  // [2026-12-09] /report NAME in DASH: the player's name and their chat lines go to Digits and
+  // Kineto (the admin page's Reports, and a phone notice). [2026-12-10] Any signed-in player
+  // can (it was helpers only): 5 an hour, and one player once every 30 minutes, so a phone
+  // isn't flooded (helpers, Digits and Kineto: 20 an hour)
   if (p0 === "/api/report") {
-    const no = staffCheck("");
-    if (no !== null) return no;
-    if (over("report", "p" + me.id, 20, 3600000)) return fail(429, "That's a lot of reports. Wait a while.");
+    if (!me) return fail(401, "Sign in to your D&K account to report someone.");
+    const staff = !staffNo("");
     const name = String(b.name || "").trim().slice(0, 16);
     if (!name) return fail(400, "Who? Type /report and the player's name.");
+    if (name.toLowerCase() === me.lc) return fail(400, "That's you!");
+    if (!staff && over("report1", "p" + me.id + ":" + name.toLowerCase(), 1, 1800000)) return ok({ ok: true, text: "You reported " + name + " a moment ago. Digits and Kineto will take a look." });
+    if (over("report", "p" + me.id, staff ? 20 : 5, 3600000)) return fail(429, "That's a lot of reports. Wait a while.");
     const lines = (Array.isArray(b.lines) ? b.lines : []).slice(-40).map((x) => String(x == null ? "" : x).replace(/[\u0000-\u001f]+/g, " ").slice(0, 300)).filter(Boolean);
     const p = findPlayer(name);
-    const e = { id: crypto.randomBytes(9).toString("base64url"), at: now(), by: me.name, name: p ? p.name : name, pid: p ? p.id : 0, lines, party: String(b.party || "").slice(0, 40), state: "open" };
+    const e = { id: crypto.randomBytes(9).toString("base64url"), at: now(), by: me.name, byRole: roleOf(me) || "player", name: p ? p.name : name, pid: p ? p.id : 0, lines, party: String(b.party || "").slice(0, 40), state: "open" };
     DB.reports.list[e.id] = e;
     save("reports");
     log("REPORT", me.name, "reported", e.name, lines.length + " chat lines", e.id);

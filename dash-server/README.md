@@ -119,8 +119,8 @@ Cloudflare relay's usage), **Players** (find an account: ban, helper, hide, rena
 DASH runs; unban usernames; click a name for a dropdown with its email, playtime, top games,
 board scores with Remove, and internet addresses, with where each one is and which other
 accounts use it, and a world map of where everyone plays), **Helpers** (appoint a helper by
-username, or take it away), **Resets** (password reset requests), **Reports** (a helper's
-`/report`: the player's chat lines, Ban or Dismiss) and **Pi** (the console's commands below,
+username, or take it away), **Resets** (password reset requests), **Reports** (a player's
+`/report`: the player's chat lines and who sent it, Ban or Dismiss) and **Pi** (the console's commands below,
 the Cloudflare relay's setup, and wiping every board at the bottom). The phone notices for a
 run, a reset or a report open it there (`?run=ID`, `?reset=ID`, `?report=ID`).
 
@@ -168,7 +168,7 @@ username and password, and press a button (Status, Update, Restart, Fix, Errors,
   of the games.
 * Hidden files, `.git` and the `dash-server` folder are never served.
 
-## /kick, /report and /ban (Digitsofpi and Kineto; helpers: /kick and /report)
+## /kick, /report and /ban (Digitsofpi and Kineto; helpers: /kick; everyone: /report)
 
 Sign in to your D&K account in DASH (the account button), use your name in
 multiplayer, and in a server-mode game type in chat:
@@ -182,13 +182,16 @@ multiplayer, and in a server-mode game type in chat:
   ends a multiplayer ban from before (those blocked a device and its internet
   address; `dash-party unban NAME` does the same on the Pi).
 
-* `/report NAME` (helpers too): sends that name's chat lines from your chat
+* `/report NAME` (every signed-in player): sends that name's chat lines from your chat
   (the last 40) to Digitsofpi and Kineto, with a phone notice. They read it on
-  the admin page's Reports tab and ban the account or dismiss it. Reports are
-  kept 30 days.
+  the admin page's Reports tab (it says who sent it: a player, a helper or a
+  developer) and ban the account or dismiss it. Reports are kept 30 days. A
+  player can send 5 an hour, and report the same name once every 30 minutes
+  (helpers and developers: 20 an hour). The chat lines come from the reporter's
+  own game, so read them knowing who sent them.
 
-Helpers can only `/kick` and `/report`. Other players who type these commands just see
-"Unknown command."
+Helpers can only `/kick` and `/report`. Other players who type `/kick`, `/ban` or
+`/unban` just see "Unknown command."
 
 ---
 

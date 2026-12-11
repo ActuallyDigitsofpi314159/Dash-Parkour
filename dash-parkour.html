@@ -55094,7 +55094,7 @@ function program() {
   };
   // [v1.9] The rules, shown before the first multiplayer game (and with /rules).
   var MP_RULES_KEY = "dashparkour-mp-rules-1";
-  var MP_RULES_TEXT = "- Be kind: no bullying, hate, or rude or hurtful names.\n" + "- Keep your personal info private: never share your real name, age, school, address, phone number, email or social media.\n" + "- No links, and don't ask people to move to other apps or sites.\n" + "- Don't try to get around the chat filter.\n" + "- Moderators can remove or ban players who break these rules.\n\n" + "Chat goes straight between players: the game's server never sees or saves it. The server keeps party and player names for its last 50 parties so moderators can sort out problems, and a random number for your device to count players and keep bans.\n\n" + "Under 13? Ask a parent before playing online. Chat can be turned off in Settings. Type /rules in chat to see this again.";
+  var MP_RULES_TEXT = "- Be kind: no bullying, hate, or rude or hurtful names.\n" + "- Keep your personal info private: never share your real name, age, school, address, phone number, email or social media.\n" + "- No links, and don't ask people to move to other apps or sites.\n" + "- Don't try to get around the chat filter.\n" + "- Moderators can remove or ban players who break these rules. See someone breaking them? Type /report and their name in chat.\n\n" + "Chat goes straight between players: the game's server never sees or saves it. The server keeps party and player names for its last 50 parties so moderators can sort out problems, and a random number for your device to count players and keep bans.\n\n" + "Under 13? Ask a parent before playing online. Chat can be turned off in Settings. Type /rules in chat to see this again.";
   var mpRulesOk = function mpRulesOk() {
     try {
       return window.localStorage.getItem(MP_RULES_KEY) === "yes";
@@ -59231,19 +59231,32 @@ function program() {
   //   /report NAME [2026-12-09] (helpers too) their chat lines to Digits and Kineto
   var mpCommand = function mpCommand(msg) {
     if (/^\/rules\s*$/i.test(msg)) {
-      mpShowRules(null, true); // [v1.9]
+      if (scene === "Multiplayer") {
+        mpShowRules(null, true); // [v1.9]
+      } else {
+        // [2026-12-10] in a level the rules box isn't drawn (it only is on the multiplayer
+        // screen), so /rules did nothing there: they go in the chat
+        // (a sentence a line: a chat line stops at 200 characters)
+        MP_RULES_TEXT.split("\n").forEach(function (ln) {
+          (ln.match(/[^.?!]+[.?!]*\s*/g) || []).forEach(function (bit) {
+            if (bit.replace(/\s+/g, "")) {
+              mpChatLine("", bit.replace(/\s+$/, ""), -1);
+            }
+          });
+        });
+      }
       return true;
     }
     if (/^\/spec(tate)?\s*$/i.test(msg) && admOn()) {
       mpDevSpectate(!ADM.spectate); // [v1.4]
       return true;
     }
-    // [2026-12-09] /report NAME (helpers, Digitsofpi and Kineto): the player's name and
-    // what they wrote in this chat go to Digits and Kineto, who can ban them
+    // [2026-12-09] /report NAME: the player's name and what they wrote in this chat go to
+    // Digits and Kineto, who can ban them ([2026-12-10] everyone signed in, not only helpers)
     var rp = /^\/report\b\s*(.*)$/i.exec(msg);
     if (rp) {
-      if (!dkStaff() || !dkModOn()) {
-        mpChatLine("", dkStaff() ? "Reports need the D&K accounts (this game on the website)." : "Unknown command.", -1);
+      if (!dkModOn() || !dkAcctKey()) {
+        mpChatLine("", dkModOn() ? "Sign in to your D&K account to report someone." : "Reports need the D&K accounts (this game on the website).", -1);
         return true;
       }
       var rname = rp[1].replace(/^\s+|\s+$/g, "").slice(0, 16);
@@ -59268,10 +59281,6 @@ function program() {
         if (RL.n && RL.n.toLowerCase() === rlc) {
           said.push(RL.raw || RL.x);
         }
-      }
-      if (!srvModKey()) {
-        srvAskModKey("to /report");
-        return true;
       }
       window.DKScores.call("/report", {
         name: srvTxt(rt ? rt.name : rname),
@@ -67300,14 +67309,23 @@ function program() {
     e.preventDefault();
   };
   __p.mouseScrolled = function mouseScrolled() {
+    // [2026-12-10] lists scroll by how far the wheel or touchpad moved (a mouse wheel's click
+    // is 1; a touchpad sends many small bits): it was a whole step for every bit, so a
+    // touchpad flew through them
+    var wheelRows = function (perNotch) {
+      MP.wheelAcc = (MP.wheelAcc || 0) + __p.constrain(__p.mouseScroll, -3, 3) * perNotch;
+      var rows = MP.wheelAcc > 0 ? Math.floor(MP.wheelAcc) : Math.ceil(MP.wheelAcc);
+      MP.wheelAcc -= rows;
+      return rows; // (up: more than 0)
+    };
     if (typeof MP !== "undefined" && MP.invPanel) {
-      // [2026-12-09] the invite list scrolls a row at a time
-      MP.invPanel.scroll = (MP.invPanel.scroll || 0) + (__p.mouseScroll > 0 ? -1 : __p.mouseScroll < 0 ? 1 : 0);
+      // [2026-12-09] the invite list: a row for each click of a mouse wheel
+      MP.invPanel.scroll = (MP.invPanel.scroll || 0) - wheelRows(1);
       return;
     }
     if (typeof MP !== "undefined" && MP.chatOpen) {
-      // [v1.7] the chat scrolls back through older messages
-      MP.chatScroll = __p.max(0, (MP.chatScroll || 0) + (__p.mouseScroll > 0 ? 2 : __p.mouseScroll < 0 ? -2 : 0));
+      // [v1.7] the chat scrolls back through older messages (3 lines a click of a mouse wheel)
+      MP.chatScroll = __p.max(0, (MP.chatScroll || 0) + wheelRows(3));
       return;
     }
     targetY = __p.constrain(targetY + __p.mouseScroll * 20, goalsMinY, 300);
