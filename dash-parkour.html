@@ -48662,6 +48662,8 @@ function program() {
     // Final Boss
     bossRemixStage = 0;
     finalBossPhase = 1;
+    finalChallengeInit = false; // [2026-12-10] (and the chase from its start)
+    masterXScroll = 0;
     FinalPhase.reset();
     // [BUGFIX] Lower every X-4 stage arena and clear boss leftovers (see loadLevel),
     // and undo the cutscene/vortex player state (oversized + unkillable after stage 2).
@@ -50431,6 +50433,10 @@ function program() {
               p = new Player(lvl.spawn.x, lvl.spawn.y);
               world = 1;
               finalChallengeInit = true;
+              // [2026-12-10] Master X starts the chase where he should: after an earlier chase
+              // (X-4 played again without reloading, often in races) he started that far
+              // ahead, off the screen, and couldn't be caught
+              masterXScroll = 0;
             }
 
             // Epic background
