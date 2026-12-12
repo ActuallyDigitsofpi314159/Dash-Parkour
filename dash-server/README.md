@@ -114,15 +114,18 @@ the most first and each game's oldest run first: watch one right in the page, wi
 slider from 0.25x to 6x, then Approve or Deny; a run whose game clock fell behind the
 server's says so, and Approve puts it on the board with that lag added), **Stats** (players
 now, with the parties open and Kick, the only thing to change there; players by day and by
-hour, accounts and boards (with the accounts used each day: the different accounts that played signed in), playtime and deaths per game, runs and reports waiting, and the
-Cloudflare relay's usage), **Players** (find an account: ban, helper, hide, rename, erase its
-DASH runs; unban usernames; click a name for a dropdown with its email, playtime, top games,
+hour, accounts and boards (with the accounts used each day: the different accounts that played signed in), playtime and deaths per game, runs, reports and bugs waiting, the game errors since the
+restart (what went wrong in a frame and where; Digits and Kineto), and the
+Cloudflare relay's usage), **Players** (find an account: ban, temp ban, helper, hide, rename, erase its
+DASH runs; unban usernames and end temp bans; click a name for a dropdown with its email, playtime, top games,
 board scores with Remove, and internet addresses, with where each one is and which other
 accounts use it, and a world map of where everyone plays), **Helpers** (appoint a helper by
 username, or take it away), **Resets** (password reset requests), **Reports** (a player's
-`/report`: the player's chat lines and who sent it, Ban or Dismiss) and **Pi** (the console's commands below,
+`/report`: the player's chat lines and who sent it, Temp ban, Ban or Dismiss), **Bugs** (a
+player's `/bugreport`: what they wrote, where they were and their browser; Fixed, Not a bug,
+Open again, and Temp ban or Ban for the sender) and **Pi** (the console's commands below,
 the Cloudflare relay's setup, and wiping every board at the bottom). The phone notices for a
-run, a reset or a report open it there (`?run=ID`, `?reset=ID`, `?report=ID`).
+run, a reset, a report or a bug open it there (`?run=ID`, `?reset=ID`, `?report=ID`, `?bug=ID`).
 
 **Helpers** (appointed on the admin page or with `dk-scores helper NAME`) sign in the same
 way and see only Runs and Stats: they approve or deny runs, kick players (also `/kick`
@@ -168,17 +171,23 @@ username and password, and press a button (Status, Update, Restart, Fix, Errors,
   of the games.
 * Hidden files, `.git` and the `dash-server` folder are never served.
 
-## /kick, /report and /ban (Digitsofpi and Kineto; helpers: /kick; everyone: /report)
+## Chat commands: /kick, /ban, /tempban (Digitsofpi and Kineto; helpers: /kick; everyone: /rules, /commands, /report, /bugreport)
 
 Sign in to your D&K account in DASH (the account button), use your name in
 multiplayer, and in a server-mode game type in chat:
 
 * `/kick NAME`: takes them out of that party (they can come back).
-* `/ban NAME`: takes them out of that party, and on the website deletes their
+* `/ban NAME`: on the website deletes their
   D&K account: the account, all its scores and saved progress go, and nobody can
   use that username again (`dk-scores ban NAME` does the same on the Pi). Their
-  Wi-Fi and device aren't blocked: they can make a new account and play.
-* `/unban NAME`: that username can be used again (`dk-scores unban NAME`). It also
+  Wi-Fi and device aren't blocked: they can make a new account and play. Once
+  the account is gone they're taken out of the party too; a name with no D&K
+  account gets "There's no D&K account called NAME" and nobody is kicked.
+* `/tempban NAME SECONDS`: locks their account for that many seconds (also on
+  the admin page's Players, Reports and Bugs tabs). Until then it can't sign in,
+  play multiplayer, post times or save; its times and progress stay. They're
+  taken out of the party too.
+* `/unban NAME`: that username can be used again, or a temp ban ends now (`dk-scores unban NAME`). It also
   ends a multiplayer ban from before (those blocked a device and its internet
   address; `dash-party unban NAME` does the same on the Pi).
 
@@ -190,8 +199,23 @@ multiplayer, and in a server-mode game type in chat:
   (helpers and developers: 20 an hour). The chat lines come from the reporter's
   own game, so read them knowing who sent them.
 
-Helpers can only `/kick` and `/report`. Other players who type `/kick`, `/ban` or
-`/unban` just see "Unknown command."
+* `/bugreport` (every signed-in player): a box to describe a bug, which warns that
+  sending anything that isn't a bug, or a suggestion, gets a ban. It goes to the
+  admin page's Bugs tab with where they were in the game and their browser, and
+  a phone notice. 3 an hour and 8 a day (helpers and developers: 30 an hour).
+  Kept 60 days.
+* `/rules` and `/commands` (everyone): the rules, and the commands that player can
+  use (different for players, helpers and developers).
+
+In a level, / opens the chat without typing the /: a line that starts with a
+command's name (`rules`, `report NAME`, `kick NAME`...) is that command, and `//rules`
+works too. Helpers can only `/kick` and `/report` (and the commands everyone has).
+Other players who type `/kick`, `/ban` or another command they can't use see
+"Unknown command. Type /commands to see them."
+
+Digitsofpi and Kineto see players' chat lines as typed (bad words not masked) to judge
+reports; everyone else sees them filtered. Links and personal info are taken out in the
+sender's game, so nobody gets those.
 
 ---
 
@@ -541,7 +565,7 @@ The scores server (`scores-server.js`) keeps the D&K accounts (one per player, f
 - A score that fails a check is denied at once, and that player alone sees it ("Denied" and why) on that board for 24 hours.
 - DASH Parkour speedruns (`scores-dash.js`): timed like the other two, from the game's "go" to its finish, with the server's clock stopped whenever the game's run clock stops (the menu, dying and appearing again, a red light, the start line in multiplayer, a cutscene, the page out of view). Each position must be reachable at the level's top speed (running plus its belts; trampolines and rising arenas upwards) and inside the level; a launcher only sends you to its own target from on top of it, a respawn only puts you on the start or a checkpoint you touched, and X-4 goes part by part, then the vortex and the chase. The finish must be on the level's portal (1-4, 2-4, 3-4: on the boss arena; X-4: in the chase), and no level time can be under 1 second (`MIN_MS` in `scores-dash.js`). The levels come from the game's own level data: if they change, `node scores-dash.js --levels ../dash-parkour.html` prints the new table (the tests fail until it's updated). Multiplayer race, linked and freeze times count; relay, a run you watched part of, or admin tools don't (the game doesn't send them). Boards: `dash-1` (1-1) to `dash-16` (X-4, the final chase included), each area's total (`dash-a1`, `dash-a2`, `dash-a3`, `dash-ax`) and the full game (`dash-total`): the sum of a player's best level times, once each level has one.
 - DASH review: a time that would make its board's top 20 waits ("Pending", to that player only) and the game sends its recording. A phone notice (the party server's ntfy topic, `dash-party notify on`) links to the run on the admin page (`/admin/?run=ID`): watch it (DASH plays it in the page, `/dash-parkour/?review=ID&embed=1`), with a bar to go back to anything suspicious (marks for deaths, menus, checkpoints, launchers and X-4's parts) and a speed slider (0.25x to 6x, 2x to start), and Approve or Deny it, signed in as Digitsofpi, Kineto or a helper. (`/dash-parkour/?review=ID` alone still works, with its own Approve and Deny.) Only Dash is recorded (20 times a second): the enemies and the boss's attacks you see are the game's own. `dk-scores pending` lists them too (`approve` / `deny ID`). The recording is deleted once the run is reviewed. Note: while a board has fewer than 20 players, every new best on it is a top-20 time.
-- DASH Parkour playtime: the time spent playing levels (solo, multiplayer, runs, old levels again), not menus, pauses or watching someone else, and only with a key pressed (or the screen touched) in the last 2 minutes. The game checks in about every 10 seconds with the time it played; the server never adds more than the real time since that player's last check-in, nor more than 15 seconds at once, so a second tab adds nothing. No daily limit. Every browser counts it, under a device id until it has a username (kept a year after it last played); setting a name adds the device's time to it. Boards: `dash-play` (all time) and `dash-play7` (the last 7 days), in `play.json`.
+- DASH Parkour playtime: the time spent playing levels (solo, multiplayer, runs, old levels again), not menus, pauses or watching someone else, and only with a key pressed (or the screen touched) in the last 2 minutes. The game checks in about every 10 seconds with the time it played; the server never adds more than the real time since that player's last check-in, nor more than 15 seconds at once, so a second tab adds nothing. No daily limit. Every browser counts it, under a device id until it has a username (kept a year after it last played); setting a name adds the device's time to it. Boards: `dash-play` (all time) and `dash-play7` (this week: Sunday to today, the Pi's time, so it starts again from nothing every Sunday at midnight; it was the last 7 days until 2026-12-12), in `play.json`. The same for every game's playtime and deaths boards.
 - Tests: `node --test scores-server.test.js`
 
 | Command | What it does |

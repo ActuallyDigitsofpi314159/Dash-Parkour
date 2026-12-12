@@ -1820,3 +1820,68 @@ test("dk-scores undeny: Denied notes off now (everyone's, or one player's)", asy
   assert.strictEqual(r.j.n, 1);
   assert.deepStrictEqual(S.DB.denied, {});
 });
+
+test("temp ban: locked for that many seconds (no sign-in, saves, multiplayer), times kept; unban ends it", async () => {
+  const k = await named("Temp_Ban1");
+  const p = Object.values(S.DB.players.list).find((x) => x.name === "Temp_Ban1");
+  assert.strictEqual((await call("/api/tempban", { name: "Temp_Ban1", secs: 60 }, k)).code, 403, "Digits and Kineto only");
+  assert.strictEqual((await call("/api/tempban", { name: "Nobody_Here9", secs: 60 }, await kin())).code, 404, "only accounts that exist");
+  assert.strictEqual((await call("/api/tempban", { name: "Temp_Ban1", secs: "x" }, await kin())).code, 400);
+  const t = await call("/api/tempban", { name: "temp_ban1", secs: 90 }, await kin());
+  assert.strictEqual(t.code, 200, JSON.stringify(t.j));
+  assert.match(t.j.text, /Temp banned Temp_Ban1 for 90 seconds/);
+  const s = await call("/api/save", { game: "dash", data: "abc", base: 0 }, k);
+  assert.strictEqual(s.code, 403);
+  assert.match(s.j.error, /temporarily banned for (90|89) seconds more/);
+  assert.ok((await call("/api/me", undefined, k)).j.player.locked > Date.now());
+  assert.strictEqual((await call("/api/board/dash-1", undefined, k)).code, 200, "looking at the boards is fine");
+  assert.strictEqual((await call("/api/name", { name: "Temp_Ban1", pass: PW, mode: "login" }, undefined, "203.0.113.77")).code, 403, "no sign-in");
+  assert.strictEqual((await adm("/who", { key: k })).j.name, "", "no multiplayer");
+  assert.ok((await call("/api/admin/banned", {}, await kin())).j.banned.some((x) => x.name === "Temp_Ban1" && x.until));
+  // it ends by itself
+  p.lock.until = Date.now() - 1;
+  assert.strictEqual((await call("/api/save", { game: "dash", data: "abc", base: 0 }, k)).code, 200);
+  // and /unban ends it early; a report can give one
+  await call("/api/report", { name: "Temp_Ban1", lines: ["bad"] }, await named("Temp_Rep"));
+  const e = (await call("/api/admin/reports", {}, await kin())).j.reports.find((x) => x.name === "Temp_Ban1");
+  const d = await call("/api/admin/report", { id: e.id, tempban: 3600 }, await kin());
+  assert.match(d.j.text, /Temp banned Temp_Ban1 for 60 minutes/);
+  assert.strictEqual((await call("/api/admin/reports", {}, await kin())).j.reports.find((x) => x.id === e.id).state, "temp banned");
+  assert.match((await call("/api/unban", { name: "Temp_Ban1" }, await kin())).j.text, /temp ban is over/);
+  assert.strictEqual((await call("/api/save", { game: "dash", data: "abcd", base: 1 }, k)).code, 200);
+  assert.strictEqual((await call("/api/tempban", { name: "Digitsofpi", secs: 60 }, await kin())).code, 400, "not a developer");
+});
+
+test("/bugreport: signed in, a few an hour; the Bugs tab lists them for Digits and Kineto", async () => {
+  const before = NOTES.length;
+  assert.strictEqual((await call("/api/bug", { text: "the boss froze in X-4" })).code, 401);
+  const k = await named("Bug_Finder");
+  assert.strictEqual((await call("/api/bug", { text: "bad" }, k)).code, 400, "too short");
+  const r = await call("/api/bug", { text: "The boss froze in the air in X-4", where: "X-4, multiplayer relay" }, k);
+  assert.strictEqual(r.code, 200, JSON.stringify(r.j));
+  for (let i = 0; i < 2; i++) assert.strictEqual((await call("/api/bug", { text: "another bug number " + i }, k)).code, 200);
+  assert.strictEqual((await call("/api/bug", { text: "one more bug report" }, k)).code, 429, "3 an hour");
+  await new Promise((ok) => setTimeout(ok, 150));
+  assert.ok(NOTES.slice(before).some((n) => /^Bug: Bug_Finder/.test(n.title || "")));
+  assert.strictEqual((await call("/api/admin/bugs", {}, k)).code, 403);
+  const e = (await call("/api/admin/bugs", {}, await kin())).j.bugs.find((x) => x.where === "X-4, multiplayer relay");
+  assert.ok(e && e.state === "open" && e.by === "Bug_Finder" && e.account);
+  assert.strictEqual((await call("/api/admin/bug", { id: e.id, state: "fixed" }, await kin())).code, 200);
+  assert.strictEqual(S.DB.bugs.list[e.id].state, "fixed");
+  assert.ok((await call("/api/admin/stats", {}, await kin())).j.bugsOpen >= 2);
+});
+
+test("this week's playtime and deaths boards: Sunday to today", async () => {
+  const k = await named("Week_Player");
+  const p = Object.values(S.DB.players.list).find((x) => x.name === "Week_Player");
+  const t = Date.now(), d = new Date(t);
+  const day = (i) => S.dayKey(new Date(d.getFullYear(), d.getMonth(), d.getDate() - i, 12).getTime());
+  const rec = (S.DB.play.dash.p[p.id] = { all: 0, d: {}, at: t });
+  rec.d[day(d.getDay())] = 60000; // Sunday: counts
+  rec.d[day(d.getDay() + 1)] = 120000; // last Saturday: not this week
+  rec.all = 180000;
+  const b = await call("/api/board/dash-play7", undefined, k);
+  assert.strictEqual(b.j.me.s, 60000, JSON.stringify(b.j.me));
+  assert.strictEqual((await call("/api/board/dash-play", undefined, k)).j.me.s, 180000);
+  delete S.DB.play.dash.p[p.id];
+});

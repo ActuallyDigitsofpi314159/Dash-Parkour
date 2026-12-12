@@ -2436,6 +2436,17 @@ function _typeof(o) {
     // set font metrics
     pfont.ascent = correctionFactor * (baseline - ascent);
     pfont.descent = correctionFactor * (descent - baseline);
+    // [2026-12-12] The browser's own measure of the same letters, when it has one. Reading the
+    // pixels back gave Brave (and other browsers that add a little noise to canvas reads, to
+    // stop fingerprinting) a "letter" at the very top and bottom of the canvas: a huge ascent
+    // and descent, so text aligned by them (the chat box's line) sat far too high.
+    try {
+      var tm = ctx.measureText(protrusions);
+      if (tm && typeof tm.actualBoundingBoxAscent === "number" && tm.actualBoundingBoxAscent > 0 && tm.actualBoundingBoxDescent >= 0) {
+        pfont.ascent = correctionFactor * tm.actualBoundingBoxAscent;
+        pfont.descent = correctionFactor * tm.actualBoundingBoxDescent;
+      }
+    } catch (e) {}
 
     // Then we try to get the real value from the browser
     if (document.defaultView.getComputedStyle) {
@@ -44705,6 +44716,16 @@ function program() {
     __p.popMatrix();
     __p.background(255);
     cacheInitialized = true;
+    skinCacheH = skinCanvasH(); // [2026-12-12]
+  };
+  // [2026-12-12] The shop's skin pictures are taken from the screen once, at the size the
+  // game had then. A game that started small (a small window, or before going full screen)
+  // kept them small, stretched and blurry ("the shop is super low res"): the shop takes them
+  // again once the game is drawn bigger than when they were taken.
+  var skinCacheH = 0;
+  var skinCanvasH = function skinCanvasH() {
+    var cv = document.getElementById("output-canvas");
+    return cv ? cv.height : 0;
   };
 
   //]
@@ -46417,6 +46438,11 @@ function program() {
     if (!levelTainted && typeof ADM !== "undefined" && admOn() && (ADM.fly || ADM.noclip || ADM.invincible || ADM.airJump || ADM.invert || ADM.teleport || ADM.strike || ADM.slowmo)) {
       levelTainted = "admin";
     }
+    // [2026-12-12] a developer's flipped gravity in the party flips it for everyone, so it's
+    // nobody's time (an orbital strike landing in this level too: see the "strike" message)
+    if (!levelTainted && typeof ADM !== "undefined" && ADM.invNow && typeof MP !== "undefined" && MP.active && !admInvertSource()) {
+      levelTainted = "devtool";
+    }
   };
   var levelNewBest = false; // [v1.1] this finish beat your best time
   // [v1.1] small gold star (runs screen)
@@ -47607,7 +47633,11 @@ function program() {
     __p.textAlign(__p.CENTER, __p.BOTTOM);
     var vName = DKV.view && DKV.view.name || DKV.R.name || "",
       vY = g.y - S.vh / 2 - 16 - (sk === 19 ? 30 : sk === 20 ? 16 : 0);
-    __p.text(vName, g.x, vY);
+    if (goldNameOn(vName)) {
+      goldName(vName, g.x, vY, __p.CENTER, __p.BOTTOM); // [2026-12-12]
+    } else {
+      __p.text(vName, g.x, vY);
+    }
     if (laserNameOn(vName)) {
       var vw = __p.textWidth(vName);
       laserName(g.x - vw / 2, g.x + vw / 2, vY - 3, 14);
@@ -49887,6 +49917,9 @@ function program() {
           case "Shop":
             // [
 
+            if (cacheInitialized && skinCanvasH() > skinCacheH * 1.05) {
+              skinsLoaded = false; // [2026-12-12] (taken again next frame, sharp)
+            }
             activeSprite = imgs.pixelSkinStraight;
             shopBackground();
             if (keys[__p.DOWN]) {
@@ -52464,16 +52497,18 @@ function program() {
                 __p.stroke(255, 120, 120);
                 arcText(ncTxt, 0, 0);
                 __p.popMatrix();
-              } else if (levelTainted === "admin") {
+              } else if (levelTainted === "admin" || levelTainted === "devtool") {
                 // [v1.9] admin tools were on: the time isn't kept
+                // ([2026-12-12] "devtool": a developer's flipped gravity or orbital strike)
+                var tnTxt = levelTainted === "admin" ? "Admin tools were on\nso this time does not count" : "A developer's tools changed this level\nso this time does not count";
                 __p.pushMatrix();
                 __p.translate(6, 112);
                 __p.rotate(-3);
                 arcSize(11);
                 __p.stroke(0, 0, 0, 190);
-                arcText("Admin tools were on\nso this time does not count", 2, 2);
+                arcText(tnTxt, 2, 2);
                 __p.stroke(255, 120, 120);
-                arcText("Admin tools were on\nso this time does not count", 0, 0);
+                arcText(tnTxt, 0, 0);
                 __p.popMatrix();
               }
               // ([v1.13] the leaderboard line that showed here is gone: it was too long)
@@ -55140,9 +55175,13 @@ function program() {
     }
     // [v1.1] bad words show as ###, also when split over several messages
     var C = name ? cleanChat(name + "|" + colorIdx, raw) : { text: cleanText(raw), line: null };
+    // [2026-12-12] Digitsofpi and Kineto see players' lines as typed (no ### for bad words), to
+    // judge reports; everyone else still sees them filtered. (Links and personal info are taken
+    // out in the sender's game, so nobody gets those.)
+    var devSees = !!name && (admOn() || !!dkStaff() && dkStaff().role === "dev");
     var row = {
       n: cleanText(name),
-      x: C.text,
+      x: devSees ? raw : C.text,
       raw: name ? raw : "", // [2026-12-09] (as typed: for /report)
       c: colorIdx,
       ch: !!ch,
@@ -57779,6 +57818,8 @@ function program() {
         var tWho = pl && aliveWho(mpAdmOf(pl));
         if (tWho) {
           aliveName("team" + id, tWho, nm.length > 18 ? nm.slice(0, 17) + "." : nm, cx + cw / 2, ry + (rowH - 6) / 2, __p.CENTER, __p.CENTER); // [2026-12-09]
+        } else if (pl && goldNameOn(pl.name) && goldNameOn(mpShownName(pl))) {
+          goldName(nm.length > 18 ? nm.slice(0, 17) + "." : nm, cx + cw / 2, ry + (rowH - 6) / 2, __p.CENTER, __p.CENTER); // [2026-12-12]
         } else {
           __p.text(nm.length > 18 ? nm.slice(0, 17) + "." : nm, cx + cw / 2, ry + (rowH - 6) / 2);
         }
@@ -58989,6 +59030,9 @@ function program() {
       case "strike":
         if (m.ses === MP.session && m.lv === currentLevel && scene === "game") {
           admStrike(m.x, m.y, false);
+          if (!levelTainted && !levelEnd) {
+            levelTainted = "devtool"; // [2026-12-12] (it changes the level for everyone in it)
+          }
         }
         return;
       case "bhit":
@@ -59229,7 +59273,38 @@ function program() {
   //                device aren't blocked.
   //   /unban NAME  the username can be used again (and an old multiplayer ban ends)
   //   /report NAME [2026-12-09] (helpers too) their chat lines to Digits and Kineto
+  // [2026-12-12] the commands' names (a line after the / that opened the chat starting with one
+  // of these is that command), and /commands: the ones this player can use
+  var MP_CMD_RE = /^(rules|commands|help|report|bugreport|kick|ban|tempban|unban|spec|spectate)(\s|$)/i;
+  var mpCommandList = function mpCommandList() {
+    var dev = admOn(),
+      hl = !dev && helperOn();
+    var L = ["/rules: the multiplayer rules", "/commands: this list", "/report NAME: send a player's chat to Digits and Kineto", "/bugreport: tell Digits and Kineto about a bug"];
+    if (dev || hl) {
+      L.push("/kick NAME: take a player out of this party");
+    }
+    if (dev) {
+      L.push("/ban NAME: delete their D&K account and its times (the name can't be used again)", "/tempban NAME SECONDS: lock their account for that long (times kept)", "/unban NAME: end a ban or a temp ban", "/spec: spectate (or stop)", "Number keys 1 to 0 (and -): the admin tools, in a level");
+    }
+    mpChatLine("", (dev ? "Developer" : hl ? "Helper" : "Your") + " commands:", -1);
+    L.forEach(function (ln) {
+      mpChatLine("", ln, -1);
+    });
+  };
   var mpCommand = function mpCommand(msg) {
+    if (/^\/(commands|help)\s*$/i.test(msg)) {
+      mpCommandList();
+      return true;
+    }
+    if (/^\/bugreport\b/i.test(msg)) {
+      if (!dkModOn() || !dkAcctKey()) {
+        mpChatLine("", dkModOn() ? "Sign in to your D&K account to report a bug." : "Bug reports need the D&K accounts (this game on the website).", -1);
+        return true;
+      }
+      MP.chatOpen = false;
+      dashBugBox(msg.replace(/^\/bugreport\b\s*/i, ""));
+      return true;
+    }
     if (/^\/rules\s*$/i.test(msg)) {
       if (scene === "Multiplayer") {
         mpShowRules(null, true); // [v1.9]
@@ -59293,8 +59368,12 @@ function program() {
       });
       return true;
     }
-    var m = /^\/(kick|ban|unban)\b\s*(.*)$/i.exec(msg);
+    var m = /^\/(kick|ban|unban|tempban)\b\s*(.*)$/i.exec(msg);
     if (!m) {
+      if (/^\/[a-z]+(\s|$)/i.test(msg)) {
+        mpChatLine("", "Unknown command. Type /commands to see them.", -1); // [2026-12-12]
+        return true;
+      }
       return false;
     }
     // [v1.12] helpers: /kick only ([2026-12-09] and /report)
@@ -59303,7 +59382,18 @@ function program() {
       return true;
     }
     var cmd = m[1].toLowerCase(),
-      name = m[2].replace(/^\s+|\s+$/g, "").slice(0, 16);
+      name = m[2].replace(/^\s+|\s+$/g, "").slice(0, 16),
+      secs = 0;
+    if (cmd === "tempban") {
+      // [2026-12-12] /tempban NAME SECONDS (Digits and Kineto; needs the D&K accounts)
+      var tb = /^(.+?)\s+(\d+)\s*$/.exec(m[2].replace(/^\s+|\s+$/g, ""));
+      if (!tb || !dkModOn()) {
+        mpChatLine("", dkModOn() ? "Type /tempban, the player's name and how many seconds (/tempban NAME 600)." : "Temp bans need the D&K accounts (this game on the website).", -1);
+        return true;
+      }
+      name = tb[1].slice(0, 16);
+      secs = +tb[2];
+    }
     if (!name) {
       mpChatLine("", "Type /" + cmd + " and the player's name.", -1);
       return true;
@@ -59319,21 +59409,24 @@ function program() {
       return true;
     }
     var onServer = mpServerOn() && (SRV.party || SRV.joinedParty);
-    if (cmd === "ban" && dkModOn()) {
-      // out of this game (if they're in it), then their account
-      if (target && MP.isHost) {
-        target.modKick = true;
-        mpKick(target.id);
-      } else if (target && onServer) {
-        srvAdmin("kick", target.name);
-      }
-      dkModAccount("ban", target ? target.name : name);
+    if ((cmd === "ban" || cmd === "tempban") && dkModOn()) {
+      // their account, then out of this game (if they're in it). ([2026-12-12] only once the
+      // account is banned: a name with no account isn't kicked, it gets "There's no D&K
+      // account called ...")
+      dkModAccount(cmd, target ? target.name : name, function () {
+        if (target && MP.players[target.id] && MP.isHost) {
+          target.modKick = true;
+          mpKick(target.id);
+        } else if (target && MP.players[target.id] && onServer) {
+          srvAdmin("kick", target.name);
+        }
+      }, secs);
       return true;
     }
     if (cmd === "unban" && dkModOn()) {
       dkModAccount("unban", name);
       if (mpServerOn()) {
-        srvAdmin("unban", name); // (bans from before [v1.11] blocked the Wi-Fi)
+        srvAdmin("unban", name, true); // (bans from before [v1.11] blocked the Wi-Fi)
       }
       return true;
     }
@@ -59433,6 +59526,9 @@ function program() {
         if (!MP.isHost && typeof m.rtt === "number") {
           MP.hostRtt = m.rtt;
         }
+        if (!MP.isHost && m.pg && typeof m.pg === "object") {
+          MP.pings = m.pg; // [2026-12-12]
+        }
         if (m.ts !== undefined && !MP.isHost) {
           mpSendRaw(link, {
             t: "hbr",
@@ -59527,11 +59623,19 @@ function program() {
     }
     if (MP.isHost) {
       // [v1.5] each player also gets their own ping (prediction uses it)
+      // [2026-12-12] and everyone's (pg: id -> ms), for the Tab list
+      var pg = {};
+      for (var hp = 0; hp < MP.links.length; hp++) {
+        if (MP.links[hp].rtt !== undefined) {
+          pg[MP.links[hp].id] = Math.round(MP.links[hp].rtt);
+        }
+      }
       for (var hl = 0; hl < MP.links.length; hl++) {
         mpSendRaw(MP.links[hl], {
           t: "hb",
           ts: Date.now(),
-          rtt: MP.links[hl].rtt === undefined ? undefined : Math.round(MP.links[hl].rtt)
+          rtt: MP.links[hl].rtt === undefined ? undefined : Math.round(MP.links[hl].rtt),
+          pg: pg
         });
       }
     } else {
@@ -60714,6 +60818,8 @@ function program() {
       var gWho = aliveWho(mpAdmOf(pl));
       if (gWho) {
         aliveName("tag" + pl.id, gWho, shown, g.x, tagY, __p.CENTER, __p.BOTTOM); // [2026-12-09]
+      } else if (goldNameOn(shown) && goldNameOn(pl.name)) {
+        goldName(shown, g.x, tagY, __p.CENTER, __p.BOTTOM); // [2026-12-12]
       } else {
         __p.text(shown, g.x, tagY);
       }
@@ -60808,6 +60914,73 @@ function program() {
       __p.fill(255, 80, 90, 255 * fade);
       __p.rect(x0, yu - 0.5, x1 - x0, 3, 1.5);
     }
+    __p.popStyle();
+  };
+  // [2026-12-12] FILIPE's name (a helper): bold and golden, and every few seconds a soft shine
+  // sweeps across it. In the same places as lazerman1's laser (the name tag over Dash, the
+  // chat, the multiplayer lists and replays; the website's boards too).
+  var GOLD_NAMES = { filipe: true };
+  var goldNameOn = function goldNameOn(name) {
+    return !!GOLD_NAMES[String(name || "").toLowerCase()];
+  };
+  // the shine: draw() again, lighter, inside a slanted band moving across x0..x1 (yt..yb: the
+  // letters' top and bottom). k: 0-1, how visible.
+  var goldShine = function goldShine(draw, x0, x1, yt, yb, k) {
+    var per = 3400,
+      dur = 1300,
+      t = (__p.millis() + x0 * 7) % per;
+    if (t >= dur) {
+      return;
+    }
+    var e = t / dur,
+      ease = e * e * (3 - 2 * e),
+      bw = __p.max(10, (yb - yt) * 0.9),
+      sl = (yb - yt) * 0.45;
+    var bx = x0 - bw - sl + (x1 - x0 + 2 * bw + 2 * sl) * ease;
+    var ctx = __p.externals.context;
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(bx + sl, yt - 4);
+    ctx.lineTo(bx + sl + bw, yt - 4);
+    ctx.lineTo(bx + bw - sl, yb + 4);
+    ctx.lineTo(bx - sl, yb + 4);
+    ctx.closePath();
+    ctx.clip();
+    draw(__p.sin(e * 180) * (k === undefined ? 1 : k));
+    ctx.restore();
+  };
+  // draws txt (instead of text()) gold and bold, with the shine; align, vy: as textAlign
+  var goldName = function goldName(txt, x, y, align, vy, k) {
+    k = k === undefined ? 1 : k;
+    txt = String(txt);
+    var ctx = __p.externals.context;
+    __p.pushStyle();
+    __p.noStroke();
+    __p.textAlign(align, vy);
+    var w = __p.textWidth(txt),
+      asc = __p.textAscent(),
+      desc = __p.textDescent();
+    var x0 = align === __p.CENTER ? x - w / 2 : align === __p.RIGHT ? x - w : x;
+    var yb = vy === __p.BOTTOM ? y - desc : vy === __p.CENTER ? y + (asc - desc) / 2 : vy === __p.TOP ? y + asc : y;
+    var yt = yb - asc;
+    var both = function (r, g, b, a) {
+      __p.fill(r, g, b, a);
+      __p.text(txt, x - 0.45, y);
+      __p.text(txt, x + 0.45, y); // (bold: twice, a little apart)
+    };
+    var keepBlur = ctx.shadowBlur,
+      keepCol = ctx.shadowColor;
+    ctx.shadowColor = "rgba(255, 190, 40, " + 0.55 * k + ")";
+    ctx.shadowBlur = 5;
+    both(150, 95, 0, 255 * k); // (a darker edge under it)
+    ctx.shadowBlur = 0;
+    __p.fill(255, 200, 45, 255 * k);
+    __p.text(txt, x, y - 0.4);
+    ctx.shadowBlur = keepBlur;
+    ctx.shadowColor = keepCol;
+    goldShine(function (a) {
+      both(255, 248, 205, 255 * a);
+    }, x0, x0 + w, yt, yb, k);
     __p.popStyle();
   };
   // [2026-12-09] Digitsofpi's and Kineto's names (a developer's, signed in with the admin
@@ -61271,7 +61444,22 @@ function program() {
       while (s > 4.5 && mpArcW(label, s) > room) {
         s -= 0.5;
       }
-      mpArcLine(label, x + 36, y + i * rh + 15 - s * 0.95 + 1, s, 20);
+      if (goldNameOn(mpShownName(pl)) && goldNameOn(pl.name)) {
+        // [2026-12-12] FILIPE: the name in gold (thicker), with the shine
+        var gnm = mpArcSafe(mpShownName(pl)),
+          gy = y + i * rh + 15 - s * 0.95 + 1;
+        __p.pushStyle();
+        __p.strokeWeight(__p.max(2, s * 0.32));
+        mpArcLine(label, x + 36, gy, s, 20);
+        __p.strokeWeight(__p.max(1.6, s * 0.26));
+        mpArcLine(gnm, x + 36, gy, s, __p.color(215, 150, 0));
+        goldShine(function (a) {
+          mpArcLine(gnm, x + 36, gy, s, __p.color(255, 240, 180, 255 * a));
+        }, x + 36, x + 36 + mpArcW(gnm, s), gy, gy + s * 2, 1);
+        __p.popStyle();
+      } else {
+        mpArcLine(label, x + 36, y + i * rh + 15 - s * 0.95 + 1, s, 20);
+      }
       if (laserNameOn(mpShownName(pl)) && laserNameOn(pl.name)) {
         laserName(x + 36, x + 36 + mpArcW(mpArcSafe(mpShownName(pl)), s), y + i * rh + 16 + s * 0.95, s * 1.9);
       }
@@ -62335,6 +62523,8 @@ function program() {
       var dev = mine ? mpMyTag() : mpTagOf(pl);
       if (aliveWho(dev)) {
         aliveName("pl" + pl.id, dev, nm, x + 44, ry + rh / 2 - 2, __p.LEFT, __p.CENTER); // [2026-12-09]
+      } else if (goldNameOn(nm) && goldNameOn(pl.name)) {
+        goldName(nm, x + 44, ry + rh / 2 - 2, __p.LEFT, __p.CENTER); // [2026-12-12]
       } else {
         __p.text(nm, x + 44, ry + rh / 2 - 2);
       }
@@ -62356,13 +62546,17 @@ function program() {
         where = where.slice(0, -1);
       }
       __p.text(where, x + 230, ry + rh / 2 - 1);
-      // ping: the host knows everyone's; a joiner knows theirs to the host
+      // ping: each player's to the host (everyone's games link through the host). The host
+      // measures them; [2026-12-12] a joiner gets everyone's from the host (it showed only
+      // its own, on its own row and the host's). The host's own row has none.
       var ping;
       if (MP.isHost && !mine) {
         var lk = mpLinkById(pl.id);
         ping = lk && lk.rtt !== undefined ? lk.rtt : undefined;
-      } else if (!MP.isHost && (pl.id === 0 || mine)) {
+      } else if (!MP.isHost && mine) {
         ping = MP.hostRtt;
+      } else if (!MP.isHost && pl.id !== 0 && MP.pings && typeof MP.pings[pl.id] === "number") {
+        ping = MP.pings[pl.id];
       }
       __p.textAlign(__p.RIGHT, __p.CENTER);
       if (ping !== undefined) {
@@ -62524,6 +62718,12 @@ function program() {
           // [2026-12-09] "<", the name alive, ">"
           __p.text("<", nx, ly - 3);
           aliveName("chat" + R.L.k, R.L.dv, R.L.n, nx + __p.textWidth("<"), ly - 3, __p.LEFT, __p.BOTTOM, R.a / 255);
+          __p.fill(c[0], c[1], c[2], R.a);
+          __p.text(">", nx + __p.textWidth("<" + R.L.n), ly - 3);
+        } else if (goldNameOn(R.L.n)) {
+          // [2026-12-12] "<", the name in gold, ">"
+          __p.text("<", nx, ly - 3);
+          goldName(R.L.n, nx + __p.textWidth("<"), ly - 3, __p.LEFT, __p.BOTTOM, R.a / 255);
           __p.fill(c[0], c[1], c[2], R.a);
           __p.text(">", nx + __p.textWidth("<" + R.L.n), ly - 3);
         } else {
@@ -62724,6 +62924,9 @@ function program() {
       MP.tabHeld = false;
     });
     window.addEventListener("keydown", function (e) {
+      if (e.target && e.target.closest && e.target.closest("[data-dash-box]")) {
+        return; // [2026-12-12] (typing in a box over the game, like /bugreport's)
+      }
       if (e.key === "Tab" && MP.active && !typing() && !loading) {
         MP.tabHeld = true;
         e.preventDefault(); // (not the browser's move-to-next-thing)
@@ -62738,6 +62941,7 @@ function program() {
         if (MP.active && e.key === "/" && !loading) {
           MP.chatOpen = true;
           MP.chatText = "";
+          MP.chatSlash = true; // [2026-12-12] (opened with /: a command word works without another /)
           clearGameKeys();
           e.preventDefault();
           e.stopImmediatePropagation();
@@ -62802,6 +63006,12 @@ function program() {
           MP.chatHistI = -1;
           MP.chatCur = undefined;
           MP.chatScroll = 0;
+          // [2026-12-12] / opens the chat without typing the /, so "/rules" came out as "rules"
+          // (a chat message): after that /, a line starting with a command's name is that command
+          if (msg && MP.chatSlash && msg.charAt(0) !== "/" && MP_CMD_RE.test(msg)) {
+            msg = "/" + msg;
+          }
+          MP.chatSlash = false;
           if (msg && mpCommand(msg)) {
             msg = ""; // [v1.1] a /command, not a chat message
           }
@@ -65090,6 +65300,94 @@ function program() {
     var i = Math.min(u, 16) - 1;
     return "At " + ["1", "2", "3", "X"][i >> 2] + "-" + (i % 4 + 1);
   };
+  // [2026-12-12] /bugreport: a box to tell Digits and Kineto about a bug (signed in; a few a
+  // day). It warns that things that aren't bugs, or suggestions, get a ban. Where the player
+  // is (the level, multiplayer or not) goes with it; the server adds the browser.
+  var dashBugBox = function dashBugBox(pre) {
+    sfx("click");
+    var box = document.getElementById("dash-bug-box");
+    var btn = "flex:1;padding:9px 6px;border:4px solid #000;border-radius:14px;font:800 15px 'Trebuchet MS',Arial,sans-serif;cursor:pointer";
+    if (!box) {
+      box = document.createElement("div");
+      box.id = "dash-bug-box";
+      box.setAttribute("data-dash-box", "bug");
+      box.style.cssText = "position:fixed;inset:0;z-index:60;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.6);font:15px 'Trebuchet MS',Arial,sans-serif;color:#000;padding:12px;box-sizing:border-box";
+      box.innerHTML = '<div data-dash-box="bug" style="box-sizing:border-box;width:min(440px,100%);max-height:100%;overflow:auto;background:#fff;border:6px solid #000;border-radius:24px;padding:18px 20px;box-shadow:10px 10px 0 #0003;text-align:left">' + '<div data-dash-box="bug" style="font-weight:900;font-size:22px;letter-spacing:2px;color:#f00;text-align:center;margin-bottom:10px">REPORT A BUG</div>' + '<div data-dash-box="bug" style="margin:0 0 10px;padding:9px 11px;border:3px solid #c00;border-radius:14px;background:#fff0f0;color:#900;font-weight:700;font-size:14px;line-height:1.35">Only for bugs: something in the game that is broken. Sending anything that isn\'t a bug, or a suggestion, will get you banned.</div>' + '<textarea data-dash-box="bug" maxlength="1000" placeholder="What went wrong, and where? (What were you doing when it happened?)" style="display:block;box-sizing:border-box;width:100%;min-height:120px;padding:9px 10px;border:3px solid #000;border-radius:14px;background:#f4fdff;color:#000;font:16px/1.35 \'Trebuchet MS\',Arial,sans-serif;resize:vertical;-webkit-user-select:text;user-select:text;outline:none"></textarea>' + '<div data-dash-box="bug" class="dbb-msg" style="min-height:1.3em;margin:8px 0 0;font-size:13px;color:#555"></div>' + '<div data-dash-box="bug" style="display:flex;gap:8px;margin-top:12px">' + '<button data-dash-box="bug" class="dbb-cancel" type="button" style="' + btn + ';background:#fff">CANCEL</button>' + '<button data-dash-box="bug" class="dbb-send" type="button" style="' + btn + ';flex:1.3;background:#f00;color:#fff">SEND</button>' + "</div></div>";
+      document.body.appendChild(box);
+      var ta = box.querySelector("textarea"),
+        msg = box.querySelector(".dbb-msg"),
+        send = box.querySelector(".dbb-send");
+      box.say = function (t, bad) {
+        msg.textContent = t;
+        msg.style.color = bad ? "#c00" : "#555";
+        msg.style.fontWeight = bad ? "700" : "400";
+      };
+      box.close = function () {
+        box.style.display = "none";
+        try {
+          ta.blur();
+          var cv = document.getElementById("output-canvas");
+          if (cv) {
+            cv.focus({ preventScroll: true });
+          }
+        } catch (e) {}
+      };
+      // the game's own keys stay out of it (Processing listens on the page)
+      ["keydown", "keyup", "keypress"].forEach(function (n) {
+        box.addEventListener(n, function (e) {
+          e.stopPropagation();
+          if (n === "keydown" && e.key === "Escape") {
+            box.close();
+          }
+        });
+      });
+      box.addEventListener("mousedown", function (e) {
+        if (e.target === box) {
+          box.close();
+        }
+      });
+      box.querySelector(".dbb-cancel").onclick = box.close;
+      send.onclick = function () {
+        var t = ta.value.replace(/^\s+|\s+$/g, "");
+        if (t.length < 10) {
+          box.say("Tell us a bit more: what happened, and where?", true);
+          ta.focus();
+          return;
+        }
+        var where = "";
+        try {
+          where = (scene === "game" ? "in " + mpLevelLabel(mpCurrentState().lv) : "on the " + scene + " screen") + (MP.active ? ", multiplayer (" + mpModeName() + ")" : ", single player");
+        } catch (e) {}
+        send.disabled = true;
+        box.say("Sending...", false);
+        window.DKScores.call("/bug", { text: t, game: "dash", where: where }).then(function (j) {
+          send.disabled = false;
+          ta.value = "";
+          box.close();
+          if (MP.active) {
+            mpChatLine("", j.text || "Thanks! Your bug report was sent.", -1);
+          }
+        }, function (e) {
+          send.disabled = false;
+          box.say(e && e.error || "That didn't send. Try again in a moment.", true);
+        });
+      };
+    }
+    box.style.display = "flex";
+    box.say("", false);
+    var ta2 = box.querySelector("textarea");
+    if (pre && !ta2.value) {
+      ta2.value = pre;
+    }
+    for (var gk in keys) {
+      keys[gk] = false; // (a key held when it opened isn't held for ever)
+    }
+    setTimeout(function () {
+      try {
+        ta2.focus();
+      } catch (e) {}
+    }, 30);
+  };
   var dashLoadSavePanel = function dashLoadSavePanel() {
     sfx("click");
     var box = document.getElementById("dash-load-box");
@@ -66179,25 +66477,30 @@ function program() {
   var dkModOn = function dkModOn() {
     return !!(window.DKScores && window.DKScores.call);
   };
-  var dkModAccount = function dkModAccount(action, name) {
+  var dkModAccount = function dkModAccount(action, name, then, secs) {
     var key = srvModKey();
     if (!key) {
       srvAskModKey("to /" + action, function () {
-        dkModAccount(action, name);
+        dkModAccount(action, name, then, secs);
       });
       return;
     }
-    window.DKScores.call("/" + action, { name: srvTxt(name) }).then(function (j) {
+    window.DKScores.call("/" + action, { name: srvTxt(name), secs: secs || undefined }).then(function (j) {
       mpChatLine("", j.text || "Done.", -1);
+      if (then) {
+        then(); // [2026-12-12] (done: now out of the party)
+      }
     }, function (e) {
       mpChatLine("", e && e.error || "That didn't work.", -1);
     });
   };
-  var srvAdmin = function srvAdmin(action, name) {
+  // ([2026-12-12] quiet: only says something if there was an old ban to end, since the
+  // account's unban already answered)
+  var srvAdmin = function srvAdmin(action, name, quiet) {
     var key = srvModKey();
     if (!key) {
       srvAskModKey("to /" + action, function () {
-        srvAdmin(action, name);
+        srvAdmin(action, name, quiet);
       });
       return;
     }
@@ -66208,9 +66511,13 @@ function program() {
       party: party,
       name: srvTxt(name)
     }).then(function (r) {
-      mpChatLine("", r.text || "Done.", -1);
+      if (!(quiet && /^Nobody called/.test(r.text || ""))) {
+        mpChatLine("", r.text || "Done.", -1);
+      }
     }, function (e) {
-      mpChatLine("", e.message, -1);
+      if (!quiet) {
+        mpChatLine("", e.message, -1);
+      }
     });
   };
   // [v1.6] closing the game: the server stops counting you as online straight away

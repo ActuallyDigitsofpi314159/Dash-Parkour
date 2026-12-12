@@ -63,7 +63,7 @@ const rnd = () => crypto.randomBytes(6).readUIntBE(0, 6) / 2 ** 48; // [0, 1), u
 const now = () => Date.now();
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
-const FILES = { players: path.join(DATA_DIR, "players.json"), boards: path.join(DATA_DIR, "boards.json"), denied: path.join(DATA_DIR, "denied.json"), play: path.join(DATA_DIR, "play.json"), review: path.join(DATA_DIR, "review.json"), saves: path.join(DATA_DIR, "saves.json"), resets: path.join(DATA_DIR, "resets.json"), banned: path.join(DATA_DIR, "banned.json"), reports: path.join(DATA_DIR, "reports.json") };
+const FILES = { players: path.join(DATA_DIR, "players.json"), boards: path.join(DATA_DIR, "boards.json"), denied: path.join(DATA_DIR, "denied.json"), play: path.join(DATA_DIR, "play.json"), review: path.join(DATA_DIR, "review.json"), saves: path.join(DATA_DIR, "saves.json"), resets: path.join(DATA_DIR, "resets.json"), banned: path.join(DATA_DIR, "banned.json"), reports: path.join(DATA_DIR, "reports.json"), bugs: path.join(DATA_DIR, "bugs.json"), daily: path.join(DATA_DIR, "daily.json") };
 const RECS_DIR = path.join(DATA_DIR, "recs");
 function readJson(f, fallback) { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch (e) { return fallback; } }
 function writeJson(f, data) {
@@ -86,9 +86,15 @@ function writeJson(f, data) {
 // reports: { list: { id: { id, at, by, byRole, name, pid, lines: [text], party, state, decidedBy, decidedAt } } }
 //   ([2026-12-09] a helper's /report in DASH: the player and their chat lines, for Digits and
 //   Kineto to ban or dismiss; kept 30 days)
+// bugs: { list: { id: { id, at, by, pid, text, game, where, ua, state, decidedBy, decidedAt } } }
+//   ([2026-12-12] /bugreport in DASH: a signed-in player's bug, for the admin page's Bugs tab;
+//   kept 60 days)
+// daily: { used: { day: n } }   ([2026-12-12] the accounts used each day, kept once a day is
+//   counted: play.json keeps each player's days for only PLAY_DAYS days)
+// players[id].lock: { until, at, by, secs }   ([2026-12-12] a temp ban, see tempBan)
 // saves: { playerId: { game: { d, v, at } } }   (each player's game progress: the same on every
 //   device signed in to the name; v counts up with each change)
-const DB = { players: readJson(FILES.players, { next: 1, list: {} }), boards: readJson(FILES.boards, {}), denied: readJson(FILES.denied, {}), play: readJson(FILES.play, {}), review: readJson(FILES.review, { list: {} }), saves: readJson(FILES.saves, {}), resets: readJson(FILES.resets, { list: {} }), banned: readJson(FILES.banned, { names: {} }), reports: readJson(FILES.reports, { list: {} }) };
+const DB = { players: readJson(FILES.players, { next: 1, list: {} }), boards: readJson(FILES.boards, {}), denied: readJson(FILES.denied, {}), play: readJson(FILES.play, {}), review: readJson(FILES.review, { list: {} }), saves: readJson(FILES.saves, {}), resets: readJson(FILES.resets, { list: {} }), banned: readJson(FILES.banned, { names: {} }), reports: readJson(FILES.reports, { list: {} }), bugs: readJson(FILES.bugs, { list: {} }), daily: readJson(FILES.daily, { used: {} }) };
 const dirty = new Set();
 function save(which) { dirty.add(which); }
 function flush() {
@@ -131,9 +137,9 @@ BOARDS["dash-total"] = { game: "DASH Parkour", what: "Full game (best time of ev
 const GAME_NAMES = { dash: "DASH Parkour", wumpus: "Wumpus Hunt", maze: "Maze Man 2", gp: "Generic Platformer", pol: "Path of Light" };
 for (const [g, game] of Object.entries(GAME_NAMES)) {
   BOARDS[g + "-play"] = { game, what: "Playtime (all time)", better: "high", dur: true, rows: () => playRows(g, 0) };
-  BOARDS[g + "-play7"] = { game, what: "Playtime (last 7 days)", better: "high", dur: true, rows: () => playRows(g, 7) };
+  BOARDS[g + "-play7"] = { game, what: "Playtime (this week)", better: "high", dur: true, rows: () => playRows(g, "week") };
   BOARDS[g + "-deaths"] = { game, what: "Deaths (all time)", better: "high", count: true, rows: () => playRows(g + ":deaths", 0) };
-  BOARDS[g + "-deaths7"] = { game, what: "Deaths (last 7 days)", better: "high", count: true, rows: () => playRows(g + ":deaths", 7) };
+  BOARDS[g + "-deaths7"] = { game, what: "Deaths (this week)", better: "high", count: true, rows: () => playRows(g + ":deaths", "week") };
 }
 BOARDS["wumpus-rooms"] = { game: "Wumpus Hunt", what: "Rooms entered (all time)", better: "high", count: true, rows: () => playRows("wumpus:rooms", 0) };
 BOARDS["maze-mazes"] = { game: "Maze Man 2", what: "Mazes entered (all time)", better: "high", count: true, rows: () => playRows("maze:mazes", 0) };
@@ -250,7 +256,28 @@ function playerFor(req) {
   return id ? DB.players.list[id] || null : null;
 }
 // (only ever sent to the account's own browser, so its email is in it)
-const pub = (p) => (p ? { name: p.name, pass: !!(p.pass || p.adminPass), email: p.email || "", ...(roleOf(p) ? { role: roleOf(p) } : {}) } : null);
+const pub = (p) => (p ? { name: p.name, pass: !!(p.pass || p.adminPass), email: p.email || "", ...(roleOf(p) ? { role: roleOf(p) } : {}), ...(lockLeft(p) ? { locked: p.lock.until } : {}) } : null);
+// [2026-12-12] a temp ban (Digits and Kineto give it in seconds: the admin page, or /tempban
+// NAME SECONDS in DASH): until it ends the account can't sign in, play multiplayer, post
+// times or save; its times and progress are kept (a /ban deletes them). /unban ends it early.
+const lockLeft = (p) => (p && p.lock && p.lock.until > now() ? p.lock.until - now() : 0);
+function howLong(ms) {
+  const s = Math.max(1, Math.ceil(ms / 1000));
+  const u = s >= 86400 * 2 ? [86400, "day"] : s >= 7200 ? [3600, "hour"] : s >= 120 ? [60, "minute"] : [1, "second"];
+  const n = Math.ceil(s / u[0]);
+  return n + " " + u[1] + (n === 1 ? "" : "s");
+}
+const lockText = (p) => "This account is temporarily banned for " + howLong(lockLeft(p)) + " more (for breaking the rules).";
+function tempBan(p, secs, by) {
+  if (DEV_SHOWN[p.lc]) return "That's a developer: their account can't be banned.";
+  secs = Math.floor(Number(secs));
+  if (!(secs >= 1 && secs <= 10 * 365 * 86400)) return "Give the seconds as a number from 1 up.";
+  p.lock = { until: now() + secs * 1000, at: now(), by: by || "", secs };
+  save("players");
+  log("TEMP BANNED", p.name, "for", secs + "s", "by", by || "?");
+  return "";
+}
+const tempBanText = (p) => "Temp banned " + p.name + " for " + howLong(p.lock.until - now()) + " (their times and progress are kept; /unban ends it early).";
 // [2026-12-07] the account's email: asked when an account is made (accounts made before
 // that add one on the Account page). For password resets by email, once the Pi can send
 // them (until then the reset request goes to Digits and Kineto, as before); never shown
@@ -337,6 +364,8 @@ function tooMany(kind, who, max, ms) { const b = buckets.get(kind + "|" + who); 
 setInterval(() => { const t = now(); for (const [k, b] of buckets) if (t - b.t > 3600000) buckets.delete(k); }, 600000).unref();
 // (reports go after 30 days)
 setInterval(() => { const t = now(); let n = 0; for (const e of Object.values(DB.reports.list)) if (t - e.at > 30 * 86400000) { delete DB.reports.list[e.id]; n++; } if (n) save("reports"); }, 3600000).unref();
+// (bug reports go after 60 days)
+setInterval(() => { const t = now(); let n = 0; for (const e of Object.values(DB.bugs.list)) if (t - e.at > 60 * 86400000) { delete DB.bugs.list[e.id]; n++; } if (n) save("bugs"); }, 3600000).unref();
 
 // ---------------- boards ----------------
 function better(board, a, b) { return BOARDS[board].better === "low" ? a < b : a > b; }
@@ -627,10 +656,13 @@ function countTick(rec, n, rate, t) {
   save("play");
   return add;
 }
-// a playtime board's rows (players only): all time (days 0) or the last `days` days
+// a playtime board's rows (players only): all time (days 0), the last `days` days, or
+// ([2026-12-12] "week") this week: Sunday to today (the Pi's time), so it starts again
+// from nothing every Sunday at midnight (the "-play7" and "-deaths7" boards)
+const weekDays = (t) => { const d = new Date(t); return Array.from({ length: d.getDay() + 1 }, (_, i) => dayKey(new Date(d.getFullYear(), d.getMonth(), d.getDate() - i, 12).getTime())); };
 function playRows(game, days) {
   const out = {}, g = playOf(game), t = now();
-  const want = days ? new Set(Array.from({ length: days }, (_, i) => dayKey(t - i * 24 * 3600000))) : null;
+  const want = days === "week" ? new Set(weekDays(t)) : days ? new Set(Array.from({ length: days }, (_, i) => dayKey(t - i * 24 * 3600000))) : null;
   for (const [id, r] of Object.entries(g.p)) {
     let s = r.all;
     if (want) { s = 0; for (const [k, ms] of Object.entries(r.d)) if (want.has(k)) s += ms; }
@@ -725,6 +757,14 @@ function banPlayer(p, by) {
 }
 function unbanName(name, by) {
   const lc = String(name || "").toLowerCase();
+  // ([2026-12-12] a temp ban too: it ends now)
+  const lp = findPlayer(String(name || "").trim());
+  if (lp && lockLeft(lp)) {
+    delete lp.lock;
+    save("players");
+    log("TEMP BAN ENDED", lp.name, "by", by || "?");
+    return true;
+  }
   if (!DB.banned.names[lc]) return false;
   delete DB.banned.names[lc];
   save("banned");
@@ -849,6 +889,8 @@ async function handle(req, res) {
   const device = devOf(req);
   if (me) ipSeen(me, ip);
   if (req.method === "GET" && p0 === "/api/me") return ok({ player: pub(me) });
+  // [2026-12-12] a temp-banned account: only looking (the boards, search) and signing out
+  if (me && lockLeft(me) && !(req.method === "GET" && (p0.startsWith("/api/board/") || p0 === "/api/find")) && p0 !== "/api/signout" && p0 !== "/api/oops") return fail(403, lockText(me), { locked: me.lock.until });
 
   if (req.method === "GET" && p0.startsWith("/api/board/")) {
     const board = p0.slice(11);
@@ -942,6 +984,7 @@ async function handle(req, res) {
       if (!b.pass) return fail(409, hasPass ? "That username is taken. If it's yours, type its password." : "That username is taken. Pick another one.", { taken: true, pass: hasPass });
       if (over("pass", ip, 5, 60000) || over("passname", lc, 10, 60000)) return fail(429, "Too many tries. Wait a minute.");
       if (!(await passOk(p, b.pass))) return fail(403, "Wrong password.", { taken: true, pass: hasPass });
+      if (lockLeft(p)) return fail(403, lockText(p), { locked: p.lock.until });
       const key = newKey(p);
       sawDevice(p, device);
       save("players");
@@ -1384,12 +1427,39 @@ async function handle(req, res) {
     notifySend("Report: " + e.name, me.name + " reported " + e.name + (lines.length ? ":\n" + lines.slice(-3).join("\n") : " (no chat lines)"), SITE.replace(/\/$/, "") + "/admin/?report=" + e.id, "warning");
     return ok({ ok: true, text: "Reported " + e.name + (lines.length ? " with their last " + lines.length + " chat line" + (lines.length === 1 ? "" : "s") : "") + ". Digits and Kineto will take a look." });
   }
+  // [2026-12-12] /bugreport in DASH: a signed-in player's bug (a few a day), for the admin
+  // page's Bugs tab. (Not bugs, or suggestions: the box warns that's a ban.)
+  if (p0 === "/api/bug") {
+    if (!me) return fail(401, "Sign in to your D&K account to report a bug.");
+    const t = (v, n) => String(v == null ? "" : v).replace(/[\u0000-\u0009\u000b-\u001f]+/g, " ").trim().slice(0, n);
+    const text = t(b.text, 1000);
+    if (text.length < 10) return fail(400, "Tell us a bit more: what happened, and where?");
+    const staff = !staffNo("");
+    if (over("bug", "p" + me.id, staff ? 30 : 3, 3600000) || (!staff && over("bugday", "p" + me.id, 8, 86400000))) return fail(429, "That's a lot of bug reports. Try again later.");
+    const e = { id: crypto.randomBytes(9).toString("base64url"), at: now(), by: me.name, byRole: roleOf(me) || "player", pid: me.id, text, game: t(b.game, 20) || "dash", where: t(b.where, 200), ua: t(req.headers["user-agent"], 200), state: "open" };
+    DB.bugs.list[e.id] = e;
+    save("bugs");
+    log("BUG", me.name, e.where, "|", text.replace(/\s+/g, " ").slice(0, 200));
+    notifySend("Bug: " + me.name, text.slice(0, 300) + (e.where ? "\n(" + e.where + ")" : ""), SITE.replace(/\/$/, "") + "/admin/?bug=" + e.id, "beetle");
+    return ok({ ok: true, text: "Thanks! Your bug report went to Digits and Kineto." });
+  }
+  // [2026-12-12] /tempban NAME SECONDS in DASH (Digits and Kineto)
+  if (p0 === "/api/tempban") {
+    const no = staffCheck("dev");
+    if (no !== null) return no;
+    const name = String(b.name || "").trim();
+    const p = findPlayer(name);
+    if (!p) return fail(404, "There's no D&K account called " + name + ".");
+    const bad = tempBan(p, b.secs, me.name);
+    if (bad) return fail(400, bad);
+    return ok({ ok: true, text: tempBanText(p) });
+  }
   // /ban and /unban in DASH (Digits and Kineto)
   if (p0 === "/api/ban" || p0 === "/api/unban") {
     const no = staffCheck("dev");
     if (no !== null) return no;
     const name = String(b.name || "").trim();
-    if (p0 === "/api/unban") return ok({ ok: true, text: unbanName(name, me.name) ? name + " can be used as a username again." : name + " isn't a banned username." });
+    if (p0 === "/api/unban") { const lp = findPlayer(name), wasLock = !!lockLeft(lp); return ok({ ok: true, text: unbanName(name, me.name) ? (wasLock ? lp.name + "'s temp ban is over." : name + " can be used as a username again.") : name + " isn't banned." }); }
     const p = findPlayer(name);
     if (!p) return fail(404, "There's no D&K account called " + name + ".");
     const bad = banPlayer(p, me.name);
@@ -1652,6 +1722,25 @@ const ADMIN_TOKEN = fs.readFileSync(TOKEN_FILE, "utf8").trim();
 function findPlayer(name) { const id = idOfName(String(name || "").toLowerCase()); return id ? DB.players.list[id] : null; }
 // the admin commands: dk-scores on the Pi (the admin port), and Digits and Kineto on the
 // website's /admin page (signed in to their accounts). a: "/status"...; b: what was sent;
+// [2026-12-10] accounts used on a day (key k): the different accounts that played any game
+// signed in (every game checks in while it's played, under the account)
+function usedOn(k) {
+  const ids = new Set();
+  for (const g of Object.keys(GAME_NAMES)) for (const [id, r] of Object.entries((DB.play[g] || { p: {} }).p)) if (r.d && r.d[k] > 0) ids.add(id);
+  return ids.size;
+}
+// [2026-12-12] the last 7 days' counts kept in daily.json (hourly, and with the Stats tab), so
+// they're still there once play.json has let those days go
+function usedSnap(t) {
+  let ch = false;
+  for (let i = 0; i < 7; i++) {
+    const k = dayKey(t - i * 86400000), n = usedOn(k);
+    if (DB.daily.used[k] !== n && (n || DB.daily.used[k] !== undefined)) { DB.daily.used[k] = n; ch = true; }
+  }
+  for (const k of Object.keys(DB.daily.used)) if (t - new Date(k + "T12:00:00").getTime() > 400 * 86400000) { delete DB.daily.used[k]; ch = true; }
+  if (ch) save("daily");
+}
+setInterval(() => usedSnap(now()), 3600000).unref();
 // q(name): a search parameter; post: sent with POST; by: who, for the log. Gives [code, obj].
 function adminCmd(a, b, q, post, by) {
   const R = (code, obj) => [code, obj];
@@ -1664,14 +1753,12 @@ function adminCmd(a, b, q, post, by) {
     const days = [];
     // [2026-12-10] accounts used that day: the different accounts that played any game signed in
     // (every game checks in while it's played, under the account)
-    const usedOn = (k) => {
-      const ids = new Set();
-      for (const g of Object.keys(GAME_NAMES)) for (const [id, r] of Object.entries((DB.play[g] || { p: {} }).p)) if (r.d && r.d[k] > 0) ids.add(id);
-      return ids.size;
-    };
+    // ([2026-12-12] the last 7 days are counted now; older days from daily.json, as play.json
+    // keeps each player's days for only PLAY_DAYS days)
+    usedSnap(t);
     for (let i = 13; i >= 0; i--) {
       const k = dayKey(t - i * 86400000);
-      days.push({ day: k, accounts: list.filter((p) => dayKey(p.at) === k).length, used: usedOn(k) });
+      days.push({ day: k, accounts: list.filter((p) => dayKey(p.at) === k).length, used: i < 7 ? usedOn(k) : DB.daily.used[k] });
     }
     const games = Object.keys(GAME_NAMES).map((g) => {
       const G = DB.play[g] || { p: {} }, recs = Object.values(G.p), d7 = new Set(Array.from({ length: 7 }, (_, i) => dayKey(t - i * 86400000)));
@@ -1689,7 +1776,7 @@ function adminCmd(a, b, q, post, by) {
     const boards = Object.keys(BOARDS).filter((k) => !BOARDS[k].dur && !BOARDS[k].count).map((k) => ({ board: k, game: BOARDS[k].game, what: BOARDS[k].what, n: Object.keys(BOARDS[k].rows ? BOARDS[k].rows() : DB.boards[k] || {}).length })).filter((x) => x.n);
     return R(200, {
       accounts: list.length, withEmail: list.filter((p) => p.email).length, beatDash: list.filter((p) => p.dashWon).length, helpers: list.filter((p) => p.helper).length, hidden: list.filter((p) => p.hide).length,
-      banned: Object.keys(DB.banned.names).length, waiting: Object.values(DB.review.list).filter((e) => e.pid).length, reportsOpen: Object.values(DB.reports.list).filter((e) => e.state === "open").length,
+      banned: Object.keys(DB.banned.names).length, tempBanned: list.filter((p) => lockLeft(p)).length, bugsOpen: Object.values(DB.bugs.list).filter((e) => e.state === "open").length, waiting: Object.values(DB.review.list).filter((e) => e.pid).length, reportsOpen: Object.values(DB.reports.list).filter((e) => e.state === "open").length,
       going: { wumpus: runs.size, maze: mazeRuns.size, timed: timedRuns.size }, days, games, boards, oops: OOPS.length
     });
   }
@@ -1718,7 +1805,7 @@ function adminCmd(a, b, q, post, by) {
   }
   if (a === "/players") {
     const qq = String(q("q") || b.q || "").toLowerCase();
-    return R(200, { players: Object.values(DB.players.list).filter((p) => !qq || p.lc.includes(qq)).sort((x, y) => y.at - x.at).slice(0, 200).map((p) => ({ name: p.name, at: p.at, pass: !!(p.pass || p.adminPass), hide: !!p.hide, devices: (p.keys || []).length, role: roleOf(p), won: !!p.dashWon })) });
+    return R(200, { players: Object.values(DB.players.list).filter((p) => !qq || p.lc.includes(qq)).sort((x, y) => y.at - x.at).slice(0, 200).map((p) => ({ name: p.name, at: p.at, pass: !!(p.pass || p.adminPass), hide: !!p.hide, devices: (p.keys || []).length, role: roleOf(p), won: !!p.dashWon, locked: lockLeft(p) ? p.lock.until : 0 })) });
   }
   // the helpers: list, or appoint / remove one ({ name, on })
   if (a === "/helpers") return R(200, { helpers: Object.values(DB.players.list).filter((p) => p.helper).map((p) => ({ name: p.name, since: p.helper })) });
@@ -1763,7 +1850,7 @@ function adminCmd(a, b, q, post, by) {
       const e = DB.boards[k][p.id], B = BOARDS[k];
       if (e && B && !B.rows) scores.push({ board: k, game: B.game, what: B.what, s: e[0], at: e[1], time: !!B.time, dur: !!B.dur });
     }
-    return R(200, { name: p.name, email: p.email || "", at: p.at, role: roleOf(p), hide: !!p.hide, won: !!p.dashWon, devices: (p.keys || []).length, ips, games, playMs: games.reduce((t, x) => t + x.ms, 0), boards: scores.length, scores, geoDb: GEO.info() });
+    return R(200, { name: p.name, email: p.email || "", at: p.at, role: roleOf(p), locked: lockLeft(p) ? p.lock.until : 0, hide: !!p.hide, won: !!p.dashWon, devices: (p.keys || []).length, ips, games, playMs: games.reduce((t, x) => t + x.ms, 0), boards: scores.length, scores, geoDb: GEO.info() });
   }
   // the map: where the accounts are (each address's place, counted once per account), and
   // the addresses several accounts used
@@ -1793,7 +1880,14 @@ function adminCmd(a, b, q, post, by) {
     if (!e) return R(404, { error: "That report is gone." });
     if (e.state !== "open") return R(409, { error: "Already " + e.state + (e.decidedBy ? " by " + e.decidedBy : "") + "." });
     let text = "Dismissed.";
-    if (b.ban) {
+    // ([2026-12-12] tempban: seconds, a temp ban instead; the report is kept as "temp banned")
+    if (b.tempban) {
+      const p = e.pid && DB.players.list[e.pid];
+      if (!p) return R(404, { error: e.name + " has no D&K account to ban (kick them from the party instead)." });
+      const bad = tempBan(p, b.tempban, by);
+      if (bad) return R(400, { error: bad });
+      text = tempBanText(p);
+    } else if (b.ban) {
       const p = e.pid && DB.players.list[e.pid];
       if (p) {
         const bad = banPlayer(p, by);
@@ -1801,20 +1895,42 @@ function adminCmd(a, b, q, post, by) {
         text = "Banned " + p.name + ": their account and all its times are gone, and nobody can use that username again.";
       } else text = e.name + " has no D&K account to ban (kick them from the party instead).";
     }
-    e.state = b.ban ? "banned" : "dismissed";
+    e.state = b.tempban ? "temp banned" : b.ban ? "banned" : "dismissed";
     e.decidedBy = by;
     e.decidedAt = now();
     save("reports");
     log("ADMIN", by, e.state, "report", e.id, "on", e.name);
     return R(200, { ok: true, text });
   }
+  // [2026-12-12] the bug reports (/bugreport in DASH): open ones first; mark one fixed or
+  // not a bug (state "fixed" | "notbug"), or back to open
+  if (a === "/bugs") {
+    const all = Object.values(DB.bugs.list).sort((x, y) => (x.state === "open" ? 0 : 1) - (y.state === "open" ? 0 : 1) || y.at - x.at);
+    return R(200, { bugs: all.slice(0, 200).map((e) => ({ ...e, account: !!(e.pid && DB.players.list[e.pid]) })) });
+  }
+  if (a === "/bug") {
+    const e = DB.bugs.list[String(b.id || "")];
+    if (!e) return R(404, { error: "That bug report is gone." });
+    const st = String(b.state || "");
+    if (!["fixed", "notbug", "open"].includes(st)) return R(400, { error: "fixed, notbug or open" });
+    e.state = st;
+    e.decidedBy = st === "open" ? "" : by;
+    e.decidedAt = st === "open" ? 0 : now();
+    save("bugs");
+    log("ADMIN", by, "bug", e.id, st);
+    return R(200, { ok: true });
+  }
   if (a === "/oops") return R(200, { oops: OOPS.slice().reverse() });
-  if (a === "/banned") return R(200, { banned: Object.values(DB.banned.names) });
+  if (a === "/banned") return R(200, { banned: Object.values(DB.banned.names).concat(Object.values(DB.players.list).filter((p) => lockLeft(p)).map((p) => ({ name: p.name, at: p.lock.at, by: p.lock.by, until: p.lock.until }))) }); // ([2026-12-12] with the temp bans: until)
   const p = findPlayer(b.name);
   if (!p) return R(404, { error: "No player called " + b.name });
   if (a === "/ban") {
     const bad = banPlayer(p, by);
     return bad ? R(403, { error: bad }) : R(200, { ok: true });
+  }
+  if (a === "/tempban") {
+    const bad = tempBan(p, b.secs, by);
+    return bad ? R(400, { error: bad }) : R(200, { ok: true, text: tempBanText(p), until: p.lock.until });
   }
   if (a === "/rename") {
     const nn = String(b.to || "");
@@ -1879,6 +1995,7 @@ const admin = http.createServer(async (req, res) => {
     let p = null;
     if (url.pathname === "/who") { const k = String(b.key || ""); const id = k.length >= 20 && byKey.get(sha(k)); p = id ? DB.players.list[id] || null : null; }
     else { const p1 = findPlayer(String(b.name || "").trim()); p = p1 && (await passOk(p1, String(b.pass || ""))) ? p1 : null; }
+    if (p && lockLeft(p)) return reply(200, { name: "", role: "", locked: p.lock.until, text: lockText(p) }); // ([2026-12-12] a temp ban: no multiplayer)
     return reply(200, p ? { name: p.name, dev: p.dev || "", role: roleOf(p) } : { name: "", role: "" });
   }
   const [code, obj] = adminCmd(url.pathname, b, (k) => url.searchParams.get(k), req.method === "POST", "dk-scores");

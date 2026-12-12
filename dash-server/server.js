@@ -208,8 +208,13 @@ async function accountOf(body) {
   const j = await scoresAsk("/who", { key });
   if (!j) return null;
   if (acctCache.size > 2000) acctCache.clear();
-  acctCache.set(h, { at: Date.now(), name: String(j.name || "") });
+  acctCache.set(h, { at: Date.now(), name: String(j.name || ""), text: j.locked ? String(j.text || "") : "" });
   return String(j.name || "");
+}
+// [2026-12-12] why there's no multiplayer: no account, or a temp ban (the scores server's words)
+function noAccountMsg(body) {
+  const c = acctCache.get(sha(String((body && body.acct) || "")));
+  return (c && c.text) || NO_ACCOUNT_MSG;
 }
 // the check on a request that needs Digits or Kineto (need "dev") or a helper too (need
 // ""): who, or null (and the answer is sent). 5 wrong tries a minute from one address.
@@ -1901,7 +1906,7 @@ async function handle(req, res) {
   if (p0 === "/api/parties") {
     if (isBanned(ip, bdev)) return fail(res, 403, "You can't host multiplayer games right now.", { banned: true });
     if (parties.size >= MAX_PARTIES) return fail(res, 503, "The party server is full. Try again in a bit.");
-    if ((await accountOf(body)) === "") { log("ACCOUNT: no D&K account (party)", ipKey(ip).slice(0, 8)); return fail(res, 403, NO_ACCOUNT_MSG, { account: false }); }
+    if ((await accountOf(body)) === "") { log("ACCOUNT: no D&K account (party)", ipKey(ip).slice(0, 8)); return fail(res, 403, noAccountMsg(body), { account: false }); }
     // [v1.6] bot protection
     const pw = powCheck("create", body.pow);
     if (pw) return fail(res, pw === "old" ? 426 : 403, POW_MSG[pw], { pow: pw });
@@ -1962,7 +1967,7 @@ async function handle(req, res) {
     const jacct = await accountOf(body);
     if (jacct === "") {
       hEvent(p, "noaccount", jname);
-      return fail(res, 403, NO_ACCOUNT_MSG, { account: false });
+      return fail(res, 403, noAccountMsg(body), { account: false });
     }
     // [2026-12-10] one account once in a party: a second tab (or device) signed in to the
     // same account can't join where it already is (the names are the account's username)
@@ -2195,6 +2200,7 @@ function adminAction(res, who, body) {
     p.hist.kicks++;
   }
   hEvent(p, action, found.name + " (by " + clean(who.name, 24) + ")");
+  acctCache.clear(); // [2026-12-12] (a temp ban or ban just given: their account is asked about again when they rejoin)
   log("ADMIN", who.name, action, JSON.stringify(found.name), "in", p.id);
   return send(res, 200, { ok: true, text: "Kicked " + found.name + "." });
 }
