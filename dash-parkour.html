@@ -26042,10 +26042,16 @@ function program() {
       desc: "On-screen buttons for phones and tablets: arrows at the bottom left, jump at the bottom right and a menu button under the level name. Menus scroll by dragging.\n\nTurns on by itself on touch screens. Remembered on this device."
     }],
     "Game": [{
-      label: "Instant Respawn",
-      key: "instantRespawn",
-      defaultValue: false,
-      desc: "When enabled, players skip the death screen and instantly  respawn."
+        label: "Instant Respawn",
+        key: "instantRespawn",
+        defaultValue: false,
+        desc: "When enabled, players skip the death screen and instantly respawn."
+    }, {
+        label: "Ghost Replay",
+        key: "ghostReplay",
+        ghostControl: true,
+        defaultValue: true,
+        desc: "Race against your previous completed run or your personal best. Choose Off to hide the ghost."
     }],
     "Display": [{
       label: "Dark Mode",
@@ -26515,7 +26521,65 @@ function program() {
       var item = arr[i];
 
       //setup switches
-      item.sw = item.slider ? new Slider(44, item.key, item.defaultValue, item.slider) : new Switch(44, item.key, item.defaultValue);
+        // Setup settings controls
+        if (item.ghostControl) {
+
+            item.sw = {
+                w: 84,
+                h: 44,
+
+                draw: function(x, y) {
+                    var mode = PersonalGhost.ghostMode;
+
+                    var label = mode === "previous"
+                        ? "PREV"
+                        : mode === "best"
+                            ? "BEST"
+                            : "OFF";
+
+                    __p.pushStyle();
+
+                    // Match the existing settings colors
+                    var bg = mode === "off"
+                        ? __p.lerpColor(
+                            __p.color(200),
+                            __p.color(80),
+                            darkModeRatio
+                        )
+                        : __p.color(76, 217, 100);
+
+                    // Same rounded shape as existing switches
+                    __p.noStroke();
+                    __p.fill(bg);
+                    __p.rect(
+                        x,
+                        y,
+                        this.w,
+                        this.h,
+                        this.h / 2
+                    );
+
+                    // Use DASH Parkour's original font
+                    __p.stroke(getC("text"));
+                    arcAlign(__p.CENTER);
+                    arcSize(10);
+                    arcText(
+                        label,
+                        x + this.w / 2,
+                        y + this.h / 2
+                    );
+
+                    __p.popStyle();
+                }
+            };
+
+        } else {
+
+            // Original game settings controls
+            item.sw = item.slider
+                ? new Slider(44, item.key, item.defaultValue, item.slider)
+                : new Switch(44, item.key, item.defaultValue);
+        }
     }
   }
 
@@ -26906,6 +26970,699 @@ function program() {
     return base + " Left: " + left.text;
   };
 
+
+/**Part I added (Bristlefrost) ghost so u can play against yourself!**/
+
+// [v1.7] Personal Ghosts (record your own runs and race against them)
+var personalGhostStorageKey = function() {
+
+    // Get the currently selected DASH Parkour save file
+    var slot = dashFileNo();
+
+    // Ensure the slot is between 1 and 3
+    slot = Math.max(1, Math.min(3, Number(slot) || 1));
+
+    return "dash-personal-ghosts-v1-slot-" + slot;
+};
+
+// [v1.7] Validate a personal ghost run object
+var validatePersonalGhostRun = function(run) {
+
+    if (!run || typeof run !== "object") {
+        return false;
+    }
+
+    if (
+        typeof run.time !== "number" ||
+        !isFinite(run.time) ||
+        run.time <= 0
+    ) {
+        return false;
+    }
+
+    if (
+        !Array.isArray(run.frames) ||
+        run.frames.length < 2 ||
+        run.frames.length > 12001
+    ) {
+        return false;
+    }
+
+    var previousTime = -1;
+
+    for (var i = 0; i < run.frames.length; i++) {
+
+        var frame = run.frames[i];
+
+        if (
+            !frame ||
+            typeof frame.t !== "number" ||
+            typeof frame.x !== "number" ||
+            typeof frame.y !== "number" ||
+            !isFinite(frame.t) ||
+            !isFinite(frame.x) ||
+            !isFinite(frame.y) ||
+            frame.t < previousTime ||
+            frame.t < 0 ||
+            frame.t > run.time
+        ) {
+            return false;
+        }
+
+        previousTime = frame.t;
+    }
+
+    return true;
+};
+
+// Load the ghost data for the current save file from localStorage
+var loadPersonalGhostSlot = function() {
+
+    var key = personalGhostStorageKey();
+
+    try {
+        var saved = localStorage.getItem(key);
+
+        var data = saved ? JSON.parse(saved) : {};
+
+        // Load recordings belonging to this save file
+        PersonalGhost.bestRuns =
+            data.best && typeof data.best === "object"
+                ? data.best
+                : {};
+
+        PersonalGhost.previousRuns =
+            data.previous && typeof data.previous === "object"
+                ? data.previous
+                : {};
+
+        // Validate all loaded recordings and remove any invalid ones
+        var collections = [
+            PersonalGhost.bestRuns,
+            PersonalGhost.previousRuns
+        ];
+
+        for (var c = 0; c < collections.length; c++) {
+
+            var runs = collections[c];
+
+            for (var level in runs) {
+
+                if (!Object.prototype.hasOwnProperty.call(runs, level)) {
+                    continue;
+                }
+
+                if (!validatePersonalGhostRun(runs[level])) {
+
+                    console.warn(
+                        "Invalid ghost recording for level:",
+                        level
+                    );
+
+                    delete runs[level];
+                }
+            }
+        }
+
+        // Clear cached replay information
+        PersonalGhost.visualPlayer = null;
+
+
+    } catch (error) {
+        console.warn("Could not load ghost save slot:", error);
+
+        PersonalGhost.bestRuns = {};
+        PersonalGhost.previousRuns = {};
+    }
+};
+
+var PersonalGhost = {
+    recording: [],
+    bestRuns: {},
+    previousRuns: {},
+    active: false,
+    level: -1,
+    startTime: 0,
+    sampleInterval: 50,
+
+    // Maximum recording length: 10 minutes at 60 FPS
+    maxRecordingFrames: 36000,
+
+    lastSample: -Infinity,
+
+    start: function(level) {
+
+        loadPersonalGhostSlot();
+
+        // Clear the previous recording
+        this.recording = [];
+
+        // Track checkpoint times for this attempt
+        this.checkpointTimes = {};
+
+        // Remember the current level
+        this.level = level;
+
+        // Remember the player's equipped skin
+        this.recordedSkin = currentSkin;
+
+        // Reset recording timestamps
+        this.startTime = performance.now();
+        this.lastSample = -Infinity;
+
+        // Reset the visual player state
+        this.visualPlayer = null;
+
+        // Start recording
+        this.active = true;
+    },
+
+
+    record: function(player) {
+        if (!this.active || !player) {
+            return;
+        }
+
+        // make it use the game's speedrun clock
+        var time = speedClock.getSeconds();
+
+        // record the ghost approximately every 3 game frames
+        if (time - this.lastSample < 3) {
+            return;
+        }
+
+        this.lastSample = time;
+
+        // Prevent excessively large recordings
+        if (time > this.maxRecordingFrames) {
+            this.active = false;
+            console.warn("Ghost recording limit reached.");
+            return;
+        }
+
+        // Round values to reduce storage usage
+        var round = function(value, places) {
+            var factor = Math.pow(10, places);
+            return Math.round(value * factor) / factor;
+        };
+
+        this.recording.push({
+            t: round(time, 2),
+
+            // Position
+            x: round(player.x, 1),
+            y: round(player.y, 1),
+
+            // Movement
+            vx: round(player.vx, 2),
+            vy: round(player.vy, 2),
+
+            // Character animations
+            w: round(player.visualW, 1),
+            h: round(player.visualH, 1),
+            r: round(player.r, 1),
+
+            // Facial animations
+            idleT: round(player.idleT || 0, 1),
+            idleLX: round(player.idleLX || 0, 2),
+            idleLY: round(player.idleLY || 0, 2),
+            faceX: round(player.faceX || 0, 2),
+            faceY: round(player.faceY || 0, 2),
+
+            // Player states
+            dead: !!player.dead,
+            spawning: !!player.spawning,
+
+            // [v1.7] Optional: record the number of frames the player has been hur
+            hurtFrames: Math.max(0, Math.round(player.hurtFrames || 0))
+        });
+    },
+
+    recordCheckpoint: function(checkpointId) {
+
+        if (!this.active) {
+            return;
+        }
+
+        // Record each checkpoint only once per attempt
+        if (this.checkpointTimes[checkpointId] !== undefined) {
+            return;
+        }
+
+        // DASH Parkour's clock uses 60 frames per second
+        this.checkpointTimes[checkpointId] =
+            speedClock.getSeconds();
+    },
+
+    // Get the time difference between the ghost and the player at the end of a run
+    getFinalDifference: function(level, completionTime) {
+
+        var run = this.getGhost(level, this.ghostMode);
+
+        if (!run || typeof run.time !== "number") {
+            return null;
+        }
+
+        if (!isFinite(completionTime) || completionTime <= 0) {
+            return null;
+        }
+
+        // Positive means the player finished faster
+        // Negative means the ghost finished faster
+        return (run.time - completionTime) / 60;
+    },
+
+    finish: function(level, completionTime) {
+        if (!this.active || this.level !== level) {
+            return;
+        }
+
+        // Compare against the selected ghost BEFORE
+        // replacing the previous or best recording.
+        this.finalDifference = this.getFinalDifference(
+            level,
+            completionTime
+        );
+
+
+        this.active = false;
+
+        var run = {
+            time: completionTime,
+            skin: this.recordedSkin,
+
+            // Save checkpoint split times
+            checkpoints: Object.assign({}, this.checkpointTimes),
+
+            frames: this.recording.slice()
+        };
+
+        this.previousRuns[level] = run;
+
+        if (
+            !this.bestRuns[level] ||
+            completionTime < this.bestRuns[level].time
+        ) {
+            this.bestRuns[level] = run;
+        }
+    },
+
+    reset: function() {
+        this.active = false;
+        this.recording = [];
+        this.level = -1;
+    },
+
+    // Check if a run object is valid and well-formed
+    isValidRun: function(run) {
+
+        // Make sure the recording exists
+        if (!run || typeof run !== "object") {
+            return false;
+        }
+
+        // Validate completion time
+        if (typeof run.time !== "number" || !isFinite(run.time) || run.time <= 0) {
+            return false;
+        }
+
+        // Validate recorded frames
+        if (
+            !Array.isArray(run.frames) ||
+            run.frames.length < 2
+        ) {
+            return false;
+        }
+
+        var previousTime = -Infinity;
+
+        for (var i = 0; i < run.frames.length; i++) {
+
+            var frame = run.frames[i];
+
+            if (!frame || typeof frame !== "object") {
+                return false;
+            }
+
+            // Check required position and time values
+            if (
+                typeof frame.t !== "number" ||
+                typeof frame.x !== "number" ||
+                typeof frame.y !== "number" ||
+                !isFinite(frame.t) ||
+                !isFinite(frame.x) ||
+                !isFinite(frame.y)
+            ) {
+                return false;
+            }
+
+            // Timestamps must be chronological
+            if (
+                frame.t < previousTime ||
+                frame.t < 0 ||
+                frame.t > run.time
+            ) {
+                return false;
+            }
+
+            previousTime = frame.t;
+        }
+
+        return true;
+    },
+
+    getGhost: function(level, mode) {
+
+        var run = mode === "previous"
+            ? this.previousRuns[level]
+            : this.bestRuns[level];
+
+        if (!this.isValidRun(run)) {
+            return null;
+        }
+
+        return run;
+    },
+
+    
+    // Available modes:
+    // "previous" = Most recent completed run
+    // "best"     = Fastest completed run
+    // "off"      = Disable ghost
+
+    ghostEnabled: true,
+    ghostMode: "previous",
+
+    appearance: {
+        opacity: 0.48
+    },
+
+    // Change the active ghost mode
+    setMode: function(mode) {
+
+        // Accept only valid modes
+        if (
+            mode !== "previous" &&
+            mode !== "best" &&
+            mode !== "off"
+        ) {
+            return;
+        }
+
+        // Update the selected mode
+        this.ghostMode = mode;
+        this.ghostEnabled = mode !== "off";
+
+        // Reset visual playback state
+        this.visualPlayer = null;
+
+
+        // Remember the selected mode
+        try {
+            localStorage.setItem(
+                "dash-personal-ghost-mode",
+                mode
+            );
+        } catch (error) {
+            console.warn("Could not save ghost mode:", error);
+        }
+    },
+
+    getPosition: function(level, time) {
+        if (!this.ghostEnabled) {
+            return null;
+        }
+
+        var run = this.getGhost(level, this.ghostMode);
+
+        if (!run || !run.frames || !run.frames.length) {
+            return null;
+        }
+
+        var frames = run.frames;
+
+        // Ghost disappears after its run ends
+        if (time > run.time) {
+            return null;
+        }
+
+        if (time <= frames[0].t) {
+            return frames[0];
+        }
+
+        // Return final position when recording ends
+        if (time >= frames[frames.length - 1].t) {
+            return frames[frames.length - 1];
+        }
+
+        // Binary search for the closest recorded frame
+        var low = 0;
+        var high = frames.length - 1;
+
+        while (low < high) {
+            var mid = Math.floor((low + high) / 2);
+
+            if (frames[mid].t < time) {
+                low = mid + 1;
+            } else {
+                high = mid;
+            }
+        }
+
+        // Find surrounding recorded frames
+        var b = frames[low];
+        var a = frames[low - 1];
+
+        // Check the distance between consecutive recordings
+        var jumpX = b.x - a.x;
+        var jumpY = b.y - a.y;
+
+        var jumpDistance = Math.sqrt(
+            jumpX * jumpX + jumpY * jumpY
+        );
+
+        // Large position changes usually indicate a
+        // respawn, teleport, or scripted movement.
+        var teleportThreshold = 160;
+
+        if (jumpDistance > teleportThreshold) {
+
+            // Don't interpolate across a teleport.
+            // Temporarily hide the ghost until the
+            // next recorded position is reached.
+            return null;
+        }
+
+        var duration = b.t - a.t;
+
+        var amount = duration > 0
+            ? (time - a.t) / duration
+            : 0;
+
+        // Interpolate between the two frames    
+        var interpolate = function(key, fallback) {
+            var start = typeof a[key] === "number"
+                ? a[key]
+                : fallback;
+
+            var end = typeof b[key] === "number"
+                ? b[key]
+                : start;
+
+            return start + (end - start) * amount;
+        };
+
+        return {
+            x: interpolate("x", 0),
+            y: interpolate("y", 0),
+
+            vx: interpolate("vx", 0),
+            vy: interpolate("vy", 0),
+
+            w: interpolate("w", 40),
+            h: interpolate("h", 40),
+
+            r: interpolate("r", 0),
+
+            idleT: interpolate("idleT", 0),
+            idleLX: interpolate("idleLX", 0),
+            idleLY: interpolate("idleLY", 0),
+            faceX: interpolate("faceX", 0),
+            faceY: interpolate("faceY", 0),
+
+            // Death and spawning states should not be interpolated
+            dead: !!a.dead,
+            spawning: !!a.spawning,
+
+            hurtFrames: Math.max(
+                typeof a.hurtFrames === "number" ? a.hurtFrames : 0,
+                typeof b.hurtFrames === "number" ? b.hurtFrames : 0
+            ),
+
+        };
+    },
+
+
+    // to draw your personal ghost
+    draw: function(level) {
+
+        if (!this.ghostEnabled || MP.active || DKV.on) {
+            return;
+        }
+
+        // Get the ghost's recorded position
+        var time = speedClock.getSeconds();
+        var pos = this.getPosition(level, time);
+
+        if (!pos) {
+            return;
+        }
+
+        // Create a separate visual player for the ghost
+        // This character never runs gameplay physics
+        if (!this.visualPlayer) {
+            this.visualPlayer = new Player(pos.x, pos.y);
+        }
+
+        var ghost = this.visualPlayer;
+
+        // Remember the previous position
+        var oldX = ghost.x;
+        var oldY = ghost.y;
+
+        // Move the ghost to its recorded position
+        ghost.x = pos.x;
+        ghost.y = pos.y;
+
+
+        // Use recorded velocity when available
+        // Older recordings fall back to estimated movement
+        ghost.vx = typeof pos.vx === "number" ? pos.vx : Math.max(-6, Math.min(6, pos.x - oldX));
+
+        ghost.vy = typeof pos.vy === "number"
+            ? pos.vy
+            : Math.max(-15, Math.min(15, pos.y - oldY));
+
+        // Reproduce the recorded squash/stretch
+        ghost.visualW = typeof pos.w === "number"
+            ? pos.w
+            : 40;
+
+        ghost.visualH = typeof pos.h === "number"
+            ? pos.h
+            : 40;
+
+        // Keep animation targets synchronized
+        ghost.targetW = ghost.visualW;
+        ghost.targetH = ghost.visualH;
+
+        // Restore recorded rotation
+        ghost.r = typeof pos.r === "number"
+            ? pos.r
+            : 0;
+
+        
+        if (typeof pos.idleT === "number") {
+            ghost.idleT = pos.idleT;
+        }
+
+        if (typeof pos.idleLX === "number") {
+            ghost.idleLX = pos.idleLX;
+        }
+
+        if (typeof pos.idleLY === "number") {
+            ghost.idleLY = pos.idleLY;
+        }
+
+        if (typeof pos.faceX === "number") {
+            ghost.faceX = pos.faceX;
+        }
+
+        if (typeof pos.faceY === "number") {
+            ghost.faceY = pos.faceY;
+        }
+
+        // The ghost should never be affected by death or respawning
+        ghost.dead = !!pos.dead;
+        ghost.spawning = !!pos.spawning;
+        ghost.paralyzed = false;
+        ghost.frozen = false;
+
+
+        // Replay the original injury expression
+        ghost.hurtFrames = typeof pos.hurtFrames === "number"
+            ? pos.hurtFrames
+            : 0;
+
+        // Use the game's original character dimensions
+        ghost.w = 40;
+        ghost.h = 40;
+
+        // Get the actual canvas context
+        var ctx = __p.externals.context;
+
+        if (!ctx) {
+            return;
+        }
+
+        ctx.save();
+
+        // Remember the player's actual equipped skin
+        var originalSkin = currentSkin;
+
+
+        try {
+            var savedRun = this.getGhost(level, this.ghostMode);
+
+            if (savedRun && typeof savedRun.skin === "number") {
+                currentSkin = savedRun.skin;
+            }
+
+            // Make the original character transparent
+            ctx.globalAlpha *= 0.48;
+
+            // Draw the character exactly as normal
+            ghost.draw();
+
+        } finally {
+            currentSkin = originalSkin;
+            ctx.restore();
+        }
+    }
+
+};
+
+try {
+
+    var savedGhostData = localStorage.getItem(
+        personalGhostStorageKey()
+    );
+
+    if (savedGhostData) {
+
+        var parsedGhostData = JSON.parse(savedGhostData);
+
+        PersonalGhost.bestRuns = parsedGhostData.best || {};
+        PersonalGhost.previousRuns = parsedGhostData.previous || {};
+
+    } else {
+
+        // No recordings for this save file yet
+        PersonalGhost.bestRuns = {};
+        PersonalGhost.previousRuns = {};
+
+    }
+
+} catch (error) {
+
+    PersonalGhost.bestRuns = {};
+    PersonalGhost.previousRuns = {};
+
+    console.warn("Could not load personal ghosts:", error);
+
+}
+
+
   // [v5] Saves the time of a finished level, and counts beating your own best toward
   // Parkour Master (this counts from the start, before the badge is even shown).
   var recordLevelTime = function recordLevelTime(index) {
@@ -26923,6 +27680,32 @@ function program() {
       return;
     }
     levelTimeSaved = true;
+
+    
+    // code to save your personal run
+    if (PersonalGhost.active && PersonalGhost.level === index) {
+
+        // Save the completed movement recording
+        PersonalGhost.finish(index, currentRun);
+
+        // Store both replay modes between sessions
+        try {
+            // Save recordings to the correct save file
+            localStorage.setItem(
+                personalGhostStorageKey(),
+                JSON.stringify({
+                    best: PersonalGhost.bestRuns,
+                    previous: PersonalGhost.previousRuns
+                })
+            );
+
+            //console.log("Personal ghost saved for level:", index);
+
+        } catch (error) {
+            console.warn("Could not save personal ghost:", error);
+        }
+    }
+
     dkGoal(index); // [v1.11] D&K leaderboards: the server's time
     // 0 = no time (older saves stored 0 because the clock only ran once Runs were unlocked)
     if (levelTimes[index] > 0) {
@@ -48691,7 +49474,12 @@ function program() {
     levelTainted = ""; // [v1.9]
     levelNewBest = false;
     speedClock.resetTime();
-    speedClock.resetTime();
+    // speedClock.resetTime(); // fsr this was put down twice
+
+    // Added personalghost so that u can do it :)
+    PersonalGhost.start(currentLevel);
+
+
     if (lvlUnlock > 16) {
       speedrun = true;
     }
@@ -50654,7 +51442,12 @@ function program() {
                         p.lastHurtBy = "burned in lava"; // [v5] for the multiplayer death message
                         p.health -= 1.5 * DT;
                         unlockAchievement("Hot Stuff");
-                        p.hurtFrames = 1;
+                        //p.hurtFrames = 1;
+
+                        // Keep the hurt face active long enough for the ghost sampler.
+                        p.hurtFrames = Math.max(p.hurtFrames, 4);
+
+
                       } else {
                         p.lastHurtBy = "fell into poison"; // [v5] for the multiplayer death message
                         sfx("poison"); // [v1.2] sound
@@ -50730,6 +51523,11 @@ function program() {
                     if (!checkpointReached) {
                       p.health = 100;
                       checkpointReached = true;
+
+                      if (!MP.active && !DKV.on && !levelTainted) {
+                          PersonalGhost.recordCheckpoint(i);
+                      }
+
                       sfx("checkpoint"); // [v1.1] sound
                       lastCheckpoint = {
                         x: o.x,
@@ -51075,6 +51873,10 @@ function program() {
               __p.rotate(zoomRot);
               __p.scale(zoomScale);
               __p.translate(zoomX, zoomY);
+            }
+            // draw the ghost
+            if ( !levelEnd && !cutsceneIs && !p.gameOver && !p.dead ) {
+                PersonalGhost.draw(currentLevel);
             }
 
             // Draw Area 0
@@ -52692,15 +53494,26 @@ function program() {
               hudRight();
               speedClock.draw();
               __p.popMatrix();
+
+
             }
             // [v5] The clock always runs (hidden until Runs are unlocked), so best
             // times are already recorded in the save code before you unlock them.
             if (!levelEnd && !p.dead && !p.spawning && !mpHoldActive()) {
-              // ([v1.6] stopped while you die and appear again, so instant respawn
-              // and short spawn animations are no faster; [v1.10] and while a
-              // multiplayer level waits at the start line)
-              speedClock.update();
+                // ([v1.6] stopped while you die and appear again, so instant respawn
+                // and short spawn animations are no faster; [v1.10] and while a
+                // multiplayer level waits at the start line)
+
+                // Update the game's speedrun timer (update bristle)
+                speedClock.update();
+
+                // the movement for the ghost is recorded here, so it doesn't record while the player is dead or spawning
+                if ( PersonalGhost.active && !gamePaused && !DKV.on && !MP.active && !levelTainted ) {
+                    PersonalGhost.record(p);
+                }
+
             }
+
             // [v1.7] no boss / Master HUD while the screen wipes to another X-4 part
             var specHudOff = screenWipeActive || mpSpecOn() && !!specWipeTo;
             if (finalBossPhase === 4 && !specHudOff) {
@@ -54875,7 +55688,29 @@ function program() {
         var swX = cardX + cardW - 90;
         var swY = yS + 3;
         if (!items[j].slider && worldMouseX > swX && worldMouseX < swX + items[j].sw.w && worldMouseY > swY && worldMouseY < swY + items[j].sw.h) {
-          settings[items[j].key] = !settings[items[j].key];
+          
+            if (items[j].ghostControl) {
+
+                var nextMode;
+
+                if (PersonalGhost.ghostMode === "previous") {
+                    nextMode = "best";
+                } else if (PersonalGhost.ghostMode === "best") {
+                    nextMode = "off";
+                } else {
+                    nextMode = "previous";
+                }
+
+                PersonalGhost.setMode(nextMode);
+
+                sfx("toggle", 1, {
+                    on: nextMode !== "off"
+                });
+
+                return;
+            }
+          
+            settings[items[j].key] = !settings[items[j].key];
           sfx("toggle", 1, { on: settings[items[j].key] }); // [v1.1] sound (up for on, down for off)
           if (items[j].key === "mobileControls") {
             try {
