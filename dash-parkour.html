@@ -55104,40 +55104,58 @@ function program() {
     return BLOCKED_EXACT.indexOf(t) >= 0 || BLOCKED_EXACT.indexOf(q) >= 0;
   };
   var MP_BLOCKED_MSG = "That name isn't allowed in DASH Parkour. Pick another name to play.";
-  // [v1.9] Personal info and links in chat show as ### (on the sender's screen and
-  // everyone else's, also when an older or changed game sends them): web addresses
-  // and "something dot com", emails, phone numbers, @handles, street addresses, and
-  // the names of apps people use to move a chat somewhere else.
-  var CHAT_PRIVATE = [
-    /\b(?:https?:\/\/|www\.)\S+/gi,
-    /\b[\w.+-]+\s*(?:@|\(at\)|\[at\]|\s+at\s+)\s*[\w-]+\s*(?:\.|\(dot\)|\[dot\]|\s+dot\s+)\s*[a-z]{2,}\b/gi,
-    /\b[a-z0-9-]{2,}(?:\.|\s*\(dot\)\s*|\s*\[dot\]\s*|\s+dot\s+)(?:com|net|org|gg|io|co|me|tv|app|xyz|ly|us|uk|ca|link|site|online|info|be|gl|to|live|fun)\b(?:\/\S*)?/gi,
-    /(?:\+?\d[\s().-]*){10,}/g,
-    /\(?\b\d{3}\)?[\s.-]+\d{3}[\s.-]+\d{4}\b/g,
-    /\b\d{3}[\s.-]\d{4}\b/g,
-    /(^|\s)@[a-z0-9_.]{3,}/gi,
-    /\b\d{1,6}\s+(?:[a-z]+\s+){1,2}(?:street|avenue|ave|road|rd|drive|lane|ln|court|boulevard|blvd|circle|parkway|pkwy|highway|hwy|terrace)\b\.?/gi,
-    /\b(?:discord|snapchat|snap chat|instagram|tiktok|tik tok|whatsapp|whats app|telegram|kik|facebook|messenger)\b/gi
-  ];
-  var mpChatPrivate = function mpChatPrivate(text) {
-    var out = String(text);
-    for (var i = 0; i < CHAT_PRIVATE.length; i++) {
-      out = out.replace(CHAT_PRIVATE[i], function (m, lead) {
-        var keep = typeof lead === "string" && /^\s*$/.test(lead) ? lead : "";
-        return keep + m.slice(keep.length).replace(/\S/g, "#");
-      });
-    }
-    return out;
+  // [v1.1] [v1.9] The chat filter (bad words, links and personal info as ###) is in the
+  // shared multiplayer file, dk-multiplayer.js (DKMP.filter). Without it (it didn't load)
+  // there is no multiplayer, so nothing here needs it.
+  var DKF = window.DKMP ? window.DKMP.filter : {
+    load: function () {},
+    clean: function (s) {
+      return String(s == null ? "" : s);
+    },
+    cleanChat: function (who, s) {
+      return { text: String(s), line: null };
+    },
+    hidePrivate: function (s) {
+      return String(s);
+    },
+    HOMO: {}
   };
-  // [v1.9] The rules, shown before the first multiplayer game (and with /rules).
-  var MP_RULES_KEY = "dashparkour-mp-rules-1";
-  var MP_RULES_TEXT = "- Be kind: no bullying, hate, or rude or hurtful names.\n" + "- Keep your personal info private: never share your real name, age, school, address, phone number, email or social media.\n" + "- No links, and don't ask people to move to other apps or sites.\n" + "- Don't try to get around the chat filter.\n" + "- Moderators can remove or ban players who break these rules. See someone breaking them? Type /report and their name in chat.\n\n" + "Chat goes straight between players: the game's server never sees or saves it. The server keeps party and player names for its last 50 parties so moderators can sort out problems, and a random number for your device to count players and keep bans.\n\n" + "Under 13? Ask a parent before playing online. Chat can be turned off in Settings. Type /rules in chat to see this again.";
-  var mpRulesOk = function mpRulesOk() {
-    try {
-      return window.localStorage.getItem(MP_RULES_KEY) === "yes";
-    } catch (e) {
-      return !!MP.rulesOk;
+  var txtLoad = DKF.load;
+  var cleanText = DKF.clean;
+  var cleanChat = DKF.cleanChat;
+  var mpChatPrivate = DKF.hidePrivate;
+  var TXT_HOMO = DKF.HOMO; // (for the name checks)
+  // [2026-12-13] typing help for the chat and the fields (DKMP.typing). Without the shared
+  // file the fields still type (there's no chat without multiplayer).
+  var DKT = window.DKMP ? window.DKMP.typing : {
+    lineKey: function () {
+      return false;
+    },
+    remember: function () {},
+    fieldKey: function (v, k, o) {
+      v = String(v || "");
+      return k.key === "Backspace" ? v.slice(0, -1) : k.key.length === 1 && v.length < o.max && o.allow(k.key) ? v + k.key : v;
+    },
+    repeater: function () {
+      return { hold: function () {}, letGo: function () {}, held: function () {
+        return null;
+      } };
+    },
+    phoneBoxes: function (c) {
+      var isBox = function (el) {
+        return !!(el && el.getAttribute && el.getAttribute(c.attr));
+      };
+      return { boxes: {}, isBox: isBox, own: function () {
+        return false;
+      }, frame: function () {}, focus: function () {} };
     }
+  };
+  // [v1.9] The rules, shown before the first multiplayer game (and with /rules). Their text
+  // and whether this device agreed are in the shared file (DKMP.rules).
+  var MPR = window.DKMP ? window.DKMP.rules({ key: "dashparkour-mp-rules-1" }) : null;
+  var MP_RULES_TEXT = MPR ? MPR.text : "";
+  var mpRulesOk = function mpRulesOk() {
+    return MPR ? MPR.ok() : true; // (no shared file: no multiplayer, so no rules box either)
   };
   var mpShowRules = function mpShowRules(then, readOnly) {
     MP.focus = null;
@@ -55151,9 +55169,9 @@ function program() {
       keep: true,
       onYes: function () {
         MP.rulesOk = true;
-        try {
-          window.localStorage.setItem(MP_RULES_KEY, "yes");
-        } catch (e) {}
+        if (MPR) {
+          MPR.agree();
+        }
         MP.modal = null;
         if (then) {
           then();
@@ -55169,34 +55187,40 @@ function program() {
       }
     };
   };
-  var mpChatSeq = 0;
+  // The chat lines (MP.chatLines) are kept by the shared file (DKMP.chat): bad words,
+  // links and personal info as ###, also words split over several messages, and
+  // [2026-12-12] Digitsofpi and Kineto see players' lines as typed, to judge reports.
+  // ch: the Parkour Champion badge; dv: "dev" or "helper" (the name's tag).
+  var MPCHAT = window.DKMP ? window.DKMP.chat({
+    state: MP,
+    net: {
+      broadcast: function (m) {
+        mpBroadcast(m);
+      }
+    },
+    max: 120, // [v1.7] (more to scroll back through)
+    seesRaw: function () {
+      return admOn() || !!dkStaff() && dkStaff().role === "dev";
+    },
+    me: function () {
+      return {
+        name: mpMyName(MP.players[MP.myId] ? MP.players[MP.myId].name : "me"),
+        color: mpMyColor(),
+        extra: { ch: !!achievementStates.parkourChampion, dv: mpMyTag() || "" }
+      };
+    },
+    enabled: function () {
+      return mpChatOn(); // (Multiplayer Chat can be off in the settings)
+    },
+    say: function (t) {
+      mpChatLine("", t, -1);
+    }
+  }) : null;
   var mpChatLine = function mpChatLine(name, text, colorIdx, ch, dv) {
-    var raw = String(text).slice(0, 200);
-    if (name) {
-      raw = mpChatPrivate(raw); // [v1.9]
-    }
-    // [v1.1] bad words show as ###, also when split over several messages
-    var C = name ? cleanChat(name + "|" + colorIdx, raw) : { text: cleanText(raw), line: null };
-    // [2026-12-12] Digitsofpi and Kineto see players' lines as typed (no ### for bad words), to
-    // judge reports; everyone else still sees them filtered. (Links and personal info are taken
-    // out in the sender's game, so nobody gets those.)
-    var devSees = !!name && (admOn() || !!dkStaff() && dkStaff().role === "dev");
-    var row = {
-      n: cleanText(name),
-      x: devSees ? raw : C.text,
-      raw: name ? raw : "", // [2026-12-09] (as typed: for /report)
-      c: colorIdx,
-      ch: !!ch,
-      dv: dv || "",
-      k: ++mpChatSeq, // [2026-12-09] (each line's own: its alive name moves on its own)
-      t: 0
-    };
-    if (C.line) {
-      C.line.ref = row;
-    }
-    MP.chatLines.push(row);
-    if (MP.chatLines.length > 120) { // [v1.7] (more to scroll back through)
-      MP.chatLines.shift();
+    if (MPCHAT) {
+      MPCHAT.line(name, text, colorIdx, { ch: !!ch, dv: dv || "" });
+    } else {
+      MP.chatLines.push({ n: String(name || ""), x: String(text).slice(0, 200), raw: "", c: colorIdx, ch: !!ch, dv: dv || "", k: MP.chatLines.length + 1, t: 0 });
     }
   };
   // [v1.3] tells new players how to chat (it waits on the menu screen, where chat is
@@ -58436,10 +58460,9 @@ function program() {
         return;
       case "chat":
         pl = MP.players[m.id];
-        if (!mpChatOn()) {
+        if (!MPCHAT || !MPCHAT.receive(m, pl, { ch: !!(pl && pl.st && pl.st.ch), dv: mpTagOf(pl) || "" })) {
           return; // Multiplayer Chat is off in the settings
         }
-        mpChatLine(pl ? pl.name : "?", m.x, pl ? pl.color : 0, pl && pl.st && pl.st.ch, mpTagOf(pl));
         sfx("chat"); // [v1.1] sound
         return;
       case "gate":
@@ -58755,196 +58778,82 @@ function program() {
     }, 400);
     mpChatLine("", name + (byMod ? " was removed by a moderator" : " was removed by the host"), -1);
   };
-  // [v1.1] secret commands for Digitsofpi and Kineto:
-  //   /kick NAME   out of this game
-  //   /ban NAME    [v1.11] out of this game, and on the website their D&K account goes:
-  //                its username (never usable again) and all its times. Their Wi-Fi and
-  //                device aren't blocked.
-  //   /unban NAME  the username can be used again (and an old multiplayer ban ends)
-  //   /report NAME [2026-12-09] (helpers too) their chat lines to Digits and Kineto
-  // [2026-12-12] the commands' names (a line after the / that opened the chat starting with one
-  // of these is that command), and /commands: the ones this player can use
-  var MP_CMD_RE = /^(rules|commands|help|report|bugreport|kick|ban|tempban|unban|spec|spectate)(\s|$)/i;
-  var mpCommandList = function mpCommandList() {
-    var dev = admOn(),
-      hl = !dev && helperOn();
-    var L = ["/rules: the multiplayer rules", "/commands: this list", "/report NAME: send a player's chat to Digits and Kineto", "/bugreport: tell Digits and Kineto about a bug"];
-    if (dev || hl) {
-      L.push("/kick NAME: take a player out of this party");
-    }
-    if (dev) {
-      L.push("/ban NAME: delete their D&K account and its times (the name can't be used again)", "/tempban NAME SECONDS: lock their account for that long (times kept)", "/unban NAME: end a ban or a temp ban", "/spec: spectate (or stop)", "Number keys 1 to 0 (and -): the admin tools, in a level");
-    }
-    mpChatLine("", (dev ? "Developer" : hl ? "Helper" : "Your") + " commands:", -1);
-    L.forEach(function (ln) {
-      mpChatLine("", ln, -1);
-    });
-  };
-  var mpCommand = function mpCommand(msg) {
-    if (/^\/(commands|help)\s*$/i.test(msg)) {
-      mpCommandList();
-      return true;
-    }
-    if (/^\/bugreport\b/i.test(msg)) {
-      if (!dkModOn() || !dkAcctKey()) {
-        mpChatLine("", dkModOn() ? "Sign in to your D&K account to report a bug." : "Bug reports need the D&K accounts (this game on the website).", -1);
-        return true;
+  // [v1.1] Chat commands (in the shared file, DKMP.commands): /rules, /commands, /report
+  // NAME, /bugreport; helpers /kick; Digitsofpi and Kineto /kick, /ban (their D&K account
+  // goes: the username can never be used again, and all its times), /tempban NAME SECONDS,
+  // /unban. DASH adds /spec and the number keys' line. The accounts (DKMP.accounts) are
+  // the website's (dk-scores.js); the servers check who is asking.
+  var MPACC = window.DKMP ? window.DKMP.accounts({
+    game: "dash",
+    server: {
+      fetch: function (method, path, body) {
+        return srvFetch(method, path, body);
       }
-      MP.chatOpen = false;
-      dashBugBox(msg.replace(/^\/bugreport\b\s*/i, ""));
-      return true;
     }
-    if (/^\/rules\s*$/i.test(msg)) {
+  }) : null;
+  var MPCMD = MPCHAT && MPACC ? window.DKMP.commands({
+    chat: MPCHAT,
+    accounts: MPACC,
+    rules: MPR,
+    say: function (t) {
+      mpChatLine("", t, -1);
+    },
+    toast: function (t) {
+      mpToast(t);
+    },
+    players: function () {
+      return MP.players;
+    },
+    myId: function () {
+      return MP.myId;
+    },
+    isHost: function () {
+      return MP.isHost;
+    },
+    dev: function () {
+      return admOn();
+    },
+    helper: function () {
+      return helperOn();
+    },
+    serverOn: function () {
+      return mpServerOn();
+    },
+    partyId: function () {
+      return SRVN.partyId();
+    },
+    showRules: function () {
       if (scene === "Multiplayer") {
         mpShowRules(null, true); // [v1.9]
-      } else {
-        // [2026-12-10] in a level the rules box isn't drawn (it only is on the multiplayer
-        // screen), so /rules did nothing there: they go in the chat
-        // (a sentence a line: a chat line stops at 200 characters)
-        MP_RULES_TEXT.split("\n").forEach(function (ln) {
-          (ln.match(/[^.?!]+[.?!]*\s*/g) || []).forEach(function (bit) {
-            if (bit.replace(/\s+/g, "")) {
-              mpChatLine("", bit.replace(/\s+$/, ""), -1);
-            }
-          });
-        });
-      }
-      return true;
-    }
-    if (/^\/spec(tate)?\s*$/i.test(msg) && admOn()) {
-      mpDevSpectate(!ADM.spectate); // [v1.4]
-      return true;
-    }
-    // [2026-12-09] /report NAME: the player's name and what they wrote in this chat go to
-    // Digits and Kineto, who can ban them ([2026-12-10] everyone signed in, not only helpers)
-    var rp = /^\/report\b\s*(.*)$/i.exec(msg);
-    if (rp) {
-      if (!dkModOn() || !dkAcctKey()) {
-        mpChatLine("", dkModOn() ? "Sign in to your D&K account to report someone." : "Reports need the D&K accounts (this game on the website).", -1);
         return true;
       }
-      var rname = rp[1].replace(/^\s+|\s+$/g, "").slice(0, 16);
-      if (!rname) {
-        mpChatLine("", "Type /report and the player's name.", -1);
-        return true;
+      return false; // [2026-12-10] (in a level the rules box isn't drawn: they go in the chat)
+    },
+    bugBox: function (text) {
+      MP.chatOpen = false;
+      dashBugBox(text);
+    },
+    kick: function (pl, byMod) {
+      if (byMod) {
+        pl.modKick = true;
       }
-      var rt = null;
-      for (var rk in MP.players) {
-        if (MP.players[rk] && String(MP.players[rk].name).toLowerCase() === rname.toLowerCase()) {
-          rt = MP.players[rk];
-        }
+      mpKick(pl.id);
+    },
+    extraWords: ["spec", "spectate"],
+    extra: [{
+      re: /^\/spec(tate)?\s*$/i,
+      ok: function () {
+        return admOn();
+      },
+      run: function () {
+        mpDevSpectate(!ADM.spectate); // [v1.4]
       }
-      if (rt && rt.id === MP.myId) {
-        mpChatLine("", "That's you!", -1);
-        return true;
-      }
-      var rlc = cleanText(rt ? rt.name : rname).toLowerCase(),
-        said = [];
-      for (var ri = 0; ri < MP.chatLines.length; ri++) {
-        var RL = MP.chatLines[ri];
-        if (RL.n && RL.n.toLowerCase() === rlc) {
-          said.push(RL.raw || RL.x);
-        }
-      }
-      window.DKScores.call("/report", {
-        name: srvTxt(rt ? rt.name : rname),
-        lines: said.slice(-40),
-        party: typeof SRV !== "undefined" && (SRV.party ? SRV.party.id : SRV.joinedParty) || ""
-      }).then(function (j) {
-        mpChatLine("", j.text || "Reported.", -1);
-      }, function (e) {
-        mpChatLine("", e && e.error || "That didn't work.", -1);
-      });
-      return true;
-    }
-    var m = /^\/(kick|ban|unban|tempban)\b\s*(.*)$/i.exec(msg);
-    if (!m) {
-      if (/^\/[a-z]+(\s|$)/i.test(msg)) {
-        mpChatLine("", "Unknown command. Type /commands to see them.", -1); // [2026-12-12]
-        return true;
-      }
-      return false;
-    }
-    // [v1.12] helpers: /kick only ([2026-12-09] and /report)
-    if (!admOn() && !(helperOn() && m[1].toLowerCase() === "kick")) {
-      mpChatLine("", helperOn() ? "Helpers can /kick and /report, nothing else." : "Unknown command.", -1);
-      return true;
-    }
-    var cmd = m[1].toLowerCase(),
-      name = m[2].replace(/^\s+|\s+$/g, "").slice(0, 16),
-      secs = 0;
-    if (cmd === "tempban") {
-      // [2026-12-12] /tempban NAME SECONDS (Digits and Kineto; needs the D&K accounts)
-      var tb = /^(.+?)\s+(\d+)\s*$/.exec(m[2].replace(/^\s+|\s+$/g, ""));
-      if (!tb || !dkModOn()) {
-        mpChatLine("", dkModOn() ? "Type /tempban, the player's name and how many seconds (/tempban NAME 600)." : "Temp bans need the D&K accounts (this game on the website).", -1);
-        return true;
-      }
-      name = tb[1].slice(0, 16);
-      secs = +tb[2];
-    }
-    if (!name) {
-      mpChatLine("", "Type /" + cmd + " and the player's name.", -1);
-      return true;
-    }
-    var target = null;
-    for (var k in MP.players) {
-      if (MP.players[k] && String(MP.players[k].name).toLowerCase() === name.toLowerCase()) {
-        target = MP.players[k];
-      }
-    }
-    if (target && target.id === MP.myId) {
-      mpChatLine("", "That's you!", -1);
-      return true;
-    }
-    var onServer = mpServerOn() && (SRV.party || SRV.joinedParty);
-    if ((cmd === "ban" || cmd === "tempban") && dkModOn()) {
-      // their account, then out of this game (if they're in it). ([2026-12-12] only once the
-      // account is banned: a name with no account isn't kicked, it gets "There's no D&K
-      // account called ...")
-      dkModAccount(cmd, target ? target.name : name, function () {
-        if (target && MP.players[target.id] && MP.isHost) {
-          target.modKick = true;
-          mpKick(target.id);
-        } else if (target && MP.players[target.id] && onServer) {
-          srvAdmin("kick", target.name);
-        }
-      }, secs);
-      return true;
-    }
-    if (cmd === "unban" && dkModOn()) {
-      dkModAccount("unban", name);
-      if (mpServerOn()) {
-        srvAdmin("unban", name, true); // (bans from before [v1.11] blocked the Wi-Fi)
-      }
-      return true;
-    }
-    if (cmd === "unban" || cmd === "ban" || onServer && !MP.isHost) {
-      if (!mpServerOn()) {
-        mpChatLine("", "Bans need server mode (the party list).", -1);
-        if (cmd === "ban" && target && MP.isHost) {
-          mpKick(target.id);
-        }
-        return true;
-      }
-      if (cmd !== "unban" && !onServer) {
-        mpChatLine("", "Join or host a party from the party list first.", -1);
-        return true;
-      }
-      srvAdmin(cmd, target ? target.name : name);
-      return true;
-    }
-    // /kick in a game you host: right away
-    if (!target) {
-      mpChatLine("", "No player called " + name + " here.", -1);
-    } else if (MP.isHost) {
-      target.modKick = true;
-      mpKick(target.id);
-    } else {
-      mpChatLine("", "Only the host can kick in a game made with codes.", -1);
-    }
-    return true;
-  };
+    }],
+    devHelp: ["/spec: spectate (or stop)", "Number keys 1 to 0 (and -): the admin tools, in a level"]
+  }) : null;
+  if (MPCHAT && MPCMD) {
+    MPCHAT.useCommands(MPCMD);
+  }
   var mpDropLink = function mpDropLink(id) {
     if (typeof SRV !== "undefined" && SRV.party) {
       SRV.lastBeat = 0; // [v1.5] tell the party list straight away that they left
@@ -61864,7 +61773,7 @@ function program() {
       // [2026-12-12] (typing in a box over the game, like /bugreport's)
       // [2026-12-13] but not the game's own hidden boxes (phones type chat and fields into
       // those): Enter there sends the chat, and skipping them broke chat on phones
-      if (e.target && e.target.closest && e.target.closest("[data-dash-box]") && !(mobileIsBox(e.target) && MOBILE.boxes[e.target.getAttribute("data-dash-box")] === e.target)) {
+      if (e.target && e.target.closest && e.target.closest("[data-dash-box]") && !MBOX.own(e.target)) {
         return;
       }
       if (e.key === "Tab" && MP.active && !typing() && !loading) {
@@ -61933,39 +61842,21 @@ function program() {
       } else if (e.key === "Enter") {
         if (MP.chatOpen) {
           var msg = MP.chatText.replace(/^\s+|\s+$/g, "");
-          if (msg) {
-            // [v1.7] what you sent comes back with Up (commands too)
-            MP.chatHist = MP.chatHist || [];
-            if (MP.chatHist[MP.chatHist.length - 1] !== msg) {
-              MP.chatHist.push(msg);
-              if (MP.chatHist.length > 30) {
-                MP.chatHist.shift();
-              }
-            }
-          }
+          // [v1.7] what you sent comes back with Up (commands too)
+          var hst = { hist: MP.chatHist };
+          DKT.remember(hst, msg);
+          MP.chatHist = hst.hist;
           MP.chatHistI = -1;
           MP.chatCur = undefined;
           MP.chatScroll = 0;
           // [2026-12-12] / opens the chat without typing the /, so "/rules" came out as "rules"
-          // (a chat message): after that /, a line starting with a command's name is that command
-          if (msg && MP.chatSlash && msg.charAt(0) !== "/" && MP_CMD_RE.test(msg)) {
-            msg = "/" + msg;
-          }
+          // (a chat message): after that /, a line starting with a command's name is that
+          // command. Then a /command runs, links and personal info become ###, and the rest
+          // goes to everyone (the shared file's chat.send).
+          var slashed = MP.chatSlash;
           MP.chatSlash = false;
-          if (msg && mpCommand(msg)) {
-            msg = ""; // [v1.1] a /command, not a chat message
-          }
-          if (msg && mpChatPrivate(msg) !== msg) {
-            msg = mpChatPrivate(msg); // [v1.9]
-            mpChatLine("", "Links and personal info (phone numbers, emails, addresses, other apps) can't be shared in chat.", -1);
-          }
-          if (msg) {
-            mpChatLine(mpMyName(MP.players[MP.myId] ? MP.players[MP.myId].name : "me"), msg, mpMyColor(), achievementStates.parkourChampion, mpMyTag());
-            mpBroadcast({
-              t: "chat",
-              id: MP.myId,
-              x: msg
-            });
+          if (msg && MPCHAT) {
+            MPCHAT.send(msg, slashed);
           }
           MP.chatOpen = false;
         } else if ((target === "pass" || target === "name" && MP.modal && MP.modal.nameAsk) && MP.modal && MP.modal.onYes) {
@@ -61988,7 +61879,8 @@ function program() {
       }
       e.preventDefault();
     }, true);
-    // One key's worth of typing into the chat or the field being typed in.
+    // One key's worth of typing into the chat or the field being typed in. (The editing
+    // is the shared file's typing help, DKMP.typing.)
     var editKey = function editKey(k) {
       var target = MP.chatOpen ? "chat" : MP.focus;
       if (!target) {
@@ -61997,150 +61889,48 @@ function program() {
       if (target === "chat") {
         return chatKey(k);
       }
-      var val = String((target === "chat" ? MP.chatText : MP.fields[target]) || "");
-      var maxLen = target === "name" || target === "invq" ? 16 : target === "chat" ? 200 : target === "pass" ? 24 : 200;
-      var code = target === "invite" || target === "reply";
-      var before = val;
-      if (k.key === "Backspace") {
-        if (code) {
-          val = val.replace(/[^0-9a-z]/gi, ""); // the dashes come back by themselves
+      var before = String(MP.fields[target] || "");
+      var val = DKT.fieldKey(before, k, {
+        max: target === "name" || target === "invq" ? 16 : target === "pass" ? 24 : 200,
+        code: target === "invite" || target === "reply",
+        format: mpFormatCode,
+        allow: function (ch) {
+          return mpArcSafe(ch) === ch; // ([v1.1] fields are drawn in ArcDash: only letters it has can be typed)
         }
-        if (k.line) {
-          val = "";
-        } else if (k.word) {
-          // spaces before the cursor, then one word (or one run of punctuation)
-          val = val.replace(/\s+$/, "");
-          val = code ? val.slice(0, -4) : val.replace(/([A-Za-z0-9_\u00c0-\uffff]+|[^A-Za-z0-9_\u00c0-\uffff\s]+)$/, "");
-        } else {
-          val = val.slice(0, -1);
-        }
-      } else if (k.key.length === 1 && val.length < maxLen && (target === "chat" || mpArcSafe(k.key) === k.key)) {
-        val += k.key; // ([v1.1] fields are drawn in ArcDash: only letters it has can be typed)
-      }
-      if (code) {
-        val = mpFormatCode(val);
-      }
-      if (target === "chat") {
-        MP.chatText = val;
-      } else {
-        MP.fields[target] = val;
-        if (target === "name") {
-          try {
-            window.localStorage.setItem("dashparkour-mp-name", val);
-          } catch (err) {}
-        }
+      });
+      MP.fields[target] = val;
+      if (target === "name") {
+        try {
+          window.localStorage.setItem("dashparkour-mp-name", val);
+        } catch (err) {}
       }
       return val !== before;
     };
     // [v1.7] The chat line has a cursor (MP.chatCur, undefined: at the end), and
     // Up / Down go through what you sent (MP.chatHist; MP.chatHistI -1: what you
     // were typing, kept in MP.chatDraft).
-    var chatWordLeft = function (t, i) {
-      while (i > 0 && /\s/.test(t.charAt(i - 1))) {
-        i--;
-      }
-      while (i > 0 && !/\s/.test(t.charAt(i - 1))) {
-        i--;
-      }
-      return i;
-    };
-    var chatWordRight = function (t, i) {
-      while (i < t.length && /\s/.test(t.charAt(i))) {
-        i++;
-      }
-      while (i < t.length && !/\s/.test(t.charAt(i))) {
-        i++;
-      }
-      return i;
-    };
     var chatKey = function chatKey(k) {
-      var t = String(MP.chatText || ""),
-        before = t;
-      var c = MP.chatCur === undefined ? t.length : __p.constrain(MP.chatCur, 0, t.length);
-      var hist = MP.chatHist || [];
-      if (MP.chatHistI === undefined) {
-        MP.chatHistI = -1;
-      }
-      switch (k.key) {
-        case "ArrowLeft":
-          c = k.line ? 0 : k.word ? chatWordLeft(t, c) : __p.max(0, c - 1);
-          break;
-        case "ArrowRight":
-          c = k.line ? t.length : k.word ? chatWordRight(t, c) : __p.min(t.length, c + 1);
-          break;
-        case "Home":
-          c = 0;
-          break;
-        case "End":
-          c = t.length;
-          break;
-        case "Delete":
-          t = t.slice(0, c) + t.slice(k.word ? chatWordRight(t, c) : c + 1);
-          break;
-        case "Backspace":
-          var from = k.line ? 0 : k.word ? chatWordLeft(t, c) : __p.max(0, c - 1);
-          t = t.slice(0, from) + t.slice(c);
-          c = from;
-          break;
-        case "ArrowUp":
-        case "ArrowDown":
-          var up = k.key === "ArrowUp";
-          var ni = MP.chatHistI + (up ? 1 : -1);
-          if (ni >= hist.length || ni < -1) {
-            break;
-          }
-          if (MP.chatHistI === -1) {
-            MP.chatDraft = t;
-          }
-          MP.chatHistI = ni;
-          t = ni === -1 ? MP.chatDraft || "" : hist[hist.length - 1 - ni];
-          c = t.length;
-          break;
-        case "PageUp":
-        case "PageDown":
-          MP.chatScroll = __p.max(0, (MP.chatScroll || 0) + (k.key === "PageUp" ? 6 : -6));
-          break;
-        default:
-          if (k.key.length === 1 && t.length < 200) {
-            t = t.slice(0, c) + k.key + t.slice(c);
-            c++;
-          }
-      }
-      MP.chatText = t;
-      MP.chatCur = c >= t.length ? undefined : c;
-      return t !== before;
+      var st = { text: MP.chatText, cur: MP.chatCur, hist: MP.chatHist, histI: MP.chatHistI, draft: MP.chatDraft, scroll: MP.chatScroll };
+      var changed = DKT.lineKey(st, k, 200);
+      MP.chatText = st.text;
+      MP.chatCur = st.cur;
+      MP.chatHistI = st.histI;
+      MP.chatDraft = st.draft;
+      MP.chatScroll = st.scroll;
+      return changed;
     };
     // [v1.4] A held key repeats: after 0.42 s, then 25 times a second, until it is
     // let go, the typing stops or another key is pressed.
-    var held = null;
-    var letGoKey = function letGoKey() {
-      if (held) {
-        clearTimeout(held.timer);
-        held = null;
+    var keyRep = DKT.repeater({
+      target: function () {
+        return typing() ? MP.chatOpen ? "chat" : MP.focus : null;
+      },
+      run: function (k) {
+        editKey(k);
       }
-    };
-    var holdKey = function holdKey(code, k) {
-      letGoKey();
-      var h = held = {
-        code: code,
-        k: k,
-        target: MP.chatOpen ? "chat" : MP.focus
-      };
-      var again = function () {
-        if (held !== h) {
-          return;
-        }
-        if (!typing() || (MP.chatOpen ? "chat" : MP.focus) !== h.target) {
-          letGoKey();
-          return;
-        }
-        editKey(h.k);
-        h.timer = setTimeout(again, 40);
-      };
-      h.timer = setTimeout(again, 420);
-    };
-    window.addEventListener("blur", letGoKey);
-    document.addEventListener("visibilitychange", letGoKey);
+    });
+    var holdKey = keyRep.hold;
+    var letGoKey = keyRep.letGo;
     var lastTouchAt = 0;
     window.addEventListener("touchstart", function () {
       lastTouchAt = Date.now();
@@ -62176,6 +61966,7 @@ function program() {
       }
     }, true);
     window.addEventListener("keyup", function (e) {
+      var held = keyRep.held();
       if (held && (e.code === held.code || e.key === "Control" || e.key === "Alt" || e.key === "Meta")) {
         letGoKey(); // [v1.4] the held key (or Ctrl for a held Ctrl+Backspace) was let go
       }
@@ -63611,52 +63402,40 @@ function program() {
   var mobileFieldMax = function mobileFieldMax(t) {
     return t === "name" ? 16 : t === "pass" ? 24 : 200;
   };
-  MOBILE.boxes = {}; // field key (or "chat") -> <input>
-  var mobileIsBox = function mobileIsBox(el) {
-    return !!(el && el.getAttribute && el.getAttribute("data-dash-box"));
-  };
-  window.__dashIsBox = mobileIsBox;
   // what a box types into: "chat" or a field key
   var mobileBoxValue = function mobileBoxValue(key) {
     return key === "chat" ? MP.chatText || "" : MP.fields[key] || "";
   };
-  var mobileBoxEl = function mobileBoxEl(key) {
-    if (MOBILE.boxes[key]) {
-      return MOBILE.boxes[key];
-    }
-    var el = document.createElement("input");
-    el.type = "text";
-    el.setAttribute("data-dash-box", key);
-    el.setAttribute("autocomplete", "off");
-    el.setAttribute("autocapitalize", key === "name" || key === "chat" || key === "pname" ? "sentences" : "off");
-    el.setAttribute("autocorrect", "off");
-    el.setAttribute("spellcheck", "false");
-    el.setAttribute("enterkeyhint", key === "chat" ? "send" : "done");
-    el.setAttribute("aria-label", key === "chat" ? "Chat" : key);
-    // invisible, but a real box the finger can land on (16px text: no zooming in)
-    el.style.cssText = "position:fixed;left:-9999px;top:0;width:10px;height:10px;margin:0;padding:0;border:0;outline:0;" + "opacity:0;background:transparent;color:transparent;caret-color:transparent;font-size:16px;z-index:20;" + "-webkit-user-select:text;user-select:text;-webkit-tap-highlight-color:rgba(0,0,0,0);";
-    el.addEventListener("focus", function () {
-      MOBILE.focusAt = __p.millis();
-      window.__dashKeyboardOpen = !!(MOBILE.coarse || mobileOn());
-      if (window.__dashKeyboardOpen) {
-        // [v1.9] the page keeps its height while the keyboard is up. It used to shrink to
-        // the space above the keyboard, and the game (centred in it: a square in portrait)
-        // moved up with it. (interactive-widget=resizes-visual does this on Android too.)
-        if (!document.body.style.height) {
-          var keepH = document.documentElement.clientHeight || window.innerHeight;
-          document.documentElement.style.height = document.body.style.height = keepH + "px";
-        }
-        el.style.top = "2px"; // (right away, before the phone decides to scroll to it)
-        el.__dashAt = "";
-        if (!window.__dashNoScroll) {
-          window.__dashNoScroll = true;
-          window.addEventListener("scroll", function () {
-            if (window.__dashKeyboardOpen && (window.scrollY || window.scrollX)) {
-              window.scrollTo(0, 0);
-            }
-          });
-        }
+  // [2026-12-13] the boxes themselves (made, laid over the game, the page held still while
+  // the keyboard is up) are the shared file's typing help, DKMP.typing.phoneBoxes
+  var MBOX = DKT.phoneBoxes({
+    attr: "data-dash-box",
+    // screen units -> page pixels, for laying a box over something drawn
+    toPage: function (x, y, w, h) {
+      var r = __p.externals.canvas.getBoundingClientRect();
+      var k = __p.max(1, r.height) / 600;
+      return { left: r.left + (x + widePad) * k, top: r.top + y * k, width: w * k, height: h * k };
+    },
+    value: mobileBoxValue,
+    keyboard: function () {
+      return !!(MOBILE.coarse || mobileOn());
+    },
+    keyboardSet: function (on) {
+      window.__dashKeyboardOpen = on;
+    },
+    keyboardGone: function () {
+      if (window.__dashWideResize) {
+        window.__dashWideResize();
       }
+    },
+    boxAttrs: function (key) {
+      return {
+        autocapitalize: key === "name" || key === "chat" || key === "pname" ? "sentences" : "off",
+        enterkeyhint: key === "chat" ? "send" : "done",
+        label: key === "chat" ? "Chat" : key
+      };
+    },
+    focus: function (key) {
       if (key === "chat") {
         if (!MP.chatOpen) {
           MP.chatOpen = true;
@@ -63670,9 +63449,8 @@ function program() {
         MP.focus = key;
         MP.focusSeen = true; // (so the next frame doesn't drop it before the field is drawn focused)
       }
-      el.value = mobileBoxValue(key);
-    });
-    el.addEventListener("input", function () {
+    },
+    input: function (key, el) {
       var v = String(el.value).replace(/[\r\n]+/g, " ");
       if (key !== "chat" && mpArcSafe(v) !== v) {
         v = mpArcSafe(v); // [v1.1] only letters the ArcDash font has
@@ -63692,22 +63470,10 @@ function program() {
           } catch (err) {}
         }
       }
-    });
-    el.addEventListener("blur", function () {
-      if (window.__dashKeyboardOpen) {
-        window.__dashKeyboardOpen = false;
-        setTimeout(function () {
-          if (!window.__dashKeyboardOpen) {
-            document.documentElement.style.height = document.body.style.height = ""; // [v1.9]
-            window.scrollTo(0, 0);
-            if (window.__dashWideResize) {
-              window.__dashWideResize();
-            }
-          }
-        }, 350); // (after the keyboard has gone)
-      }
-      // the keyboard was put away: stop typing there (chat stays open if it has text)
-      if (__p.millis() - (MOBILE.focusAt || 0) < 300) {
+    },
+    // the keyboard was put away: stop typing there (chat stays open if it has text)
+    blur: function (key, el, early) {
+      if (early) {
         return;
       }
       if (key === "chat") {
@@ -63717,40 +63483,11 @@ function program() {
       } else if (MP.focus === key) {
         MP.focus = null;
       }
-    });
-    document.body.appendChild(el);
-    MOBILE.boxes[key] = el;
-    return el;
-  };
-  // screen units -> page pixels, for laying a box over something drawn
-  var mobilePlace = function mobilePlace(el, x, y, w, h) {
-    var r = __p.externals.canvas.getBoundingClientRect();
-    var k = __p.max(1, r.height) / 600;
-    var top = __p.round(r.top + y * k);
-    if (window.__dashKeyboardOpen && document.activeElement === el) {
-      // [v1.10] the box being typed in (invisible) waits at the top of the
-      // screen, so the phone doesn't scroll the game up to show it
-      top = __p.round(window.visualViewport ? window.visualViewport.offsetTop + 2 : 2);
     }
-    var css = "left:" + __p.round(r.left + (x + widePad) * k) + "px;top:" + top + "px;width:" + __p.max(8, __p.round(w * k)) + "px;height:" + __p.max(8, __p.round(h * k)) + "px;";
-    if (el.__dashAt !== css) {
-      el.__dashAt = css;
-      el.style.left = __p.round(r.left + (x + widePad) * k) + "px";
-      el.style.top = top + "px";
-      el.style.width = __p.max(8, __p.round(w * k)) + "px";
-      el.style.height = __p.max(8, __p.round(h * k)) + "px";
-    }
-    el.style.display = "block";
-  };
-  var mobileHideBox = function mobileHideBox(el) {
-    if (document.activeElement === el) {
-      el.blur();
-    }
-    if (el.style.display !== "none") {
-      el.style.display = "none";
-      el.__dashAt = "";
-    }
-  };
+  });
+  MOBILE.boxes = MBOX.boxes; // field key (or "chat") -> <input>
+  var mobileIsBox = MBOX.isBox;
+  window.__dashIsBox = mobileIsBox;
   // where the chat box goes: over the chat bar while chat is open, over the CHAT button otherwise
   var mobileChatBoxRect = function mobileChatBoxRect() {
     if (MP.chatOpen) {
@@ -63763,14 +63500,7 @@ function program() {
   };
   // compatibility: older code asks for the keyboard on a target this way
   var mobileFocusProxy = function mobileFocusProxy(target) {
-    var el = MOBILE.boxes[target];
-    if (!el || document.activeElement === el) {
-      return;
-    }
-    MOBILE.focusAt = __p.millis();
-    try {
-      el.focus();
-    } catch (e) {}
+    MBOX.focus(target);
   };
   // which text field is under a tap (fields remember where they were drawn)
   var mobileFieldAt = function mobileFieldAt(wx, wy) {
@@ -63806,31 +63536,13 @@ function program() {
         want.chat = cr;
       }
     }
-    for (var k in want) {
-      var el = mobileBoxEl(k);
-      var t = want[k].masked ? "password" : "text";
-      if (el.type !== t) {
-        el.type = t;
-      }
-      mobilePlace(el, want[k].x, want[k].y, want[k].w, want[k].h);
-    }
-    for (var b in MOBILE.boxes) {
-      if (!want[b]) {
-        mobileHideBox(MOBILE.boxes[b]);
-      }
-    }
-    // a box that is no longer being typed in lets go (that puts the keyboard away)
-    var act = document.activeElement;
-    // (only the game's own hidden boxes: the save code panel's box is a real one)
-    if (mobileIsBox(act) && MOBILE.boxes[act.getAttribute("data-dash-box")] === act) {
-      var ak = act.getAttribute("data-dash-box");
-      var typingThere = ak === "chat" ? MP.chatOpen : MP.focus === ak;
-      if (!typingThere && __p.millis() - (MOBILE.focusAt || 0) > 300) {
-        act.blur();
-      } else if (typingThere && act.value !== mobileBoxValue(ak) && !(ak === "invite" || ak === "reply")) {
-        act.value = mobileBoxValue(ak); // changed by the game (a paste, Enter...)
-      }
-    }
+    // a box that is no longer being typed in lets go (that puts the keyboard away); one
+    // being typed in follows what the game changed (a paste, Enter...), but not a code's
+    MBOX.frame(want, function (ak) {
+      return ak === "chat" ? MP.chatOpen : MP.focus === ak;
+    }, function (ak) {
+      return !(ak === "invite" || ak === "reply");
+    });
   };
   // touch screens get the boxes even with Mobile Controls off
   try {
@@ -64939,49 +64651,8 @@ function program() {
   var dkModOn = function dkModOn() {
     return !!(window.DKScores && window.DKScores.call);
   };
-  var dkModAccount = function dkModAccount(action, name, then, secs) {
-    var key = srvModKey();
-    if (!key) {
-      srvAskModKey("to /" + action, function () {
-        dkModAccount(action, name, then, secs);
-      });
-      return;
-    }
-    window.DKScores.call("/" + action, { name: srvTxt(name), secs: secs || undefined }).then(function (j) {
-      mpChatLine("", j.text || "Done.", -1);
-      if (then) {
-        then(); // [2026-12-12] (done: now out of the party)
-      }
-    }, function (e) {
-      mpChatLine("", e && e.error || "That didn't work.", -1);
-    });
-  };
-  // ([2026-12-12] quiet: only says something if there was an old ban to end, since the
-  // account's unban already answered)
-  var srvAdmin = function srvAdmin(action, name, quiet) {
-    var key = srvModKey();
-    if (!key) {
-      srvAskModKey("to /" + action, function () {
-        srvAdmin(action, name, quiet);
-      });
-      return;
-    }
-    var party = SRV.party ? SRV.party.id : SRV.joinedParty || "";
-    srvFetch("POST", "/api/admin", {
-      key: key,
-      action: action,
-      party: party,
-      name: srvTxt(name)
-    }).then(function (r) {
-      if (!(quiet && /^Nobody called/.test(r.text || ""))) {
-        mpChatLine("", r.text || "Done.", -1);
-      }
-    }, function (e) {
-      if (!quiet) {
-        mpChatLine("", e.message, -1);
-      }
-    });
-  };
+  // (/ban, /tempban and /unban's calls to the D&K accounts and the party server are in
+  // the shared file's commands: DKMP.commands)
   // [v1.5] Every game on the website checks in every 15 s (for the server's stats:
   // how many play, when), and hears about a developer's invite that way.
   var srvSkinName = function srvSkinName() {
@@ -65535,309 +65206,7 @@ function program() {
     }
   };
 
-  // ===================================================================
-  // [v1.1] CHAT AND NAME FILTER
-  // Bad words in chat, player names and party names are shown as #####.
-  // Uses "obscenity" (a robust filter that also catches l33t speak, spacing
-  // tricks and look-alike letters), loaded from jsDelivr when multiplayer is
-  // first used, plus a stricter built-in list (below) that always runs too.
-  // ===================================================================
-  var TXT = {
-    lib: null,
-    loading: false,
-    cache: {},
-    cacheN: 0
-  };
-  var TXT_URL = "https://cdn.jsdelivr.net/npm/obscenity@0.4.6/+esm";
-  var txtLoad = function txtLoad() {
-    if (TXT.lib || TXT.loading) {
-      return;
-    }
-    TXT.loading = true;
-    try {
-      // (import() is written this way so the game's tools don't trip on it)
-      new Function("u", "return import(u)")(TXT_URL).then(function (m) {
-        var matcher = new m.RegExpMatcher(Object.assign({}, m.englishDataset.build(), m.englishRecommendedTransformers));
-        var censor = new m.TextCensor().setStrategy(m.fixedCharCensorStrategy("#"));
-        TXT.lib = {
-          clean: function (s) {
-            var found = matcher.getAllMatches(s);
-            return found.length ? censor.applyTo(s, found) : s;
-          }
-        };
-        TXT.cache = {};
-        TXT.cacheN = 0;
-      }, function () {
-        TXT.loading = false; // try again later
-      });
-    } catch (e) {
-      TXT.loading = false;
-    }
-  };
-  // The built-in list, used on top of the library (and alone until it loads).
-  // It is written in ROT13 (every letter moved 13 places) so the words don't
-  // show up as plain text in the program. To add a word, ROT13 it (any online
-  // ROT13 tool) and add it with a comma. A "*" before or after a word lets it
-  // be part of a longer word on that side ("*shpx*" = anywhere); without it only
-  // the whole word counts (so "class", "Dickens" or "grape" are left alone).
-  // Look-alike letters (0 for o, $ for s, 1 or ! for i...), repeated letters
-  // ("fuuuuck"), dots or dashes inside a word and spaced-out letters are all caught.
-  var TXT_LIST = "*shpx*,shx*,shd*,cuhpx*,cuhx*,spx*,sphx*,sxvat,sxa,sxva,sx,spxvat,rssvat,zbgures*,zbsb,fgsh," +
-    "tgsb,jgs,yzsnb,bzst,szy,*fuvg*,fug,fuvgr,ohyyfuvg*,*ovgpu*,ovngpu*,ovpu,ovgpurf,phag*," +
-    "*gjng*,*jnax*,*wvmm*,*qvyqb*,*cbea*,*avttre*,*avttn*,*snttbg*,*juber*,*fyhg*,nff,nmm,nefr," +
-    "qhzonff*,wnpxnff*,sngnff*,fznegnff*,onqnff*,nffubyr*,nefrubyr*,nffung*,nffjvcr*,nffpybja*," +
-    "xvffnff,qnza,qnzarq,qnzzvg,qnzavg,tbqqnza*,tbqqnz,uryy,uryyn,penc,penccl,cvff*,obyybpxf,ohttre," +
-    "cevpx,cevpxf,qvpx,qvpxf,qvpxurnq*,qvpxsnpr*,qvpxjnq*,pbpx,pbpxf,pbpxfhpx*,onfgneq*,qbhpur*," +
-    "wrexbss,wrex bss,wnpx bss,chffl,chffvrf,obbo,obbof,obbovrf,obbol,gvg,gvgf,gvggl,gvggvrf,avccyr*," +
-    "cravf*,intvan*,nahf,nany,pyvg,pyvgbevf,phz,phzf,phzzvat,phzfubg*,pernzcvr*,betnfz*,rerpgvba," +
-    "obare,obaref,frzra,ubeal,uragnv,zvys,gubg,gubgf,ubr,ubrf,fxnax*,fynt,fyntf,oybjwbo*,unaqwbo*," +
-    "evzwbo*,qrrcguebng*,ohggcyht*,ohggubyr*,znfgheong*,snc,snccvat,kkk,afsj,baylsnaf,cbeauho,ahqr," +
-    "ahqrf,frkl,frk,frkgvat,frkg,encr,encrf,encrq,encvat,encvfg*,zbyrfg*,crqb,crqbf,crqbcuvyr*,cnrqb," +
-    "cnrqbcuvyr*,vaprfg,avt,avtf,avttnu,arteb,puvax,puvaxf,tbbx,tbbxf,fcvp,fcvpf,jrgonpx*,xvxr,xvxrf," +
-    "ornare*,pbba,pbbaf,gbjryurnq*,enturnq*,cnxv,cnxvf,snt,sntf,sntbg*,snttl,qlxr,qlxrf,genaal," +
-    "genaavrf,ubzb,ubzbf,yrfob,yrfobf,furznyr*,ergneq*,gneq,gneqf,fcnm,fcnfgvp,zbat,anmv,anmvf,urvy," +
-    "fvrt urvy,uvgyre,xxx,juvgr cbjre,xlf,xvyy lbhefrys,xvyy hefrys,xvyy he frys,xvyylbhefrys," +
-    "arpx lbhefrys";
-  var TXT_LOOK = { a: "a4@", b: "b8", e: "e3", g: "g9", i: "i1!l|", l: "l1i|!", o: "o0", s: "s5$z", t: "t7+", z: "z2s" };
-  var TXT_HOMO = { "\u0430": "a", "\u0435": "e", "\u043e": "o", "\u0440": "p", "\u0441": "c", "\u0445": "x", "\u0443": "y", "\u0456": "i", "\u043a": "k", "\u043c": "m", "\u0442": "t", "\u0432": "b", "\u043d": "h", "\u0455": "s", "\u0458": "j", "\u03bf": "o", "\u03b1": "a", "\u03b9": "i", "\u03ba": "k", "\u03bd": "v", "\u03c1": "p", "\u03c4": "t", "\u00df": "ss" };
-  var TXT_RX = null;
-  var TXT_RXS = [];
-  var txtRot = function txtRot(s) {
-    return s.replace(/[a-z]/g, function (c) {
-      return String.fromCharCode((c.charCodeAt(0) - 97 + 13) % 26 + 97);
-    });
-  };
-  var txtCompile = function txtCompile() {
-    TXT_RX = [];
-    TXT_RXS = [];
-    var list = txtRot(TXT_LIST).split(",");
-    for (var w = 0; w < list.length; w++) {
-      var word = list[w];
-      var pre = word.charAt(0) === "*",
-        post = word.charAt(word.length - 1) === "*";
-      word = word.replace(/\*/g, "");
-      if (!word) {
-        continue;
-      }
-      var core = "";
-      var letters = word.replace(/ /g, "").length;
-      for (var i = 0; i < word.length; i++) {
-        var c = word.charAt(i);
-        if (c === " ") {
-          core += " *";
-          continue;
-        }
-        var cls = (TXT_LOOK[c] || c).replace(/[\\\]\[^$.|?*+()\-]/g, "\\$&");
-        // a doubled letter ("ass") must stay doubled in short words, so "as" is fine
-        if (word.charAt(i + 1) === c) {
-          core += "[" + cls + "]" + (letters <= 4 ? "{2,}" : "+");
-          i++;
-        } else {
-          core += "[" + cls + "]+";
-        }
-      }
-      TXT_RX.push(new RegExp((pre ? "()" : "(^| )") + "(" + (pre ? "[^ ]*?" : "") + core + (post ? "[^ ]*" : "") + ")" + (post ? "" : "(?= |$)"), "g"));
-      // (for words split by spaces, "fu ck": the bare word, checked by hand below)
-      TXT_RXS.push(letters >= 4 ? { rx: new RegExp(core, "g"), pre: pre, post: post } : null);
-    }
-  };
-  // a simplified copy of the text: lower case, look-alike letters undone,
-  // separators inside words dropped; map[] points back into the original
-  var txtPlain = function txtPlain(s) {
-    var plain = "",
-      map = [];
-    var t = s;
-    for (var i = 0; i < t.length; i++) {
-      var ch = t.charAt(i).toLowerCase();
-      if (TXT_HOMO[ch]) {
-        ch = TXT_HOMO[ch].charAt(0);
-      } else if (ch > "\u007f" && ch.normalize) {
-        ch = ch.normalize("NFD").charAt(0); // e with an accent -> e
-      }
-      var last = plain.charAt(plain.length - 1);
-      if (/[a-z0-9@$!|+]/.test(ch)) {
-        plain += ch;
-        map.push(i);
-      } else if (/[.\-_*,'"`~^=:;]/.test(ch) && last && last !== " ") {
-        continue; // "f.u.c.k" or "f-u-c-k"
-      } else if (last !== " ") {
-        plain += " ";
-        map.push(i);
-      }
-    }
-    return { s: plain, map: map };
-  };
-  // "f u c k": runs of 3+ single letters are joined into one word
-  var txtJoined = function txtJoined(P) {
-    var parts = P.s.split(" "),
-      s = "",
-      map = [],
-      at = 0;
-    for (var k = 0; k < parts.length; k++) {
-      var single = parts[k].length === 1;
-      var run = single && (k + 2 < parts.length && parts[k + 1].length === 1 && parts[k + 2].length === 1 || k > 0 && parts[k - 1].length === 1 && (k + 1 < parts.length && parts[k + 1].length === 1 || k > 1 && parts[k - 2].length === 1));
-      var nextRun = k + 1 < parts.length && parts[k + 1].length === 1 && single && run;
-      for (var q = 0; q < parts[k].length; q++) {
-        s += parts[k].charAt(q);
-        map.push(P.map[at + q]);
-      }
-      at += parts[k].length;
-      if (k < parts.length - 1) {
-        if (!nextRun) {
-          s += " ";
-          map.push(P.map[at]);
-        }
-        at++;
-      }
-    }
-    return { s: s, map: map };
-  };
-  var txtBuiltin = function txtBuiltin(s) {
-    if (!TXT_RX) {
-      txtCompile();
-    }
-    var out = s.split("");
-    var P = txtPlain(s);
-    var views = [P, txtJoined(P)];
-    for (var v = 0; v < views.length; v++) {
-      var V = views[v];
-      for (var w = 0; w < TXT_RX.length; w++) {
-        var rx = TXT_RX[w];
-        rx.lastIndex = 0;
-        var m;
-        while ((m = rx.exec(V.s)) !== null) {
-          var start = m.index + m[1].length,
-            end = start + m[2].length - 1;
-          if (m[2].length === 0) {
-            rx.lastIndex++;
-            continue;
-          }
-          for (var j = V.map[start]; j <= V.map[end]; j++) {
-            if (/\S/.test(out[j])) {
-              out[j] = "#";
-            }
-          }
-          if (rx.lastIndex <= m.index) {
-            rx.lastIndex = m.index + 1;
-          }
-        }
-      }
-    }
-    // [v1.1] a word split up by spaces ("fu ck", "bi tch"): look at the text with
-    // the spaces taken out. It only counts when the word starts where a typed
-    // word starts and runs across a space, so "this hit" stays fine.
-    var Q = "",
-      qmap = [],
-      qstart = [];
-    for (var c = 0; c < P.s.length; c++) {
-      if (P.s.charAt(c) === " ") {
-        continue;
-      }
-      qstart.push(c === 0 || P.s.charAt(c - 1) === " ");
-      Q += P.s.charAt(c);
-      qmap.push(P.map[c]);
-    }
-    for (var w2 = 0; w2 < TXT_RXS.length; w2++) {
-      var S = TXT_RXS[w2];
-      if (!S) {
-        continue;
-      }
-      S.rx.lastIndex = 0;
-      var m2;
-      while ((m2 = S.rx.exec(Q)) !== null) {
-        var a = m2.index,
-          b = a + m2[0].length - 1;
-        var spans = false;
-        for (var q = a + 1; q <= b; q++) {
-          if (qstart[q]) {
-            spans = true;
-          }
-        }
-        var endsOk = S.post || b + 1 >= Q.length || qstart[b + 1];
-        if (spans && qstart[a] && endsOk) {
-          for (var j2 = qmap[a]; j2 <= qmap[b]; j2++) {
-            if (/\S/.test(out[j2])) {
-              out[j2] = "#";
-            }
-          }
-        }
-        S.rx.lastIndex = a + 1;
-      }
-    }
-    return out.join("");
-  };
-  // [v1.1] Chat: a word split over several messages ("fu" then "ck") is caught by
-  // checking each player's last few messages together; the earlier pieces are
-  // blanked out too (see mpChatLine).
-  TXT.hist = {};
-  var cleanChat = function cleanChat(who, s, lines) {
-    var now = Date.now();
-    var H = (TXT.hist[who] || []).filter(function (h) {
-      return now - h.at < 30000;
-    }).slice(-3);
-    var line = { raw: String(s), at: now, ref: null };
-    H.push(line);
-    TXT.hist[who] = H;
-    var joined = H.map(function (h) {
-      return h.raw;
-    }).join(" ");
-    var cleaned;
-    try {
-      cleaned = txtBuiltin(joined);
-    } catch (e) {
-      cleaned = joined;
-    }
-    var at = 0;
-    for (var i = 0; i < H.length; i++) {
-      var part = cleaned.slice(at, at + H[i].raw.length);
-      at += H[i].raw.length + 1;
-      if (H[i].ref && part.indexOf("#") >= 0) {
-        // blank the same letters in the line already shown
-        var shown = H[i].ref.x.split("");
-        for (var k = 0; k < part.length && k < shown.length; k++) {
-          if (part.charAt(k) === "#" && /\S/.test(shown[k])) {
-            shown[k] = "#";
-          }
-        }
-        H[i].ref.x = shown.join("");
-      }
-      if (i === H.length - 1) {
-        var alone = cleanText(s).split("");
-        for (var k2 = 0; k2 < part.length && k2 < alone.length; k2++) {
-          if (part.charAt(k2) === "#") {
-            alone[k2] = "#";
-          }
-        }
-        return { text: alone.join(""), line: line };
-      }
-    }
-    return { text: cleanText(s), line: line };
-  };
-  // the filtered text (cached: names are drawn every frame)
-  var cleanText = function cleanText(s) {
-    s = String(s == null ? "" : s);
-    if (!s) {
-      return s;
-    }
-    var hit = TXT.cache[s];
-    if (hit !== undefined) {
-      return hit;
-    }
-    var r = s;
-    try {
-      r = TXT.lib ? TXT.lib.clean(s) : s;
-    } catch (e) {}
-    try {
-      r = txtBuiltin(r); // the built-in list always runs too (stricter)
-    } catch (e) {}
-    if (TXT.cacheN > 500) {
-      TXT.cache = {};
-      TXT.cacheN = 0;
-    }
-    TXT.cache[s] = r;
-    TXT.cacheN++;
-    return r;
-  };
+  // ([v1.1] the chat and name filter is in dk-multiplayer.js: DKMP.filter, see DKF)
 
   var mpDrawQMenu = function mpDrawQMenu() {
             var qKeepDT = DT;
