@@ -63493,11 +63493,19 @@ function program() {
     }
   };
   window.addEventListener("keydown", function (e) {
-    if (e.repeat || e.ctrlKey || e.metaKey || e.altKey || !admOn() || scene !== "game" || MP.chatOpen || MP.focus || MP.modal) {
+    // [2026-12-12] (not MP.focus nor MP.modal: they're the Multiplayer screen's box and
+    // pop-up, which a level doesn't draw: one left over there turned the keys off unseen)
+    if (e.repeat || e.ctrlKey || e.metaKey || e.altKey || !admOn() || scene !== "game" || MP.chatOpen) {
       return;
     }
-    var idx = "1234567890-".indexOf(e.key);
-    if (e.key === "-" && !MP.active) {
+    if (e.target && (/^(INPUT|TEXTAREA)$/.test(e.target.tagName) && !mobileIsBox(e.target) || e.target.closest && e.target.closest("[data-dash-box]"))) {
+      return; // [2026-12-12] (typing in a box over the level, like /bugreport's)
+    }
+    var idx = e.key && e.key.length === 1 ? "1234567890-".indexOf(e.key) : -1;
+    if (idx < 0 && e.code) {
+      idx = ["Digit1", "Digit2", "Digit3", "Digit4", "Digit5", "Digit6", "Digit7", "Digit8", "Digit9", "Digit0", "Minus"].indexOf(e.code); // [2026-12-12] (the number row on other keyboard layouts)
+    }
+    if (idx === 10 && !MP.active) {
       return;
     }
     if (idx >= 0 && idx < ADM_TOGGLES.length) {
