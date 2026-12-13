@@ -120,6 +120,12 @@ function isBanned(ip, dev) {
 // with one without it, and a player in a party who uses one anyway is removed.
 const DEV_NAMES = ["digitsofpi", "kineto"];
 const LOOK = { 0: "o", 1: "i", 3: "e", 4: "a", 5: "s", 7: "t", 8: "b", "@": "a", $: "s", "|": "i", "!": "i", l: "i" };
+// [2026-12-12] which game (the shared multiplayer file, dk-multiplayer.js, sends its tag
+// as "app"): a game only sees its own parties, players online and invites. No tag: DASH
+// (its copies from before the tag, and parties made by them).
+function appOf(v) {
+  return String(v || "").toLowerCase().replace(/[^a-z0-9-]/g, "").slice(0, 20) || "dash";
+}
 function devName(n) {
   const t = String(n == null ? "" : n).toLowerCase().replace(/[0134578@$|!l]/g, (c) => LOOK[c]).replace(/[^a-z]/g, "");
   return DEV_NAMES.find((d) => t.includes(d)) || "";
@@ -619,7 +625,7 @@ function statHello(dev, mp, game, extra) {
     pidToDev.set(pid, h);
   }
   extra = extra || {};
-  online.set(h, { seen: now, mp: !!mp, game: !!game, name: extra.name || "", inv: extra.inv !== false, pid, banned: !!extra.banned });
+  online.set(h, { seen: now, mp: !!mp, game: !!game, name: extra.name || "", inv: extra.inv !== false, pid, banned: !!extra.banned, app: appOf(extra.app) });
   pstats.hellos++;
   const d = statDay(now);
   // [v1.10] seen today (a visit); it counts as a player in statReal, after a minute of play
@@ -1510,8 +1516,9 @@ async function handle(req, res) {
     const q = clean(url.searchParams.get("q"), 24).toLowerCase();
     // [v1.7] ?id=: just that party (a party link from SHARE in the game)
     const want = String(url.searchParams.get("id") || "").slice(0, 20);
+    const lapp = appOf(url.searchParams.get("app"));
     const list = [...parties.values()]
-      .filter((p) => !p.modClosed && (want ? p.id === want : !q || p.name.toLowerCase().includes(q)))
+      .filter((p) => !p.modClosed && appOf(p.app) === lapp && (want ? p.id === want : !q || p.name.toLowerCase().includes(q)))
       .sort((a, b) => (a.n >= a.max) - (b.n >= b.max) || b.n - a.n || b.made - a.made)
       .slice(0, 60)
       .map(publicParty);
@@ -1554,9 +1561,9 @@ async function handle(req, res) {
     // [v1.7] (not listed under a developer's name)
     // [v1.9] vis: the game is on screen; skin, lv (levels beaten), won: for dash-party stats
     const skin = clean(body.skin, 24).replace(/[^\w '.!?-]/g, "");
-    const h = statHello(bdev, body.mp, body.game, { name: devName(hname) ? "" : hname, inv: body.inv !== 0 && body.inv !== false, banned, vis: body.vis !== 0 && body.vis !== false, skin, lv: body.lv, won: !!body.won, md: body.md });
+    const h = statHello(bdev, body.mp, body.game, { name: devName(hname) ? "" : hname, inv: body.inv !== 0 && body.inv !== false, banned, vis: body.vis !== 0 && body.vis !== false, skin, lv: body.lv, won: !!body.won, md: body.md, app: body.app });
     const out = { online: onlineNow().n };
-    if (invite && Date.now() < invite.until && invite.fromDev !== bdev && parties.has(invite.party) && !banned && !(invite.skip && invite.skip.has(devHash(bdev)))) {
+    if (invite && Date.now() < invite.until && invite.fromDev !== bdev && parties.has(invite.party) && !banned && !(invite.skip && invite.skip.has(devHash(bdev))) && appOf(invite.app) === appOf(body.app)) {
       out.invite = { id: invite.id, from: invite.from, party: invite.party, name: invite.name, token: invite.token };
     }
     // [v1.5] invites from players (handed over once)
@@ -1599,8 +1606,9 @@ async function handle(req, res) {
     const now = Date.now();
     const list = [];
     const inMine = partyHashes(parties.get(String(body.party || ""))); // (already in your party)
+    const oapp = appOf(body.app);
     for (const [k, o] of online) {
-      if (k === me || inMine.has(k) || now - o.seen > ONLINE_MS || !o.name || !o.inv || o.banned) continue;
+      if (k === me || inMine.has(k) || now - o.seen > ONLINE_MS || !o.name || !o.inv || o.banned || appOf(o.app) !== oapp) continue;
       if (q && !norm(o.name).includes(q)) continue;
       list.push({ id: o.pid, name: o.name, mp: o.mp, game: o.game, starts: q ? norm(o.name).startsWith(q) : false });
     }
@@ -1617,12 +1625,13 @@ async function handle(req, res) {
       if (!who) return;
     }
     const pp = parties.get(String(body.party || ""));
-    if (!pp) return fail(res, 404, "Make or join a party first, then invite players to it.");
+    if (!pp || appOf(pp.app) !== appOf(body.app)) return fail(res, 404, "Make or join a party first, then invite players to it.");
     if (!who && !inParty(pp, bdev)) return fail(res, 403, "You can only invite players to a party you are in.");
     const from = devHash(bdev);
     const to = pidToDev.get(String(body.to || ""));
     const target = to && online.get(to);
     if (!target || Date.now() - target.seen > ONLINE_MS) return fail(res, 404, "That player isn't online any more.");
+    if (appOf(target.app) !== appOf(pp.app)) return fail(res, 404, clean(target.name, 16) + " is playing another game.");
     if (to === from) return fail(res, 400, "That's you!");
     // (a developer's invite gets through even when the player turned invites off)
     if (!who && !target.inv) return fail(res, 403, clean(target.name, 16) + " isn't taking invites.");
@@ -1658,17 +1667,17 @@ async function handle(req, res) {
     if (!who) return;
     if (p0 === "/api/stats") return send(res, 200, statsSummary());
     const ip2 = parties.get(String(body.party || ""));
-    if (!ip2) return fail(res, 404, "Make or join a party first, then invite everyone to it.");
+    if (!ip2 || appOf(ip2.app) !== appOf(body.app)) return fail(res, 404, "Make or join a party first, then invite everyone to it.");
     ip2.inviteToken = id(12);
     ip2.inviteUntil = Date.now() + INVITE_MS;
-    invite = { id: id(6), from: clean(body.from, 16) || clean(who.name, 16), fromDev: bdev, party: ip2.id, name: ip2.name, token: ip2.inviteToken, until: ip2.inviteUntil };
+    invite = { id: id(6), from: clean(body.from, 16) || clean(who.name, 16), fromDev: bdev, party: ip2.id, name: ip2.name, token: ip2.inviteToken, until: ip2.inviteUntil, app: appOf(ip2.app) };
     hEvent(ip2, "invite", invite.from);
     log("INVITE from", who.name, "to", ip2.id);
     // ([v1.5] not counting the players already in the party)
     const ph = partyHashes(ip2);
     ph.add(devHash(bdev));
     let others = 0;
-    for (const [k, o] of online) if (Date.now() - o.seen <= ONLINE_MS && !ph.has(k)) others++;
+    for (const [k, o] of online) if (Date.now() - o.seen <= ONLINE_MS && !ph.has(k) && appOf(o.app) === invite.app) others++;
     invite.skip = ph; // (and they don't get it)
     return send(res, 200, { ok: true, online: onlineNow().n, text: "Invited everyone online (" + others + " other player" + (others === 1 ? "" : "s") + ") to " + ip2.name + "." });
   }
@@ -1943,7 +1952,7 @@ async function handle(req, res) {
     const pass = String(body.pass || "").slice(0, 24);
     if (priv && !pass) return fail(res, 400, "A private party needs a passcode.");
     const max = Math.max(2, Math.min(MAX_PLAYERS, Math.round(Number(body.max) || 4)));
-    const p = { id: id(6), token: id(18), name, priv, salt: id(9), pass: "", max, n: 1, playing: false, host: clean(body.host, 16) || "Host", hostIp: ip, hostDev: bdev, hostAdmin, roster: [], kicks: [], made: Date.now(), beat: Date.now() };
+    const p = { id: id(6), token: id(18), name, priv, salt: id(9), pass: "", max, n: 1, playing: false, host: clean(body.host, 16) || "Host", hostIp: ip, hostDev: bdev, hostAdmin, roster: [], kicks: [], made: Date.now(), beat: Date.now(), app: appOf(body.app) };
     p.pass = priv ? hashPass(p.salt, pass) : "";
     newHistory(p, ip);
     parties.set(p.id, p);
@@ -1960,6 +1969,7 @@ async function handle(req, res) {
   if (!p) return fail(res, 404, action === "join" ? "That party has closed." : "That party is no longer listed.");
 
   if (action === "join") {
+    if (appOf(p.app) !== appOf(body.app)) return fail(res, 404, "That party is in another game.");
     const jname = clean(body.name, 16) || "Player";
     p.hist.tries++;
     let waiting = 0;

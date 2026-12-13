@@ -171,6 +171,22 @@ username and password, and press a button (Status, Update, Restart, Fix, Errors,
   of the games.
 * Hidden files, `.git` and the `dash-server` folder are never served.
 
+## Other games (the shared multiplayer file)
+
+DASH's multiplayer connection and party-server code is in the website's shared
+file `assets/dk-multiplayer.js` (`window.DKMP`), so other D&K games can use the
+same party server. Each game sends its tag as `app` (DASH: `dash`) with the
+party list, making and joining a party, `hello`, `online`, `pinvite` and
+`invite`:
+
+* a game lists, joins and invites only to its own parties; joining another
+  game's party says "That party is in another game";
+* the invite list shows only the players online in the same game, and a
+  developer's INVITE EVERYONE reaches only that game's players;
+* no `app` means DASH (its copies from before the tag, and their parties).
+
+Bans, helpers, reports and the stats are the same for every game.
+
 ## Chat commands: /kick, /ban, /tempban (Digitsofpi and Kineto; helpers: /kick; everyone: /rules, /commands, /report, /bugreport)
 
 Sign in to your D&K account in DASH (the account button), use your name in
@@ -455,14 +471,14 @@ The list shows names only, by a random id, never the device id.
 
 | | |
 |---|---|
-| `POST /api/online` `{dev, q}` | who is online (named, taking invites), up to 60 |
-| `POST /api/pinvite` `{dev, party, to, from}` | invite one player (`key` = the D&K account key of Digitsofpi or Kineto: ignores Receive Invites) |
+| `POST /api/online` `{dev, q, app}` | who is online in that game (named, taking invites), up to 60 |
+| `POST /api/pinvite` `{dev, party, to, from, app}` | invite one player (`key` = the D&K account key of Digitsofpi or Kineto: ignores Receive Invites) |
 | `POST /api/hello` | now also sends `name` and `inv`; answers with `pinvites` |
 
 ## Developer invites
 
 Digitsofpi and Kineto (signed in to their accounts) see an **INVITE EVERYONE** button
-inside INVITE PLAYERS while they are in a party. Every player on the
+inside INVITE PLAYERS while they are in a party. Every player of that game on the
 website (in multiplayer or not) gets a notice within about 15 seconds:
 "Kineto, a developer of this game, invited you to play with him!", with JOIN
 and a close button. The invite lasts 2 minutes and lets players into the party
