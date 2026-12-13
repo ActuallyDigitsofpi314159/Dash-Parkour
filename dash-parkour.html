@@ -60939,6 +60939,12 @@ function program() {
       mpLinkDone(""); // (already in a party)
       return;
     }
+    // [2026-12-13] A new player got the opening story first (almost a minute) and the
+    // join waited behind it. A party link skips it, as SKIP does (a review link does too).
+    if (cutsceneIs && cutsceneName === "intro" && cFrames < 10000) {
+      cFrames = 10000;
+      return;
+    }
     if (scene === "title" && !transitionActive && !cutsceneIs) {
       transitionActive = true;
       sceneToTransition = "Multiplayer";
@@ -61855,8 +61861,11 @@ function program() {
       MP.tabHeld = false;
     });
     window.addEventListener("keydown", function (e) {
-      if (e.target && e.target.closest && e.target.closest("[data-dash-box]")) {
-        return; // [2026-12-12] (typing in a box over the game, like /bugreport's)
+      // [2026-12-12] (typing in a box over the game, like /bugreport's)
+      // [2026-12-13] but not the game's own hidden boxes (phones type chat and fields into
+      // those): Enter there sends the chat, and skipping them broke chat on phones
+      if (e.target && e.target.closest && e.target.closest("[data-dash-box]") && !(mobileIsBox(e.target) && MOBILE.boxes[e.target.getAttribute("data-dash-box")] === e.target)) {
+        return;
       }
       if (e.key === "Tab" && MP.active && !typing() && !loading) {
         MP.tabHeld = true;
