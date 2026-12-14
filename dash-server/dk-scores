@@ -18,6 +18,9 @@
 #   dk-scores unhide NAME        show them again
 #   dk-scores remove BOARD NAME  take a player's score off a board (dash-play: all of
 #                                their DASH playtime)
+#   dk-scores restore BOARD NAME SECONDS   put a time back on a board (a run denied or
+#                                removed by mistake), if it's their best there:
+#                                dk-scores restore dash-14 FILIPE 41.35 (dash-14 is X-2)
 #   dk-scores erase NAME         erase all of a player's DASH runs: every DASH time on the
 #                                boards, runs waiting for review, "Denied" notes (asks
 #                                for the name again; playtime, progress and the account stay)
@@ -107,7 +110,8 @@ case "${1:-}" in
     [ "$again" = WIPE ] || { echo "Not wiped."; exit 1; }
     out="$(curl -sS -m 10 -H "X-Admin-Token: $TOKEN" -d '{"sure":"WIPE"}' "http://127.0.0.1:$PORT/wipe")" || exit 1
     printf '%s' "$out" | jq -e '.ok' >/dev/null && echo "${G}Wiped:${N} $(printf '%s' "$out" | jq -r .n) scores gone. Everything from now on goes on the boards." || echo "${R}$(printf '%s' "$out" | jq -r '.error')${N}" ;;
+  restore) [ $# -ge 4 ] || { echo "Use: dk-scores restore BOARD NAME SECONDS"; exit 1; }; post /restore "$(jq -n --arg a "$2" --arg b "$3" --arg c "$4" '{board: $a, name: $b, ms: (($c | tonumber) * 1000 | round)}')" && echo "${G}Put $4s back on $2 for $3.${N}" ;;
   remove) [ $# -ge 3 ] || { echo "Use: dk-scores remove BOARD NAME"; exit 1; }; post /remove "$(js "$2" "$3" "" '{board: $a, name: $b}')" && echo "${G}Removed $3's score from $2.${N}" ;;
   log) journalctl -u dk-scores -f -n 40 --no-pager ;;
-  *) sed -n '2,36p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *) sed -n '2,41p' "$0" | sed 's/^# \{0,1\}//' ;;
 esac

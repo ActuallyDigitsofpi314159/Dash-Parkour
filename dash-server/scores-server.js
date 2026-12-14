@@ -1956,6 +1956,19 @@ function adminCmd(a, b, q, post, by) {
     log("ADMIN erased the DASH runs of", p.name, "(" + n + ")");
     return R(200, { ok: true, n });
   }
+  // [2026-12-14] put a time back on a timed board (a run denied or removed by mistake):
+  // it goes on if it's better than what they have there. ms: the time in milliseconds.
+  if (a === "/restore") {
+    const board = String(b.board || ""), ms = Math.round(Number(b.ms));
+    if (!BOARDS[board] || !BOARDS[board].time || BOARDS[board].rows) return R(404, { error: "Not a timed board: " + board });
+    if (!(ms > 0 && ms < 24 * 3600000)) return R(400, { error: "That time doesn't look right." });
+    const cur = DB.boards[board] && DB.boards[board][p.id];
+    const recorded = record(board, p, ms);
+    if (!recorded) return R(409, { error: p.name + " already has " + (cur[0] / 1000).toFixed(2) + "s on " + BOARDS[board].what + " (that's as good or better)." });
+    if (DB.denied[board] && DB.denied[board][p.id]) { delete DB.denied[board][p.id]; save("denied"); }
+    log("ADMIN put back", p.name, board, ms + "ms", "(" + by + ")");
+    return R(200, { ok: true, what: BOARDS[board].what, ms });
+  }
   if (a === "/hide") {
     p.hide = !!b.on;
     save("players");

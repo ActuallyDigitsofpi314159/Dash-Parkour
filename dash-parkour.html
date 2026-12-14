@@ -47028,6 +47028,7 @@ function program() {
     DKV.wasSpn = false;
     DKV.seeked = true;
     DKV.readyMs = 0;
+    DKV.fixes = 0;
     skinFxClear();
     try {
       window.history.replaceState(null, "", String(window.location.href).replace(/([?&]review=)[\w-]+/, "$1" + id));
@@ -47284,13 +47285,29 @@ function program() {
         dkvCover(false);
       }
     }
+    // [2026-12-14] a run before X-4 stays in its level, so the game in another one (Digits
+    // saw 2-4 played for a 1-3 run: not reproduced) goes back into the run's, at most twice
+    // a run, and says so in the admin page's Game errors (what it found, to find the cause)
+    var rlv = DKV.R.lv;
+    if (rlv < 15 && scene === "game" && !transitionActive && (currentLevel !== rlv || lvl !== levels[rlv]) && (DKV.fixes || 0) < 2) {
+      DKV.fixes = (DKV.fixes || 0) + 1;
+      try {
+        window.__dashOnError(new Error("replay: level " + currentLevel + " (lvl " + levels.indexOf(lvl) + ", w " + world + (bossFight || bossIntro ? ", boss" : "") + ") shown for a run of " + rlv + " (t " + Math.round(DKV.t) + ", x" + DKV.speed + (settings.sceneTransitions ? "" : ", no wipes") + ")"), 0);
+      } catch (e) {}
+      dkvStart();
+      return;
+    }
     // [2026-12-08] the enemies, the boss and his attacks go at the replay's speed (they went
     // at 1x while the run played at 2x, so they were far from where they were in the run),
     // and stand still while it's paused
     var inRun = scene === "game" && !transitionActive && !gamePaused;
     window.__dashTimeScale = inRun ? DKV.playing && !DKV.drag ? DKV.speed : 0 : 1;
     if (DKV.playing && !DKV.drag && scene === "game" && !transitionActive && !gamePaused) {
-      DKV.t += dt * DKV.speed;
+      // [2026-12-14] on the game's own clock: the time this frame gave the world (the
+      // replay's speed in it, at most 7.5 frames). A slow computer at a fast speed gave
+      // the world less time than the run moved on (at 6x and 14 fps, under a third), so
+      // the boss and his attacks fell far behind the recorded Dash.
+      DKV.t += gameRealDT * 1000 / 60;
       if (DKV.t >= DKV.total) {
         DKV.t = DKV.total;
         DKV.playing = false;
@@ -64404,6 +64421,11 @@ function program() {
     if (mpNameBlocked(mpMyName("Player"))) {
       mpToast(MP_BLOCKED_MSG); // [v1.9]
       MP.focus = "name";
+      return;
+    }
+    // [2026-12-14] not logged in (e.g. JOIN on an invite as a guest): the log-in box
+    // opens and nothing is joined (it crashed: there was no join to ask with)
+    if (!dkMpOk()) {
       return;
     }
     MP.modal = null;

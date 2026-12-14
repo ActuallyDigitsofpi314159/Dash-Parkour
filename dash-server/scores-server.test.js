@@ -1821,6 +1821,21 @@ test("dk-scores undeny: Denied notes off now (everyone's, or one player's)", asy
   assert.deepStrictEqual(S.DB.denied, {});
 });
 
+test("dk-scores restore: a time back on a timed board, if it's the player's best there; Denied note off", async () => {
+  await named("Put_Back1");
+  const id = Object.values(S.DB.players.list).find((p) => p.name === "Put_Back1").id;
+  (S.DB.denied["dash-14"] = S.DB.denied["dash-14"] || {})[id] = [41350, Date.now(), "didn't pass the review"];
+  let r = await adm("/restore", { name: "Put_Back1", board: "dash-14", ms: 41350 });
+  assert.strictEqual(r.code, 200, JSON.stringify(r.j));
+  assert.strictEqual(r.j.what, "X-2");
+  assert.strictEqual(S.DB.boards["dash-14"][id][0], 41350);
+  assert.ok(!(S.DB.denied["dash-14"] && S.DB.denied["dash-14"][id]), "the Denied note goes");
+  assert.strictEqual((await adm("/restore", { name: "Put_Back1", board: "dash-14", ms: 45000 })).code, 409, "not a better time");
+  assert.strictEqual((await adm("/restore", { name: "Put_Back1", board: "dash-play", ms: 45000 })).code, 404, "timed boards only");
+  assert.strictEqual((await adm("/restore", { name: "Put_Back1", board: "dash-14", ms: -5 })).code, 400);
+  assert.strictEqual((await adm("/restore", { name: "Nobody_Here", board: "dash-14", ms: 40000 })).code, 404);
+});
+
 test("temp ban: locked for that many seconds (no sign-in, saves, multiplayer), times kept; unban ends it", async () => {
   const k = await named("Temp_Ban1");
   const p = Object.values(S.DB.players.list).find((x) => x.name === "Temp_Ban1");
