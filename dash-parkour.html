@@ -55342,7 +55342,7 @@ function program() {
   if (!MPN) {
     // (the shared file didn't load: no multiplayer, the rest of the game as usual)
     var mpNoop = function () {};
-    MPN = { cv: 3, send: mpNoop, broadcast: mpNoop, sendStateTo: mpNoop, bundling: function () {
+    MPN = { cv: 3, ping: mpNoop, send: mpNoop, broadcast: mpNoop, sendStateTo: mpNoop, bundling: function () {
       return false;
     }, wire: mpNoop, closeLink: mpNoop, host: mpNoop, makeInvite: function () {
       mpToast("Multiplayer didn't load. Check your connection and reload the page.");
@@ -55484,7 +55484,23 @@ function program() {
       });
     }
   };
+  // [2026-12-13] the player list is DKMP.players (the shared multiplayer file)
+  var MPPL = window.DKMP && window.DKMP.players ? window.DKMP.players({
+    state: MP,
+    colors: MP_COLORS.length,
+    create: function (pl) {
+      pl.ghost = new Player(0, 0);
+      pl.st = null;
+      pl.seen = 0;
+    },
+    fixedColor: function (pl) {
+      return MP_DEV_COLORS[mpDevName(pl)];
+    }
+  }) : null;
   var mpAddPlayer = function mpAddPlayer(id, name, colorIdx, skin) {
+    if (MPPL) {
+      return MPPL.add(id, name, colorIdx, skin);
+    }
     var pl = MP.players[id];
     if (!pl) {
       pl = MP.players[id] = {
@@ -58397,34 +58413,9 @@ function program() {
       case "st":
         pl = MP.players[m.id];
         if (pl && m.id !== MP.myId) {
-          var tnow = mpNow();
-          // clock offset sender -> us (+ latency): the smallest recent value is
-          // the most reliable, so jittery packets don't make the ghost jump
-          // ([v1.6] a state re-sent late on purpose (MP.inOld) says nothing about that)
-          pl.offs = pl.offs || [];
-          if (!MP.inOld) {
-            if (pl.offs.length && tnow - m.ts > pl.off + 500) {
-              pl.offs = []; // their game was paused (e.g. a hidden tab): re-sync
-            }
-            pl.offs.push(tnow - m.ts);
-            if (pl.offs.length > 90) {
-              pl.offs.shift();
-            }
-            pl.off = Math.min.apply(null, pl.offs);
-            // how late packets usually arrive compared with the best case: the
-            // render delay follows it, so a bumpy connection still looks smooth
-            var late = tnow - m.ts - pl.off;
-            pl.jit = pl.jit === undefined ? late : pl.jit * 0.95 + late * 0.05;
-          }
-          pl.buf = pl.buf || [];
-          if (pl.st && (pl.st.ses !== m.ses || pl.st.lv !== m.lv || m.ts <= pl.st.ts)) {
-            pl.buf = [];
-          }
-          pl.buf.push(m);
-          if (pl.buf.length > 40) {
-            pl.buf.shift();
-          }
-          pl.st = m;
+          // (clock offset, jitter and the buffer: DKMP.smooth. [v1.6] A state re-sent
+          // late on purpose (MP.inOld) says nothing about the timing.)
+          MPSM.receive(pl, m, MP.inOld);
           pl.seen = 0;
           pl.skin = m.sk;
         }
@@ -58695,48 +58686,12 @@ function program() {
     return t === "helper" ? 44 : 36;
   };
   var mpAssignColors = function mpAssignColors() {
-    var ids = [],
-      taken = {},
-      k;
-    for (k in MP.players) {
-      ids.push(MP.players[k].id);
-    }
-    ids.sort(function (a, b) {
-      return a - b;
-    });
-    var rest = [];
-    for (var i = 0; i < ids.length; i++) {
-      var pl = MP.players[ids[i]],
-        dc = MP_DEV_COLORS[mpDevName(pl)];
-      if (dc !== undefined && !taken[dc]) {
-        pl.color = dc;
-        taken[dc] = true;
-      } else {
-        rest.push(pl);
-      }
-    }
-    var c = 0;
-    for (var j = 0; j < rest.length; j++) {
-      while (taken[c] && c < MP_COLORS.length) {
-        c++;
-      }
-      rest[j].color = c % MP_COLORS.length;
-      taken[c] = true;
+    if (MPPL) {
+      MPPL.assignColors();
     }
   };
   var mpFreeColor = function mpFreeColor() {
-    for (var c = 1; c < MP_COLORS.length; c++) {
-      var used = false;
-      for (var k in MP.players) {
-        if (MP.players[k].color === c) {
-          used = true;
-        }
-      }
-      if (!used) {
-        return c;
-      }
-    }
-    return 1 + mpCount() % (MP_COLORS.length - 1);
+    return MPPL ? MPPL.freeColor() : 1;
   };
   // [v1.1] the host removes a player
   // [v1.7] a developer in the party (their name needs the admin key, which the
@@ -59400,108 +59355,41 @@ function program() {
     }
     return o;
   };
-  var mpSampleRaw = function mpSampleRaw(pl) {
-    var buf = pl.buf;
-    if (!buf || !buf.length) {
+  // [2026-12-13] The smoothing itself is in the shared multiplayer file
+  // (DKMP.smooth), with DASH's numbers: drawn 55 ms in the past, a jump over 250 px
+  // (or a death) isn't slid across, and the guess ahead follows Dash's gravity.
+  var MPSM = window.DKMP && window.DKMP.smooth ? window.DKMP.smooth({
+    delay: MP_DELAY,
+    teleport: 250,
+    now: mpNow,
+    frame: function () {
+      return window.__dashFrames || 0;
+    },
+    dt: function () {
+      return DT;
+    },
+    predict: mpPredict,
+    lerp: ["vx", "vy", "vw", "vh"],
+    lerpOr0: ["r"],
+    lerpIfBoth: ["ay"], // [v1.1] the rising arena, smoothly
+    isJump: function (a, b) {
+      return b.d !== a.d;
+    }
+  }) : {
+    // (the shared file didn't load: no multiplayer)
+    receive: function (pl, m) {
+      pl.st = m;
+    },
+    sampleRaw: function (pl) {
+      return pl.st;
+    },
+    sample: function (pl) {
       return pl.st;
     }
-    var nowT = mpNow();
-    var lagTarget = pl.off + __p.constrain(MP_DELAY + (pl.jit || 0) * 1.2 - 20, 30, 200);
-    // the playback clock never jumps: it speeds up or slows down by at most 5%
-    // to follow changes in latency, so motion keeps an even pace
-    if (pl.lag === undefined || __p.abs(lagTarget - pl.lag) > 400) {
-      pl.lag = lagTarget;
-    } else {
-      var step = (nowT - (pl.lagAt || nowT)) * 0.05;
-      pl.lag += __p.constrain(lagTarget - pl.lag, -step, step);
-    }
-    pl.lagAt = nowT;
-    var t = nowT - pl.lag;
-    var last = buf[buf.length - 1];
-    if (t >= last.ts) {
-      return mpPredict(last, t - last.ts); // no newer state yet: predict
-    }
-    if (t <= buf[0].ts) {
-      return buf[0];
-    }
-    var i = buf.length - 1;
-    while (i > 0 && buf[i - 1].ts > t) {
-      i--;
-    }
-    var a = buf[i - 1],
-      b = buf[i];
-    var f = (t - a.ts) / __p.max(0.001, b.ts - a.ts);
-    var near = f < 0.5 ? a : b;
-    if (__p.abs(b.x - a.x) + __p.abs(b.y - a.y) > 250) {
-      return near; // a respawn or teleport: jump, don't slide across the level
-    }
-    var out = {};
-    for (var key in near) {
-      out[key] = near[key];
-    }
-    out.x = __p.lerp(a.x, b.x, f);
-    out.y = __p.lerp(a.y, b.y, f);
-    out.vx = __p.lerp(a.vx, b.vx, f);
-    out.vy = __p.lerp(a.vy, b.vy, f);
-    out.vw = __p.lerp(a.vw, b.vw, f);
-    out.vh = __p.lerp(a.vh, b.vh, f);
-    out.r = __p.lerp(a.r || 0, b.r || 0, f);
-    if (a.ay !== undefined && b.ay !== undefined) {
-      out.ay = __p.lerp(a.ay, b.ay, f); // [v1.1] the rising arena, smoothly
-    }
-    return out;
   };
+  var mpSampleRaw = MPSM.sampleRaw;
   // (worked out once a frame per player, however many things ask)
-  var mpSample = function mpSample(pl) {
-    var fr = window.__dashFrames || 0;
-    if (pl.smpFrame === fr && pl.smp) {
-      return pl.smp;
-    }
-    var o = mpSampleRaw(pl);
-    if (!o) {
-      return o;
-    }
-    if (o === pl.st || pl.buf && (o === pl.buf[0] || o === pl.buf[pl.buf.length - 1])) {
-      var c = {};
-      for (var k in o) {
-        c[k] = o[k];
-      }
-      o = c;
-    }
-    // ease out the small jumps a correction makes (a real teleport just jumps)
-    var ex = pl.errX || 0,
-      ey = pl.errY || 0;
-    if (pl.smpPrev) {
-      var px = pl.smpPrev.x + (pl.smpPrev.vx || 0) * DT,
-        py = pl.smpPrev.y + (pl.smpPrev.gr ? 0 : (pl.smpPrev.vy || 0) * DT);
-      var jx = px - o.x,
-        jy = py - o.y;
-      var big = __p.abs(o.x - pl.smpPrev.x) + __p.abs(o.y - pl.smpPrev.y) > 250 || o.d !== pl.smpPrev.d;
-      if (big) {
-        ex = ey = 0;
-      } else if (__p.abs(jx) > 3 || __p.abs(jy) > 3) {
-        ex = __p.constrain(ex + jx, -60, 60);
-        ey = __p.constrain(ey + jy, -60, 60);
-      }
-    }
-    ex *= dtPow(0.8);
-    ey *= dtPow(0.8);
-    pl.errX = ex;
-    pl.errY = ey;
-    pl.smpPrev = {
-      x: o.x,
-      y: o.y,
-      vx: o.vx,
-      vy: o.vy,
-      gr: o.gr,
-      d: o.d
-    };
-    o.x += ex;
-    o.y += ey;
-    pl.smpFrame = fr;
-    pl.smp = o;
-    return o;
-  };
+  var mpSample = MPSM.sample;
   // [v1.5] X-4 is several places in one level (three boss stages, then the vortex):
   // another player is only drawn when they are in the same one (in a race they used
   // to float in mid-air, drawn at their spot in a different stage)
@@ -61395,15 +61283,8 @@ function program() {
       // ping: each player's to the host (everyone's games link through the host). The host
       // measures them; [2026-12-12] a joiner gets everyone's from the host (it showed only
       // its own, on its own row and the host's). The host's own row has none.
-      var ping;
-      if (MP.isHost && !mine) {
-        var lk = mpLinkById(pl.id);
-        ping = lk && lk.rtt !== undefined ? lk.rtt : undefined;
-      } else if (!MP.isHost && mine) {
-        ping = MP.hostRtt;
-      } else if (!MP.isHost && pl.id !== 0 && MP.pings && typeof MP.pings[pl.id] === "number") {
-        ping = MP.pings[pl.id];
-      }
+      // [2026-12-13] (worked out by the connection: DKMP's ping)
+      var ping = MPN.ping(pl.id);
       __p.textAlign(__p.RIGHT, __p.CENTER);
       if (ping !== undefined) {
         __p.fill(ping < 80 ? __p.color(90, 220, 120) : ping < 180 ? __p.color(240, 200, 60) : __p.color(240, 90, 80));
