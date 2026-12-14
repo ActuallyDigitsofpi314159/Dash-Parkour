@@ -29,6 +29,10 @@
 #                                Their Wi-Fi and device aren't blocked. (/ban in DASH too)
 #   dk-scores unban NAME         the username can be used again
 #   dk-scores banned             the usernames nobody can use
+#   dk-scores deleted            accounts their players deleted (the Account page): each is
+#                                kept 30 days, then gone for good
+#   dk-scores undelete NAME      put a deleted account back (within its 30 days), with its
+#                                scores and progress; the player signs in again
 #   dk-scores undeny [NAME]      take the "Denied" notes off now (everyone's, or NAME's);
 #                                they also go by themselves after a day
 #   dk-scores helper NAME        appoint a helper (reviews runs on digitsandkineto.com/admin,
@@ -104,6 +108,10 @@ case "${1:-}" in
     get /helpers | jq -r "$when"' if (.helpers | length) == 0 then "  No helpers." else .helpers[] | "  \(.name)  since \(.since | when)" end' ;;
   banned)
     get /banned | jq -r "$when"' if (.banned | length) == 0 then "  No banned usernames." else .banned[] | "  \(.name)  banned \(.at | when) by \(.by)" end' ;;
+  deleted)
+    get /deleted | jq -r "$when"' if (.deleted | length) == 0 then "  No deleted accounts waiting (each is kept 30 days)." else .deleted[] | "  \(.name)  deleted \(.at | when), gone for good \(.until | when)" end' ;;
+  undelete) [ $# -ge 2 ] || { echo "Use: dk-scores undelete NAME   (the names: dk-scores deleted)"; exit 1; }
+    post /undelete "$(js "$2" "" "" '{name: $a}')" && echo "${G}$2's account is back${N}, with its scores and progress. They sign in again with their password." ;;
   wipe)
     printf '%s' "Every board starts from nothing: all scores, runs waiting for review, Denied notes and playtime go (accounts and saved progress stay). Type WIPE: "
     read -r again
@@ -113,5 +121,5 @@ case "${1:-}" in
   restore) [ $# -ge 4 ] || { echo "Use: dk-scores restore BOARD NAME SECONDS"; exit 1; }; post /restore "$(jq -n --arg a "$2" --arg b "$3" --arg c "$4" '{board: $a, name: $b, ms: (($c | tonumber) * 1000 | round)}')" && echo "${G}Put $4s back on $2 for $3.${N}" ;;
   remove) [ $# -ge 3 ] || { echo "Use: dk-scores remove BOARD NAME"; exit 1; }; post /remove "$(js "$2" "$3" "" '{board: $a, name: $b}')" && echo "${G}Removed $3's score from $2.${N}" ;;
   log) journalctl -u dk-scores -f -n 40 --no-pager ;;
-  *) sed -n '2,41p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *) sed -n '2,45p' "$0" | sed 's/^# \{0,1\}//' ;;
 esac

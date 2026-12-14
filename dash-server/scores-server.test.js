@@ -43,6 +43,8 @@ test.after(() => { S.server.close(); S.admin.close(); noteServer.close(); fs.wat
 async function call(p, body, key, ip) {
   // (new accounts need an email: the tests add one unless they say "email")
   if (p === "/api/name" && body && !("email" in body)) body = { ...body, email: "tester@example.com" };
+  // ([2026-12-14] an email needs the "13 or older, or a parent said it's OK" box: ticked unless said)
+  if ((p === "/api/name" || p === "/api/email") && body && body.email && !("age" in body)) body = { ...body, age: true };
   const h = { "Content-Type": "application/json", Origin: "https://digitsandkineto.com" };
   if (key) h["X-DK-Key"] = key;
   if (ip) h["CF-Connecting-IP"] = ip;
@@ -809,7 +811,7 @@ test("DASH playtime: only real time, kept for a device until it has a name", asy
     assert.ok(!(await call("/api/board/dash-play")).j.rows.some((x) => x.s === r.j.all));
     // a name: the device's time comes along, and shows
     const h = { "Content-Type": "application/json", Origin: "https://digitsandkineto.com", "X-DK-Dev": dev };
-    const nm = await (await fetch(base + "/api/name", { method: "POST", headers: h, body: JSON.stringify({ name: "Dash_Timer", pass: PW, email: "tester@example.com" }) })).json();
+    const nm = await (await fetch(base + "/api/name", { method: "POST", headers: h, body: JSON.stringify({ name: "Dash_Timer", pass: PW, email: "tester@example.com", age: true }) })).json();
     const key = nm.key;
     assert.ok(key, JSON.stringify(nm));
     let b = await call("/api/board/dash-play", undefined, key);
@@ -1290,6 +1292,8 @@ test("DASH: no times from before the leaderboards; dk-scores erase takes all DAS
 // ---------------- accounts: passwords, and a forgotten one ----------------
 async function callDev(p, body, dev, key, ip) {
   if (p === "/api/name" && body && !("email" in body)) body = { ...body, email: "tester@example.com" };
+  // ([2026-12-14] an email needs the "13 or older, or a parent said it's OK" box: ticked unless said)
+  if ((p === "/api/name" || p === "/api/email") && body && body.email && !("age" in body)) body = { ...body, age: true };
   const h = { "Content-Type": "application/json", Origin: "https://digitsandkineto.com", "X-DK-Dev": dev };
   if (key) h["X-DK-Key"] = key;
   if (ip) h["CF-Connecting-IP"] = ip;
@@ -1834,6 +1838,61 @@ test("dk-scores restore: a time back on a timed board, if it's the player's best
   assert.strictEqual((await adm("/restore", { name: "Put_Back1", board: "dash-play", ms: 45000 })).code, 404, "timed boards only");
   assert.strictEqual((await adm("/restore", { name: "Put_Back1", board: "dash-14", ms: -5 })).code, 400);
   assert.strictEqual((await adm("/restore", { name: "Nobody_Here", board: "dash-14", ms: 40000 })).code, 404);
+});
+
+test("deleting your account: username, password and DELETE; signed out everywhere, kept 30 days, put back, then gone", async () => {
+  const k = await named("Delete_Me1");
+  const p = Object.values(S.DB.players.list).find((x) => x.name === "Delete_Me1");
+  const k2 = (await call("/api/name", { name: "Delete_Me1", pass: PW, mode: "login" }, null, "198.51.100.72")).j.key; // (a second device)
+  (S.DB.boards["dash-3"] = S.DB.boards["dash-3"] || {})[p.id] = [33000, Date.now()];
+  assert.strictEqual((await call("/api/save", { game: "dash", data: "progress", base: 0 }, k)).code, 200);
+  const ask = (b, key) => call("/api/delete", b, key, "198.51.100.71"); // (its own address: the tries per minute)
+  assert.strictEqual((await ask({ name: "Delete_Me1", pass: PW, confirm: "DELETE" })).code, 401, "signed in only");
+  assert.strictEqual((await ask({ name: "Delete_Me1", pass: PW, confirm: "delete" }, k)).code, 400, "DELETE in capitals");
+  assert.strictEqual((await ask({ name: "Someone_Else", pass: PW, confirm: "DELETE" }, k)).code, 400, "its own username");
+  assert.strictEqual((await ask({ name: "Delete_Me1", pass: "wrong-pass-99", confirm: "DELETE" }, k)).code, 403);
+  const r = await ask({ name: "delete_me1", pass: PW, confirm: "DELETE" }, k);
+  assert.strictEqual(r.code, 200, JSON.stringify(r.j));
+  assert.ok(Math.abs(r.j.until - (Date.now() + 30 * 86400000)) < 60000, "kept 30 days");
+  assert.strictEqual(S.DB.players.list[p.id], undefined);
+  assert.ok(!S.DB.boards["dash-3"][p.id], "off the boards");
+  assert.ok(!S.DB.saves[p.id]);
+  for (const key of [k, k2]) assert.strictEqual((await call("/api/me", undefined, key)).j.player, null, "every device signed out");
+  const again = await call("/api/name", { name: "Delete_Me1", pass: PW, mode: "login" });
+  assert.strictEqual(again.code, 410, "logging in says it was deleted");
+  assert.strictEqual((await call("/api/name", { name: "Delete_Me1", pass: PW, mode: "create" })).code, 410, "the name stays taken");
+  assert.deepStrictEqual((await adm("/deleted")).j.deleted.map((e) => e.name), ["Delete_Me1"]);
+  // put back: everything as it was, signed in again with the password
+  const u = await adm("/undelete", { name: "DELETE_ME1" });
+  assert.strictEqual(u.code, 200, JSON.stringify(u.j));
+  assert.strictEqual(S.DB.boards["dash-3"][p.id][0], 33000);
+  assert.strictEqual(S.DB.saves[p.id].dash.d, "progress");
+  assert.strictEqual((await call("/api/me", undefined, k)).j.player, null, "the old devices stay signed out");
+  const k3 = (await call("/api/name", { name: "Delete_Me1", pass: PW, mode: "login" }, null, "198.51.100.73")).j.key;
+  assert.strictEqual((await call("/api/me", undefined, k3)).j.player.name, "Delete_Me1");
+  assert.strictEqual((await adm("/undelete", { name: "Delete_Me1" })).code, 404, "not deleted now");
+  // deleted again, and the 30 days go by: gone for good, the name free
+  assert.strictEqual((await ask({ name: "Delete_Me1", pass: PW, confirm: "DELETE" }, k3)).code, 200);
+  assert.strictEqual(S.deletedPrune(Date.now() + 31 * 86400000), 1);
+  assert.strictEqual((await adm("/undelete", { name: "Delete_Me1" })).code, 404);
+  assert.strictEqual((await call("/api/name", { name: "Delete_Me1", pass: PW, mode: "create" })).code, 200, "the name can be used again");
+  // a developer's account can't be deleted
+  const kk = await kin();
+  assert.strictEqual((await ask({ name: "Kineto", pass: ADMIN_KEY, confirm: "DELETE" }, kk)).code, 403);
+});
+
+test("an email needs the 13-or-older (or a parent's OK) box ticked: at sign-up and when adding one", async () => {
+  let r = await call("/api/name", { name: "Age_Check1", pass: PW, mode: "create", email: "kid@example.com", age: false }, null, "198.51.100.81");
+  assert.strictEqual(r.code, 400);
+  assert.ok(r.j.needAge);
+  r = await call("/api/name", { name: "Age_Check1", pass: PW, mode: "create", email: "" }, null, "198.51.100.81");
+  assert.strictEqual(r.code, 200, "no email: no box needed");
+  const k = r.j.key;
+  r = await call("/api/email", { email: "kid@example.com", pass: PW, age: false }, k, "198.51.100.81");
+  assert.strictEqual(r.code, 400);
+  assert.ok(r.j.needAge);
+  r = await call("/api/email", { email: "kid@example.com", pass: PW }, k, "198.51.100.81");
+  assert.strictEqual(r.code, 200, JSON.stringify(r.j));
 });
 
 test("temp ban: locked for that many seconds (no sign-in, saves, multiplayer), times kept; unban ends it", async () => {

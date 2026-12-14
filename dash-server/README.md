@@ -597,6 +597,7 @@ The scores server (`scores-server.js`) keeps the D&K accounts (one per player, f
 | `dk-scores remove BOARD NAME` | take a score off a board (`dash-play`: all of their DASH playtime) |
 | `dk-scores restore BOARD NAME SECONDS` | put a time back on a board (a run denied or removed by mistake), if it's their best there: `dk-scores restore dash-14 FILIPE 41.35` (`dash-14` is X-2). Also in the admin page: Players, open the account, Put a DASH time back |
 | `dk-scores banned` / `dk-scores unban NAME` | the banned usernames, or let one be used again |
+| `dk-scores deleted` / `dk-scores undelete NAME` | accounts their players deleted on the Account page (each kept 30 days, then gone for good; the username stays taken until then), or put one back with its scores and progress. Also in the admin page: Players, Deleted accounts |
 | `dk-scores erase NAME` | erase all of a player's DASH runs: their time on every DASH board, runs waiting for review, "Denied" notes (asks for the name again; playtime, progress and the account stay) |
 
 ### DASH: game errors, old times, the steady check, names

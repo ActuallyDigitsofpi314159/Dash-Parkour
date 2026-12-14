@@ -63,7 +63,7 @@ const rnd = () => crypto.randomBytes(6).readUIntBE(0, 6) / 2 ** 48; // [0, 1), u
 const now = () => Date.now();
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
-const FILES = { players: path.join(DATA_DIR, "players.json"), boards: path.join(DATA_DIR, "boards.json"), denied: path.join(DATA_DIR, "denied.json"), play: path.join(DATA_DIR, "play.json"), review: path.join(DATA_DIR, "review.json"), saves: path.join(DATA_DIR, "saves.json"), resets: path.join(DATA_DIR, "resets.json"), banned: path.join(DATA_DIR, "banned.json"), reports: path.join(DATA_DIR, "reports.json"), bugs: path.join(DATA_DIR, "bugs.json"), daily: path.join(DATA_DIR, "daily.json") };
+const FILES = { players: path.join(DATA_DIR, "players.json"), boards: path.join(DATA_DIR, "boards.json"), denied: path.join(DATA_DIR, "denied.json"), play: path.join(DATA_DIR, "play.json"), review: path.join(DATA_DIR, "review.json"), saves: path.join(DATA_DIR, "saves.json"), resets: path.join(DATA_DIR, "resets.json"), banned: path.join(DATA_DIR, "banned.json"), reports: path.join(DATA_DIR, "reports.json"), bugs: path.join(DATA_DIR, "bugs.json"), daily: path.join(DATA_DIR, "daily.json"), deleted: path.join(DATA_DIR, "deleted.json") };
 const RECS_DIR = path.join(DATA_DIR, "recs");
 function readJson(f, fallback) { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch (e) { return fallback; } }
 function writeJson(f, data) {
@@ -92,9 +92,12 @@ function writeJson(f, data) {
 // daily: { used: { day: n } }   ([2026-12-12] the accounts used each day, kept once a day is
 //   counted: play.json keeps each player's days for only PLAY_DAYS days)
 // players[id].lock: { until, at, by, secs }   ([2026-12-12] a temp ban, see tempBan)
+// deleted: { list: { id: { id, name, lc, at, until, player, boards, denied, play, saves } } }
+//   ([2026-12-14] an account its player deleted (the Account page): everything kept for it,
+//   for 30 days so Digits and Kineto can put it back if asked; then gone for good)
 // saves: { playerId: { game: { d, v, at } } }   (each player's game progress: the same on every
 //   device signed in to the name; v counts up with each change)
-const DB = { players: readJson(FILES.players, { next: 1, list: {} }), boards: readJson(FILES.boards, {}), denied: readJson(FILES.denied, {}), play: readJson(FILES.play, {}), review: readJson(FILES.review, { list: {} }), saves: readJson(FILES.saves, {}), resets: readJson(FILES.resets, { list: {} }), banned: readJson(FILES.banned, { names: {} }), reports: readJson(FILES.reports, { list: {} }), bugs: readJson(FILES.bugs, { list: {} }), daily: readJson(FILES.daily, { used: {} }) };
+const DB = { players: readJson(FILES.players, { next: 1, list: {} }), boards: readJson(FILES.boards, {}), denied: readJson(FILES.denied, {}), play: readJson(FILES.play, {}), review: readJson(FILES.review, { list: {} }), saves: readJson(FILES.saves, {}), resets: readJson(FILES.resets, { list: {} }), banned: readJson(FILES.banned, { names: {} }), reports: readJson(FILES.reports, { list: {} }), bugs: readJson(FILES.bugs, { list: {} }), daily: readJson(FILES.daily, { used: {} }), deleted: readJson(FILES.deleted, { list: {} }) };
 const dirty = new Set();
 function save(which) { dirty.add(which); }
 function flush() {
@@ -175,6 +178,8 @@ function blockedName(n) {
 function nameProblem(name) {
   if (!/^[A-Za-z0-9_]{3,16}$/.test(name)) return "A name is 3 to 16 letters, numbers or _ (no spaces).";
   if (blockedName(name) || DB.banned.names[name.toLowerCase()]) return "That name isn't allowed. Pick another one.";
+  // ([2026-12-14] a deleted account's name stays taken for its 30 days: it can be put back)
+  if (deletedByName(name.toLowerCase())) return "That username is taken. Pick another one.";
   return "";
 }
 let admins = readJson(ADMINS_FILE, []);
@@ -283,6 +288,7 @@ const tempBanText = (p) => "Temp banned " + p.name + " for " + howLong(p.lock.un
 // them (until then the reset request goes to Digits and Kineto, as before); never shown
 // to anyone else, and the updates subscription is separate (the news service, Mailrelay).
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const AGE_TEXT = "To add an email, tick \"I'm 13 or older, or a parent said it's OK\".";
 function emailProblem(e) {
   if (!e) return "Type your email address (for resetting your password).";
   if (e.length > 254 || !EMAIL_RE.test(e)) return "That email address doesn't look right.";
@@ -771,6 +777,62 @@ function unbanName(name, by) {
   log("UNBANNED the username", lc, "by", by || "?");
   return true;
 }
+// ---------------- [2026-12-14] deleting an account ----------------
+// The Account page's DELETE ACCOUNT (the username, the password, and DELETE typed): the account
+// goes from everywhere at once (its scores, playtime, saved progress, runs waiting for review,
+// reset requests, its games going on now) and every device signed in to it is signed out (the
+// games go back to each device's own progress, as when signing out). What was kept for it waits
+// in deleted.json for 30 days, so Digits and Kineto can put it back if the player asks
+// (dk-scores undelete NAME, or the admin page's Players tab); then it's gone for good. Its
+// username stays taken until then. (Runs waiting for review are dropped, not kept.)
+const DELETE_DAYS = 30;
+const deletedByName = (lc) => Object.values(DB.deleted.list).find((e) => e.lc === lc) || null;
+function deleteAccount(p, by) {
+  if (DEV_SHOWN[p.lc]) return "A developer's account can't be deleted.";
+  const t = now();
+  const kept = { id: p.id, name: p.name, lc: p.lc, at: t, until: t + DELETE_DAYS * 86400000, by: by || p.name, player: { ...p, keys: [] }, boards: {}, denied: {}, play: {}, saves: DB.saves[p.id] || null };
+  for (const board of Object.keys(DB.boards)) if (DB.boards[board][p.id]) { kept.boards[board] = DB.boards[board][p.id]; delete DB.boards[board][p.id]; }
+  for (const board of Object.keys(DB.denied)) if (DB.denied[board][p.id]) { kept.denied[board] = DB.denied[board][p.id]; delete DB.denied[board][p.id]; }
+  for (const [g, G] of Object.entries(DB.play)) if (G && G.p && G.p[p.id]) { kept.play[g] = G.p[p.id]; delete G.p[p.id]; }
+  delete DB.saves[p.id];
+  for (const e of Object.values(DB.review.list)) if (e.pid === p.id) dropReview(e);
+  for (const e of Object.values(DB.resets.list)) if (e.pid === p.id) delete DB.resets.list[e.id];
+  for (const m of [runs, mazeRuns, timedRuns]) for (const [id, r] of m) if (r.pid === p.id) m.delete(id);
+  delete DB.players.list[p.id];
+  byName.delete(p.lc);
+  for (const k of p.keys || []) byKey.delete(k);
+  DB.deleted.list[p.id] = kept;
+  for (const w of ["boards", "denied", "review", "play", "saves", "resets", "players", "deleted"]) save(w);
+  saveRuns();
+  log("ACCOUNT DELETED", p.name, "by", kept.by, "(kept " + DELETE_DAYS + " days, until " + new Date(kept.until).toISOString().slice(0, 10) + ")");
+  return "";
+}
+// put a deleted account back (within its 30 days): everything as it was, signed out everywhere
+function undeleteAccount(name, by) {
+  const e = deletedByName(String(name || "").trim().toLowerCase());
+  if (!e) return { error: "No deleted account called " + String(name || "").slice(0, 16) + " (or its 30 days are over)." };
+  if (byName.has(e.lc) || DB.players.list[e.id]) return { error: "The username " + e.name + " is in use again: rename that account first." };
+  const p = { ...e.player, keys: [] };
+  DB.players.list[p.id] = p;
+  byName.set(p.lc, p.id);
+  for (const [board, v] of Object.entries(e.boards || {})) (DB.boards[board] = DB.boards[board] || {})[p.id] = v;
+  for (const [board, v] of Object.entries(e.denied || {})) (DB.denied[board] = DB.denied[board] || {})[p.id] = v;
+  for (const [g, rec] of Object.entries(e.play || {})) playOf(g).p[p.id] = rec;
+  if (e.saves) DB.saves[p.id] = e.saves;
+  delete DB.deleted.list[e.id];
+  for (const w of ["boards", "denied", "play", "saves", "players", "deleted"]) save(w);
+  log("ACCOUNT PUT BACK", p.name, "by", by || "?");
+  return { name: p.name };
+}
+// after 30 days: gone for good
+function deletedPrune(t = now()) {
+  let n = 0;
+  for (const e of Object.values(DB.deleted.list)) if (t >= e.until) { delete DB.deleted.list[e.id]; n++; log("DELETED FOR GOOD", e.name, "(30 days after it was deleted)"); }
+  if (n) save("deleted");
+  return n;
+}
+setInterval(deletedPrune, 3600000).unref();
+
 // every board starts again from nothing: the scores, runs waiting for review, "Denied"
 // notes and playtime. Accounts and saved progress stay. Games going on now: a Wumpus
 // streak starts again from 0; Maze Man 2 and timed games stop counting (the games ask
@@ -890,7 +952,7 @@ async function handle(req, res) {
   if (me) ipSeen(me, ip);
   if (req.method === "GET" && p0 === "/api/me") return ok({ player: pub(me) });
   // [2026-12-12] a temp-banned account: only looking (the boards, search) and signing out
-  if (me && lockLeft(me) && !(req.method === "GET" && (p0.startsWith("/api/board/") || p0 === "/api/find")) && p0 !== "/api/signout" && p0 !== "/api/oops") return fail(403, lockText(me), { locked: me.lock.until });
+  if (me && lockLeft(me) && !(req.method === "GET" && (p0.startsWith("/api/board/") || p0 === "/api/find")) && p0 !== "/api/signout" && p0 !== "/api/oops" && p0 !== "/api/delete") return fail(403, lockText(me), { locked: me.lock.until }); // ([2026-12-14] deleting too)
 
   if (req.method === "GET" && p0.startsWith("/api/board/")) {
     const board = p0.slice(11);
@@ -970,6 +1032,8 @@ async function handle(req, res) {
     const name = String(b.name || "").trim();
     const lc = name.toLowerCase();
     const mode = ["login", "create", "rename"].includes(b.mode) ? b.mode : "";
+    // ([2026-12-14] a deleted account, within its 30 days)
+    if (mode !== "rename" && !idOfName(lc) && deletedByName(lc)) return fail(410, "That account was deleted. To get it back (within 30 days of deleting it), write to hello@digitsandkineto.com.", { deleted: true });
     const bad = nameProblem(name);
     if (bad) return fail(400, bad);
     const dev = devName(name);
@@ -1013,6 +1077,8 @@ async function handle(req, res) {
     const email = String(b.email || "").trim().toLowerCase();
     const badEmail = email ? emailProblem(email) : "";
     if (badEmail) return fail(400, badEmail, { needEmail: true });
+    // [2026-12-14] an email only from someone 13 or older, or with a parent's OK (the box ticked)
+    if (email && b.age !== true) return fail(400, AGE_TEXT, { needAge: true });
     if (over("newname", ip, 60, 3600000)) return fail(429, "Too many new accounts from here. Try again later.");
     const p = { id: DB.players.next++, name, lc, keys: [], pass: await hashPass(pass), email, at: now(), hide: false, dev: dev || "" };
     DB.players.list[p.id] = p;
@@ -1041,6 +1107,7 @@ async function handle(req, res) {
     const email = String(b.email || "").trim().toLowerCase();
     const badEmail = emailProblem(email);
     if (badEmail) return fail(400, badEmail);
+    if (b.age !== true) return fail(400, AGE_TEXT, { needAge: true }); // ([2026-12-14])
     if (over("pass", ip, 5, 60000) || over("email", String(me.id), 10, 3600000)) return fail(429, "Too many tries. Wait a minute.");
     if (!(await passOk(me, String(b.pass || "")))) return fail(403, "Wrong password.");
     me.email = email;
@@ -1105,6 +1172,18 @@ async function handle(req, res) {
       save("players");
     }
     return ok({ player: null });
+  }
+  // ---- [2026-12-14] delete your account (the Account page): your username, your password and
+  // DELETE typed. Every device signed in to it is signed out; kept 30 days (see deleteAccount) ----
+  if (p0 === "/api/delete") {
+    if (!me) return fail(401, "Log in first.");
+    if (String(b.confirm || "") !== "DELETE") return fail(400, "Type DELETE (in capitals) in the box.");
+    if (String(b.name || "").trim().toLowerCase() !== me.lc) return fail(400, "That isn't the username of the account you're signed in to.");
+    if (over("pass", ip, 5, 60000)) return fail(429, "Too many tries. Wait a minute.");
+    if (!(await passOk(me, String(b.pass || "")))) return fail(403, "Wrong password.");
+    const bad = deleteAccount(me, me.name);
+    if (bad) return fail(403, bad);
+    return ok({ ok: true, player: null, until: DB.deleted.list[me.id].until });
   }
 
   // ---- playtime (DASH Parkour) ----
@@ -1836,6 +1915,12 @@ function adminCmd(a, b, q, post, by) {
     return R(200, { ok: true, n });
   }
   if (a === "/unban") return R(200, { ok: true, was: unbanName(b.name, by) });
+  // [2026-12-14] deleted accounts (their 30 days), and putting one back
+  if (a === "/deleted") return R(200, { deleted: Object.values(DB.deleted.list).sort((x, y) => y.at - x.at).map((e) => ({ name: e.name, at: e.at, until: e.until, by: e.by })) });
+  if (a === "/undelete") {
+    const r = undeleteAccount(b.name, by);
+    return r.error ? R(404, { error: r.error }) : R(200, { ok: true, name: r.name, text: r.name + "'s account is back, with its scores and progress. They sign in again with their password." });
+  }
   // [2026-12-09] one account in full (the Players tab): its addresses (where, and which other
   // accounts used them), email, playtime by game
   if (a === "/player") {
@@ -2019,4 +2104,4 @@ if (require.main === module) {
   server.listen(PORT, HOST, () => log("D&K scores on http://" + HOST + ":" + PORT + PREFIX));
   admin.listen(ADMIN_PORT, "127.0.0.1", () => log("admin on 127.0.0.1:" + ADMIN_PORT));
 }
-module.exports = { ipsPrune, nerfOldDash, DASH_CLOCK_LIVE, server, admin, flush, DB, runs, mazeRuns, timedRuns, saveRuns, loadRuns, sweepRuns, dayKey, BOARDS, dashTime, dashMs, retimeReviews, reviewNotice, dropReview };
+module.exports = { deletedPrune, ipsPrune, nerfOldDash, DASH_CLOCK_LIVE, server, admin, flush, DB, runs, mazeRuns, timedRuns, saveRuns, loadRuns, sweepRuns, dayKey, BOARDS, dashTime, dashMs, retimeReviews, reviewNotice, dropReview };
