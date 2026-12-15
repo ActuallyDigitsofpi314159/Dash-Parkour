@@ -1812,7 +1812,7 @@ test("the Stats tab: helpers can see the numbers (only numbers)", async () => {
   await adm("/helper", { name: "Stats_Helper", on: true });
   const r = await call("/api/admin/stats", {}, hk);
   assert.strictEqual(r.code, 200, JSON.stringify(r.j));
-  assert.ok(r.j.accounts > 0 && r.j.days.length === 14 && r.j.games.length === 5);
+  assert.ok(r.j.accounts > 0 && r.j.days.length === 14 && r.j.games.length === 6);
   assert.ok(!JSON.stringify(r.j).includes("Stats_Helper"), "no names");
   // ([2026-12-10] accounts used today: the different accounts with playtime today, any game)
   const today = r.j.days[r.j.days.length - 1], ids = new Set();
@@ -2018,4 +2018,147 @@ test("this week's playtime and deaths boards: Sunday to today", async () => {
   assert.strictEqual(b.j.me.s, 60000, JSON.stringify(b.j.me));
   assert.strictEqual((await call("/api/board/dash-play", undefined, k)).j.me.s, 180000);
   delete S.DB.play.dash.p[p.id];
+});
+
+// ---------------- [2026-12-15] Aero 2000 ----------------
+const A = require("./scores-aero");
+// a run played by the rules: each wave takes its least time (a little more) and gives
+// `part` of its most points
+async function aeroStory(key, part = 1, opts = {}) {
+  const s = await call("/api/aero/start", { mode: "story" }, key);
+  assert.strictEqual(s.code, 200, JSON.stringify(s.j));
+  let seq = 0, score = 0;
+  const ev = (e, extra) => call("/api/aero/ev", { run: s.j.run, token: s.j.token, seq: ++seq, e, ...extra }, key);
+  return { s, ev, get score() { return score; }, set score(v) { score = v; },
+    async wave(world, i, give) {
+      const w = A.storyWave(world, i);
+      wait(w.ms + 1000);
+      score += give === undefined ? Math.floor(w.most * part) : give;
+      return ev("wave", { world, wave: i, score });
+    } };
+}
+test("Aero 2000: the story counts wave by wave; the score goes on the board at each world's end", async () => {
+  clockOn();
+  try {
+    const k = await named("Aero_Ace");
+    const g = await aeroStory(k, 0.5);
+    for (let i = 0; i < A.waveCount(1) - 1; i++) assert.strictEqual((await g.wave(1, i)).code, 200);
+    assert.ok(!(await call("/api/board/aero-hi", undefined, k)).j.me, "nothing on the board before World 1 ends");
+    const end1 = await g.wave(1, A.waveCount(1) - 1);
+    assert.strictEqual(end1.j.posted, g.score);
+    assert.strictEqual((await call("/api/board/aero-hi", undefined, k)).j.me.s, g.score);
+    assert.strictEqual((await call("/api/board/aero-hi7", undefined, k)).j.me.s, g.score);
+    const w1 = g.score;
+    // a death in World 2: back to its start (the server's score too)
+    await g.wave(2, 0);
+    const r = await g.ev("retry", {});
+    assert.strictEqual(r.j.score, w1);
+    assert.strictEqual(r.j.wave, 0);
+    g.score = w1;
+    for (let i = 0; i < A.waveCount(2); i++) assert.strictEqual((await g.wave(2, i)).code, 200);
+    for (let i = 0; i < A.bossIndex(); i++) assert.strictEqual((await g.wave(3, i)).code, 200);
+    // King Origma: a death restarts the fight, not the world
+    const atBoss = g.score;
+    assert.strictEqual((await g.ev("retry", { boss: true })).j.score, atBoss);
+    wait(150000);
+    g.score += 25000 + 30000;
+    const won = await g.ev("boss", { score: g.score });
+    assert.strictEqual(won.code, 200, JSON.stringify(won.j));
+    assert.ok(won.j.won && won.j.recorded);
+    assert.strictEqual((await call("/api/board/aero-hi", undefined, k)).j.me.s, g.score);
+    assert.strictEqual((await g.ev("wave", { world: 3, wave: 0, score: g.score })).code, 409, "a finished run takes nothing more");
+  } finally { clockOff(); }
+});
+test("Aero 2000: too many points, or a wave over too soon, doesn't count", async () => {
+  clockOn();
+  try {
+    const k = await named("Aero_Cheat");
+    const g = await aeroStory(k);
+    const w = A.storyWave(1, 0);
+    wait(w.ms + 1000);
+    const big = await g.ev("wave", { world: 1, wave: 0, score: w.most + 1 });
+    assert.strictEqual(big.code, 409);
+    assert.ok(big.j.denied && big.j.gone);
+    assert.strictEqual((await call("/api/board/aero-hi", undefined, k)).j.denied.why, "more points than the wave has");
+    const g2 = await aeroStory(k);
+    wait(1000);
+    const fast = await g2.ev("wave", { world: 1, wave: 0, score: 500 });
+    assert.strictEqual(fast.code, 409);
+    const g3 = await aeroStory(k);
+    wait(A.storyWave(1, 0).ms);
+    assert.strictEqual((await g3.ev("wave", { world: 1, wave: 2, score: 500 })).code, 409, "waves come in order");
+    assert.strictEqual((await g3.ev("wave", { world: 1, wave: 0, score: 500 })).code, 200, "out of step doesn't end the run");
+  } finally { clockOff(); }
+});
+test("Aero 2000: CONTINUE picks the run up at its world's start, for 30 days", async () => {
+  clockOn();
+  try {
+    const k = await named("Aero_Later");
+    const g = await aeroStory(k, 0.4);
+    for (let i = 0; i < A.waveCount(1); i++) await g.wave(1, i);
+    const w1 = g.score;
+    await g.wave(2, 0); await g.wave(2, 1);
+    const back = await call("/api/aero/start", { resume: g.s.j.run, token: g.s.j.token }, k);
+    assert.strictEqual(back.code, 200);
+    assert.deepStrictEqual([back.j.world, back.j.wave, back.j.score], [2, 0, w1]);
+    // (a new device's events start again at 1)
+    const ev2 = (e, extra) => call("/api/aero/ev", { run: g.s.j.run, token: g.s.j.token, seq: 1, e, ...extra }, k);
+    wait(A.storyWave(2, 0).ms + 1000);
+    assert.strictEqual((await ev2("wave", { world: 2, wave: 0, score: w1 + 100 })).code, 200);
+    assert.strictEqual((await call("/api/aero/start", { resume: g.s.j.run, token: "wrong" }, k)).code, 404);
+    wait(31 * 24 * 3600000);
+    S.aeroSweep(Date.now());
+    assert.strictEqual((await call("/api/aero/start", { resume: g.s.j.run, token: g.s.j.token }, k)).code, 404, "gone after 30 days");
+  } finally { clockOff(); }
+});
+test("Aero 2000: Endless ranks the wave reached, then the score; this week's board starts on Sunday", async () => {
+  clockOn();
+  try {
+    const play = async (key, waves, extra) => {
+      const s = await call("/api/aero/start", { mode: "endless" }, key);
+      let seq = 0, score = 0;
+      const ev = (e, x) => call("/api/aero/ev", { run: s.j.run, token: s.j.token, seq: ++seq, e, ...x }, key);
+      for (let n = 1; n <= waves; n++) {
+        const c = A.endlessCap(n);
+        wait(c.ms + 500);
+        score += Math.floor(c.most / 3);
+        assert.strictEqual((await ev("wave", { wave: n - 1, score })).code, 200);
+      }
+      wait(5000);
+      return ev("die", { wave: waves, score: score + extra });
+    };
+    const a = await named("Endless_A"), b = await named("Endless_B"), c = await named("Endless_C");
+    const da = await play(a, 4, 100);
+    assert.ok(da.j.recorded);
+    await play(b, 4, 900);
+    await play(c, 5, 0);
+    const bd = await call("/api/board/aero-endless", undefined, a);
+    assert.strictEqual(Math.floor((await call("/api/board/aero-endless", undefined, c)).j.me.s / A.WAVE_UNIT), 6);
+    const order = bd.j.rows.filter((r) => /^Endless_/.test(r.name)).map((r) => r.name);
+    assert.deepStrictEqual(order, ["Endless_C", "Endless_B", "Endless_A"]);
+    assert.strictEqual(Math.floor(bd.j.me.s / A.WAVE_UNIT), 5, "clearing 4 waves and dying on the 5th reaches wave 5");
+    assert.ok(bd.j.wave);
+    // a score from last week stays on the all-time board but not on this week's
+    const p = Object.values(S.DB.players.list).find((x) => x.name === "Endless_C");
+    S.DB.boards["aero-endless7"][p.id][1] = Date.now() - 8 * 24 * 3600000;
+    assert.ok(!(await call("/api/board/aero-endless7", undefined, c)).j.me);
+    assert.ok((await call("/api/board/aero-endless", undefined, c)).j.me);
+    // a lower score this week still goes on this week's board
+    await play(c, 2, 0);
+    assert.strictEqual(Math.floor((await call("/api/board/aero-endless7", undefined, c)).j.me.s / A.WAVE_UNIT), 3);
+    assert.strictEqual(Math.floor((await call("/api/board/aero-endless", undefined, c)).j.me.s / A.WAVE_UNIT), 6);
+  } finally { clockOff(); }
+});
+test("Aero 2000: a game played before logging in can be claimed after", async () => {
+  clockOn();
+  try {
+    const g = await aeroStory(undefined, 0.5);
+    for (let i = 0; i < A.waveCount(1); i++) assert.strictEqual((await g.wave(1, i)).code, 200);
+    const k = await named("Aero_Guest");
+    const c = await call("/api/aero/claim", { run: g.s.j.run, token: g.s.j.token }, k);
+    assert.strictEqual(c.code, 200);
+    assert.strictEqual(c.j.score, g.score);
+    assert.ok(c.j.recorded);
+    assert.strictEqual((await call("/api/aero/claim", { run: g.s.j.run, token: g.s.j.token }, await named("Aero_Other"))).code, 409);
+  } finally { clockOff(); }
 });

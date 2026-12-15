@@ -36,6 +36,7 @@ const zlib = require("zlib");
 const W = require("./scores-wumpus");
 const M = require("./scores-maze");
 const T = require("./scores-timed");
+const A = require("./scores-aero");
 const D = require("./scores-dash");
 // (an older watchdog installs only the files it knew: without this one there are no places)
 let GEO;
@@ -63,7 +64,7 @@ const rnd = () => crypto.randomBytes(6).readUIntBE(0, 6) / 2 ** 48; // [0, 1), u
 const now = () => Date.now();
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
-const FILES = { players: path.join(DATA_DIR, "players.json"), boards: path.join(DATA_DIR, "boards.json"), denied: path.join(DATA_DIR, "denied.json"), play: path.join(DATA_DIR, "play.json"), review: path.join(DATA_DIR, "review.json"), saves: path.join(DATA_DIR, "saves.json"), resets: path.join(DATA_DIR, "resets.json"), banned: path.join(DATA_DIR, "banned.json"), reports: path.join(DATA_DIR, "reports.json"), bugs: path.join(DATA_DIR, "bugs.json"), daily: path.join(DATA_DIR, "daily.json"), deleted: path.join(DATA_DIR, "deleted.json") };
+const FILES = { players: path.join(DATA_DIR, "players.json"), boards: path.join(DATA_DIR, "boards.json"), denied: path.join(DATA_DIR, "denied.json"), play: path.join(DATA_DIR, "play.json"), review: path.join(DATA_DIR, "review.json"), saves: path.join(DATA_DIR, "saves.json"), resets: path.join(DATA_DIR, "resets.json"), banned: path.join(DATA_DIR, "banned.json"), reports: path.join(DATA_DIR, "reports.json"), bugs: path.join(DATA_DIR, "bugs.json"), daily: path.join(DATA_DIR, "daily.json"), deleted: path.join(DATA_DIR, "deleted.json"), aero: path.join(DATA_DIR, "aero.json") };
 const RECS_DIR = path.join(DATA_DIR, "recs");
 function readJson(f, fallback) { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch (e) { return fallback; } }
 function writeJson(f, data) {
@@ -99,7 +100,7 @@ function writeJson(f, data) {
 //   for 30 days so Digits and Kineto can put it back if asked; then gone for good)
 // saves: { playerId: { game: { d, v, at } } }   (each player's game progress: the same on every
 //   device signed in to the name; v counts up with each change)
-const DB = { players: readJson(FILES.players, { next: 1, list: {} }), boards: readJson(FILES.boards, {}), denied: readJson(FILES.denied, {}), play: readJson(FILES.play, {}), review: readJson(FILES.review, { list: {} }), saves: readJson(FILES.saves, {}), resets: readJson(FILES.resets, { list: {} }), banned: readJson(FILES.banned, { names: {} }), reports: readJson(FILES.reports, { list: {} }), bugs: readJson(FILES.bugs, { list: {} }), daily: readJson(FILES.daily, { used: {} }), deleted: readJson(FILES.deleted, { list: {} }) };
+const DB = { players: readJson(FILES.players, { next: 1, list: {} }), boards: readJson(FILES.boards, {}), denied: readJson(FILES.denied, {}), play: readJson(FILES.play, {}), review: readJson(FILES.review, { list: {} }), saves: readJson(FILES.saves, {}), resets: readJson(FILES.resets, { list: {} }), banned: readJson(FILES.banned, { names: {} }), reports: readJson(FILES.reports, { list: {} }), bugs: readJson(FILES.bugs, { list: {} }), daily: readJson(FILES.daily, { used: {} }), deleted: readJson(FILES.deleted, { list: {} }), aero: readJson(FILES.aero, { runs: {} }) };
 const dirty = new Set();
 function save(which) { dirty.add(which); }
 function flush() {
@@ -143,7 +144,7 @@ BOARDS["dash-total"] = { game: "DASH Parkour", what: "Full game (best time of ev
 // [2026-12-08] every game's playtime and counts (worked out from play.json: dur = a length
 // of time in ms): playtime and deaths, all time and the last 7 days, and Wumpus Hunt's rooms
 // entered and Maze Man 2's mazes entered (all time)
-const GAME_NAMES = { dash: "DASH Parkour", wumpus: "Wumpus Hunt", maze: "Maze Man 2", gp: "Generic Platformer", pol: "Path of Light" };
+const GAME_NAMES = { dash: "DASH Parkour", wumpus: "Wumpus Hunt", maze: "Maze Man 2", gp: "Generic Platformer", pol: "Path of Light", aero: "Aero 2000" };
 for (const [g, game] of Object.entries(GAME_NAMES)) {
   BOARDS[g + "-play"] = { game, what: "Playtime (all time)", better: "high", dur: true, rows: () => playRows(g, 0) };
   BOARDS[g + "-play7"] = { game, what: "Playtime (this week)", better: "high", dur: true, rows: () => playRows(g, "week") };
@@ -152,6 +153,13 @@ for (const [g, game] of Object.entries(GAME_NAMES)) {
 }
 BOARDS["wumpus-rooms"] = { game: "Wumpus Hunt", what: "Rooms entered (all time)", better: "high", count: true, rows: () => playRows("wumpus:rooms", 0) };
 BOARDS["maze-mazes"] = { game: "Maze Man 2", what: "Mazes entered (all time)", better: "high", count: true, rows: () => playRows("maze:mazes", 0) };
+// [2026-12-15] Aero 2000: the story's high score and Endless (the wave reached, the score
+// breaking ties: see A.endlessScore), all time and this week (Sunday to Saturday, the Pi's
+// time: a "-7" board only shows scores from this week)
+BOARDS["aero-hi"] = { game: "Aero 2000", what: "High score", better: "high" };
+BOARDS["aero-hi7"] = { game: "Aero 2000", what: "High score (this week)", better: "high", rows: () => thisWeek("aero-hi7") };
+BOARDS["aero-endless"] = { game: "Aero 2000", what: "Endless: wave reached", better: "high", wave: true };
+BOARDS["aero-endless7"] = { game: "Aero 2000", what: "Endless: wave reached (this week)", better: "high", wave: true, rows: () => thisWeek("aero-endless7") };
 
 // ---------------- names ----------------
 // (the same rules as the DASH Parkour party server: developers' names need an admin key,
@@ -414,6 +422,22 @@ function record(board, p, score) {
   save("boards");
   return true;
 }
+// [2026-12-15] this week's boards: Sunday at midnight (the Pi's time) to Saturday night. Each
+// player's best this week; a score from an earlier week is replaced by any score this week.
+function weekStart(t) { const d = new Date(t); return new Date(d.getFullYear(), d.getMonth(), d.getDate() - d.getDay()).getTime(); }
+function thisWeek(board) {
+  const out = {}, from = weekStart(now()), b = DB.boards[board] || {};
+  for (const id of Object.keys(b)) if (b[id][1] >= from) out[id] = b[id];
+  return out;
+}
+function recordWeek(board, p, score) {
+  if (!p || !(score > 0)) return false;
+  const b = (DB.boards[board] = DB.boards[board] || {}), cur = b[p.id];
+  if (cur && cur[1] >= weekStart(now()) && !better(board, score, cur[0])) return false;
+  b[p.id] = [score, now()];
+  save("boards");
+  return true;
+}
 // a score that failed a check: only that player sees it ("Denied"), for 24 hours
 const DENIED_FOR = 24 * 3600000;
 function deny(board, p, score, why) {
@@ -638,7 +662,7 @@ function resetFor(b, device) {
 // The counts ride along with a check-in ({ game, ms, c: { deaths: 2 } }): each one has a
 // most-per-second (rate), so a check-in can't add more than could really have happened
 // since the last one (and never more than a minute's worth).
-const PLAY_COUNTS = { dash: { deaths: 2 }, wumpus: { deaths: 1, rooms: 6 }, maze: { deaths: 2, mazes: 1 }, gp: { deaths: 2 }, pol: { deaths: 2 } };
+const PLAY_COUNTS = { dash: { deaths: 2 }, wumpus: { deaths: 1, rooms: 6 }, maze: { deaths: 2, mazes: 1 }, gp: { deaths: 2 }, pol: { deaths: 2 }, aero: { deaths: 1 } };
 const PLAY_GAMES = Object.keys(PLAY_COUNTS), PLAY_MAX = 15000, PLAY_DEV_KEEP = 365 * 24 * 3600000, PLAY_DAYS = 8;
 const PLAY_KEYS = PLAY_GAMES.concat(...PLAY_GAMES.map((g) => Object.keys(PLAY_COUNTS[g]).map((w) => g + ":" + w)));
 const dayKey = (t) => { const d = new Date(t); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); };
@@ -729,6 +753,115 @@ function loadRuns() {
   for (const r of (Array.isArray(saved) ? [] : saved.maze || [])) if (r && r.id && r.level) mazeRuns.set(r.id, Object.assign(r, { lastOut: null }));
   for (const r of (Array.isArray(saved) ? [] : saved.timed || [])) if (r && r.id && (T.GAMES[r.game] || r.game === "dash")) timedRuns.set(r.id, Object.assign(r, { lastOut: null }));
   try { fs.unlinkSync(RUNS_FILE); } catch (e) {}
+}
+// ---------------- Aero 2000 runs ----------------
+// [2026-12-15] A story run is kept 30 days from its start (it's in the game's save, which
+// follows the account, so CONTINUE can finish it on any device); an Endless run 6 hours
+// after its last event. Kept in aero.json (a story run outlives a restart).
+// run: { id, token, ip, pid, mode, at, last, seq, world, wave, score, worldScore, bossScore,
+//        posted (the story score last put on the boards), val (Endless: its board score),
+//        endedAt, why, lastOut }
+const AERO_STORY_KEEP = 30 * 24 * 3600000, AERO_ENDLESS_IDLE = 6 * 3600000, AERO_MAX = 20000;
+const aeroRuns = () => DB.aero.runs;
+function aeroSweep(t = now()) {
+  const list = aeroRuns();
+  let n = 0;
+  for (const [id, r] of Object.entries(list)) {
+    const gone = r.mode === "story" ? t - r.at > AERO_STORY_KEEP : t - r.last > AERO_ENDLESS_IDLE;
+    if (gone || (r.endedAt && t - r.endedAt > CLAIM_FOR)) { delete list[id]; n++; }
+  }
+  const ids = Object.keys(list);
+  if (ids.length > AERO_MAX) {
+    ids.sort((a, b) => list[a].last - list[b].last).slice(0, ids.length - AERO_MAX).forEach((id) => delete list[id]);
+    n++;
+  }
+  if (n) save("aero");
+}
+setInterval(aeroSweep, 600000).unref();
+function aeroRunFor(b) {
+  const r = aeroRuns()[String(b.run || "")];
+  return r && sameText(r.token, String(b.token || "")) ? r : null;
+}
+// where a story run picks up after a death or a CONTINUE: the start of its world, or the
+// start of the King Origma fight
+function aeroCheckpoint(r, boss) {
+  if (boss && r.world === 3 && r.bossScore != null) { r.wave = A.bossIndex(); r.score = r.bossScore; }
+  else { r.wave = 0; r.score = r.worldScore; }
+}
+function aeroState(r) {
+  return { run: r.id, mode: r.mode, world: r.world, wave: r.wave, score: r.score, boss: r.mode === "story" && r.world === 3 && r.wave === A.bossIndex(), at: r.at, ended: !!r.endedAt };
+}
+function aeroDeny(r, why, board, score) {
+  r.endedAt = now(); r.why = "denied: " + why;
+  log("AERO denied", r.id, r.mode, "world", r.world, "wave", r.wave, why);
+  deny(board, r.pid && DB.players.list[r.pid], score, why);
+}
+// the story's score goes on the boards at the end of each world (and when King Origma falls)
+function aeroPost(r) {
+  r.posted = r.score;
+  const p = r.pid && DB.players.list[r.pid];
+  if (!p) return {};
+  return { recorded: record("aero-hi", p, r.score), week: recordWeek("aero-hi7", p, r.score) };
+}
+// Endless: the run ends (a death, quitting, or the page closed); wave = the wave reached
+function aeroEndless(r, wave, why) {
+  r.endedAt = now(); r.why = why;
+  if (wave < 1) return {};
+  r.val = A.endlessScore(wave, r.score);
+  const p = r.pid && DB.players.list[r.pid];
+  if (!p) return {};
+  return { recorded: record("aero-endless", p, r.val), week: recordWeek("aero-endless7", p, r.val) };
+}
+function aeroEvent(r, b, ok, fail) {
+  const t = now(), ms = t - r.last, e = String(b.e || ""), score = Math.floor(Number(b.score));
+  const board = r.mode === "story" ? "aero-hi" : "aero-endless";
+  if (e === "retry" || e === "resume") {
+    if (r.mode !== "story") return fail(400, "Endless has no checkpoints.");
+    aeroCheckpoint(r, !!b.boss);
+    r.last = t;
+    return ok({ ok: true, ...aeroState(r) });
+  }
+  if (e === "quit" || e === "end") {
+    r.last = t;
+    if (r.mode === "story") return ok({ ok: true });
+    return ok({ ok: true, ...aeroEndless(r, r.wave, e === "end" ? "closed" : "quit") });
+  }
+  if (!Number.isFinite(score) || score < 0) return fail(400, "What score is that?");
+  const gain = score - r.score;
+  if (e === "wave") {
+    if (Number(b.wave) !== r.wave || (r.mode === "story" && Number(b.world) !== r.world)) return fail(409, "Out of step.", { ...aeroState(r) });
+    const w = r.mode === "story" ? A.storyWave(r.world, r.wave) : A.endlessCap(r.wave + 1);
+    if (!w) return fail(409, "Out of step.", { ...aeroState(r) });
+    const why = gain < 0 ? "the score went down" : gain > w.most ? "more points than the wave has" : A.tooFast(ms, w.ms) ? "the wave was over too soon" : "";
+    if (why) { aeroDeny(r, why, board, r.mode === "story" ? score : A.endlessScore(r.wave + 1, score)); return fail(409, "That wave didn't check out, so this game doesn't count any more.", { denied: true, gone: true }); }
+    r.score = score; r.wave++; r.last = t;
+    const out = { ok: true };
+    if (r.mode === "story") {
+      if (r.world === 3 && r.wave === A.bossIndex()) r.bossScore = r.score;
+      if (r.wave >= A.waveCount(r.world)) {
+        // the end of a world: on the boards, and the next world starts from here
+        Object.assign(out, aeroPost(r), { posted: r.score });
+        r.world++; r.wave = 0; r.worldScore = r.score; r.bossScore = null;
+      }
+    }
+    return ok(out);
+  }
+  if (e === "boss") {
+    if (r.mode !== "story" || r.world !== 3 || r.wave !== A.bossIndex()) return fail(409, "Out of step.", { ...aeroState(r) });
+    const why = gain < 0 ? "the score went down" : gain > A.bossMost(ms) ? "more points than the fight has" : A.tooFast(ms, A.BOSS_MS) ? "the fight was over too soon" : "";
+    if (why) { aeroDeny(r, why, board, score); return fail(409, "That fight didn't check out, so this game doesn't count any more.", { denied: true, gone: true }); }
+    r.score = score; r.last = t; r.endedAt = t; r.why = "won";
+    return ok({ ok: true, won: true, ...aeroPost(r), posted: r.score });
+  }
+  if (e === "die") {
+    if (r.mode !== "endless") { r.last = t; return ok({ ok: true }); }
+    if (Number(b.wave) !== r.wave) return fail(409, "Out of step.", { ...aeroState(r) });
+    const w = A.endlessCap(r.wave + 1);
+    if (gain < 0 || gain > w.kills) { aeroDeny(r, gain < 0 ? "the score went down" : "more points than the wave has", board, A.endlessScore(r.wave + 1, score)); return fail(409, "That wave didn't check out, so this game doesn't count.", { denied: true, gone: true }); }
+    r.score = score; r.last = t;
+    return ok({ ok: true, ...aeroEndless(r, r.wave + 1, "died") });
+  }
+  return fail(400, "Unknown event.");
 }
 // Maze Man 2: a run is one go from level 1 until a death. The server only learns of the
 // levels finished, so a run just stops when the player does: it's dropped after 6 hours.
@@ -1309,6 +1442,61 @@ async function handle(req, res) {
     return ok({ ok: true });
   }
 
+  // ---- [2026-12-15] Aero 2000 ----
+  // a new run (mode "story" or "endless"), or a story run picked up again (CONTINUE: the
+  // run's id and token from the save)
+  if (p0 === "/api/aero/start") {
+    if (b.resume) {
+      const r = aeroRunFor({ run: b.resume, token: b.token });
+      if (!r || r.mode !== "story" || r.endedAt) return fail(404, "That game is too old to count now.", { gone: true });
+      if (me && !r.pid) r.pid = me.id;
+      aeroCheckpoint(r, !!b.boss);
+      r.last = now(); r.seq = 0; r.lastOut = null;
+      save("aero");
+      return ok({ token: r.token, ...aeroState(r) });
+    }
+    const mode = String(b.mode || "");
+    if (mode !== "story" && mode !== "endless") return fail(400, "Unknown mode.");
+    if (over("runs", ip, 600, 3600000) || over("aerostart", ip, 120, 3600000)) return fail(429, "Too many games from here. Try again later.");
+    const t = now();
+    const r = { id: crypto.randomBytes(9).toString("base64url"), token: crypto.randomBytes(18).toString("base64url"), ip, pid: me ? me.id : 0, mode, at: t, last: t, seq: 0, world: 1, wave: 0, score: 0, worldScore: 0, bossScore: null, posted: 0, val: 0, endedAt: 0, why: "", lastOut: null };
+    aeroRuns()[r.id] = r;
+    save("aero");
+    return ok({ token: r.token, ...aeroState(r) });
+  }
+  // what happens, in order (seq): wave (a wave cleared, with the score then), boss (King
+  // Origma falls), retry (story: back to the checkpoint after a death), die (Endless: the
+  // end), quit, end (the page closed: sent as a beacon)
+  if (p0 === "/api/aero/ev") {
+    const r = aeroRunFor(b);
+    if (!r) return fail(404, "This game isn't counted any more.", { gone: true });
+    const seq = Number(b.seq) || 0;
+    if (b.e !== "end" && seq <= r.seq) return ok(seq === r.seq && r.lastOut ? r.lastOut : { ok: true, late: true }); // (sent again, or overtaken)
+    if (r.endedAt) return fail(409, "This game doesn't count any more.", { gone: true });
+    if (over("aev", r.id, 30, 10000) || over("aevip", ip, 1200, 60000)) return fail(429, "Too fast.");
+    if (b.e !== "end") r.seq = seq;
+    r.lastOut = null;
+    let out = null;
+    const res = aeroEvent(r, b, (o) => { out = o; return o; }, (code, msg, extra) => { out = { code, msg, extra }; return out; });
+    save("aero");
+    if (res.code) return fail(res.code, res.msg, res.extra);
+    r.lastOut = res;
+    return ok(res);
+  }
+  // after a game: "log in to put this on the leaderboard"
+  if (p0 === "/api/aero/claim") {
+    if (!me) return fail(401, "Set a name first.");
+    const r = aeroRunFor(b);
+    if (!r) return fail(404, "That game is too old to count now.");
+    if (r.pid && r.pid !== me.id) return fail(409, "That game already counted for another name.");
+    r.pid = me.id;
+    save("aero");
+    const out = { mode: r.mode };
+    if (r.mode === "story" && r.posted > 0) Object.assign(out, { score: r.posted, recorded: record("aero-hi", me, r.posted), week: recordWeek("aero-hi7", me, r.posted) });
+    if (r.mode === "endless" && r.val > 0) Object.assign(out, { val: r.val, recorded: record("aero-endless", me, r.val), week: recordWeek("aero-endless7", me, r.val) });
+    return ok(out);
+  }
+
   // ---- Maze Man 2 ----
   // a new go from level 1: the server makes the maze (reaching level 1 counts as level 1)
   if (p0 === "/api/maze/start") {
@@ -1609,7 +1797,7 @@ async function handle(req, res) {
 }
 const REC_MAX = 3 * 1024 * 1024;
 // the games whose progress is kept with the name, and how long a save may be
-const SAVE_GAMES = { dash: 65536, dash2: 65536, dash3: 65536, maze: 512, pol: 512 }; // (dash, dash2, dash3: DASH's 3 save files)
+const SAVE_GAMES = { dash: 65536, dash2: 65536, dash3: 65536, maze: 512, pol: 512, aero: 512 }; // (dash, dash2, dash3: DASH's 3 save files)
 const SAVE_MAX = 65536;
 // what a reviewer sees beside a run: would it be #1
 function reviewInfo(e) {
@@ -1976,7 +2164,7 @@ function adminCmd(a, b, q, post, by) {
     const scores = [];
     for (const k of Object.keys(DB.boards)) {
       const e = DB.boards[k][p.id], B = BOARDS[k];
-      if (e && B && !B.rows) scores.push({ board: k, game: B.game, what: B.what, s: e[0], at: e[1], time: !!B.time, dur: !!B.dur });
+      if (e && B && !B.rows) scores.push({ board: k, game: B.game, what: B.what, s: e[0], at: e[1], time: !!B.time, dur: !!B.dur, wave: !!B.wave });
     }
     return R(200, { name: p.name, email: p.email || "", at: p.at, role: roleOf(p), locked: lockLeft(p) ? p.lock.until : 0, hide: !!p.hide, won: !!p.dashWon, devices: (p.keys || []).length, ips, games, playMs: games.reduce((t, x) => t + x.ms, 0), boards: scores.length, scores, geoDb: GEO.info() });
   }
@@ -2152,4 +2340,4 @@ if (require.main === module) {
   server.listen(PORT, HOST, () => log("D&K scores on http://" + HOST + ":" + PORT + PREFIX));
   admin.listen(ADMIN_PORT, "127.0.0.1", () => log("admin on 127.0.0.1:" + ADMIN_PORT));
 }
-module.exports = { deletedPrune, ipsPrune, nerfOldDash, DASH_CLOCK_LIVE, server, admin, flush, DB, runs, mazeRuns, timedRuns, saveRuns, loadRuns, sweepRuns, dayKey, BOARDS, dashTime, dashMs, retimeReviews, reviewNotice, dropReview };
+module.exports = { aeroSweep, deletedPrune, ipsPrune, nerfOldDash, DASH_CLOCK_LIVE, server, admin, flush, DB, runs, mazeRuns, timedRuns, saveRuns, loadRuns, sweepRuns, dayKey, BOARDS, dashTime, dashMs, retimeReviews, reviewNotice, dropReview };
