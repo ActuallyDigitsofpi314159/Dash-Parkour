@@ -48428,6 +48428,407 @@ function program() {
   var bossMenuGone = false;
   var voucherMenuGone = false;
 
+  // ===================================================================
+  // [HOLIDAY 2026] "Dashing All the Way" (Mon December 21 to Fri January 1, by the
+  // player's own clock). Its button sits on the title screen and the world map until
+  // the event ends, and opens a blue drop-down about it.
+  // ===================================================================
+  var HOL_START = new Date(2026, 11, 21, 0, 0, 0).getTime();
+  var HOL_END = new Date(2027, 0, 2, 0, 0, 0).getTime(); // (the end of January 1)
+  var holNow = function holNow() {
+    return Date.now() + (window.__holShift || 0); // (__holShift: for testing)
+  };
+  // "soon" (before it starts), "on", or "over"
+  var holPhase = function holPhase() {
+    var t = holNow();
+    return t < HOL_START ? "soon" : t < HOL_END ? "on" : "over";
+  };
+  // "6 days, 4 hours" until it starts (or ends)
+  var holCountdown = function holCountdown() {
+    var ms = __p.max(0, (holPhase() === "soon" ? HOL_START : HOL_END) - holNow());
+    var h = Math.floor(ms / 3600000),
+      d = Math.floor(h / 24);
+    h -= d * 24;
+    return d + (d === 1 ? " day, " : " days, ") + h + (h === 1 ? " hour" : " hours");
+  };
+  // the button's words under it: SOON, then how many days are left ("12 DAYS LEFT")
+  var holUnderText = function holUnderText() {
+    if (holPhase() === "soon") {
+      return "SOON";
+    }
+    var d = Math.ceil(__p.max(0, HOL_END - holNow()) / 86400000);
+    return d + (d === 1 ? " DAY LEFT" : " DAYS LEFT");
+  };
+  var holSpring = function holSpring(st, key, target, stiff, damp) {
+    var y = st[key] || 0,
+      v = st[key + "V"] || 0;
+    var step = Math.min(DT || 1, 2);
+    v += ((target - y) * stiff - v * damp) * step;
+    y += v * step;
+    if (!(y > -400 && y < 400)) {
+      y = 0;
+      v = 0;
+    }
+    st[key] = y;
+    st[key + "V"] = v;
+    return y;
+  };
+  // ---------- the Santa hat ----------
+  // Drawn with the middle of the bottom of its white band at (x, y), "w" wide (a Dash is 40).
+  // st: any object (the hat keeps its springs on it). tilt: degrees. vx, vy: how its owner moves.
+  // face: -1 / 1 (the tip flops behind him). Returns how hard the bell is jingling (0 .. 1).
+  var santaHat = function santaHat(st, x, y, w, tilt, vx, vy, face) {
+    var u = w / 40;
+    vx = vx || 0; vy = vy || 0;
+    if (face) { st.face = face; }
+    var fs = holSpring(st, "hfs", st.face || 1, 0.05, 0.3); // (turns round smoothly)
+    // the tip: flops back, flies out behind when he runs, lifts when he falls
+    var mag = __p.constrain(62 + __p.constrain(-vy * 3, -40, 22), 18, 90);
+    var tipT = -fs * mag - __p.constrain(vx * 3.5, -40, 40) + __p.sin(__p.frameCount * 2.1 + (st.seed || 0)) * 4;
+    var ta = holSpring(st, "hta", tipT, 0.08, 0.2);
+    // the bell swings under the pom-pom (little damping, so it keeps jingling)
+    var bt = __p.constrain(-vx * 7, -70, 70) - (ta - tipT) * 1.2;
+    var ba = holSpring(st, "hba", bt, 0.07, 0.07);
+    var jingle = __p.constrain(__p.abs(st.hbaV || 0) / 6, 0, 1);
+
+    __p.pushMatrix();
+    __p.translate(x, y);
+    __p.rotate(tilt || 0);
+    var bw = 46 * u, bandH = 10 * u, coneH = 31 * u;
+    // the cone, along a curved middle line: up, then bending towards the tip
+    var a = ta;
+    var p0x = 0, p0y = -bandH * 0.5;
+    var p1x = __p.sin(a) * coneH * 0.15, p1y = -bandH - coneH * 0.62;
+    var p2x = p1x + __p.sin(a) * coneH * 0.62, p2y = p1y - __p.cos(a) * coneH * 0.62;
+    var N = 16, L = [], R = [];
+    for (var i = 0; i <= N; i++) {
+      var t = i / N, it = 1 - t;
+      var cx = it * it * p0x + 2 * it * t * p1x + t * t * p2x;
+      var cy = it * it * p0y + 2 * it * t * p1y + t * t * p2y;
+      var dx = 2 * it * (p1x - p0x) + 2 * t * (p2x - p1x);
+      var dy = 2 * it * (p1y - p0y) + 2 * t * (p2y - p1y);
+      var dl = Math.sqrt(dx * dx + dy * dy) || 1;
+      var hw = bw * 0.44 * Math.pow(it, 0.85) + 1.2 * u;
+      L.push([cx + dy / dl * hw, cy - dx / dl * hw]);
+      R.push([cx - dy / dl * hw, cy + dx / dl * hw]);
+    }
+    __p.stroke(0);
+    __p.strokeWeight(1.6 * u);
+    __p.fill(214, 30, 42);
+    __p.beginShape();
+    for (i = 0; i <= N; i++) { __p.vertex(L[i][0], L[i][1]); }
+    for (i = N; i >= 0; i--) { __p.vertex(R[i][0], R[i][1]); }
+    __p.endShape(__p.CLOSE);
+    // a darker fold on the back side, and the shine on the front corner
+    __p.noStroke();
+    __p.fill(160, 14, 26, 120);
+    __p.beginShape();
+    var back = fs > 0 ? L : R, front = fs > 0 ? R : L;
+    for (i = 0; i <= N - 3; i++) {
+      var t2 = i / N;
+      __p.vertex(__p.lerp(back[i][0], front[i][0], 0.1 + 0.18 * (1 - t2)), __p.lerp(back[i][1], front[i][1], 0.1 + 0.18 * (1 - t2)));
+    }
+    for (i = N - 3; i >= 0; i--) { __p.vertex(back[i][0] * 0.96, back[i][1]); }
+    __p.endShape(__p.CLOSE);
+    __p.noFill();
+    __p.stroke(255, 255, 255, 110);
+    __p.strokeWeight(2.2 * u);
+    __p.beginShape();
+    for (i = 2; i <= 6; i++) {
+      __p.vertex(__p.lerp(front[i][0], back[i][0], 0.22), __p.lerp(front[i][1], back[i][1], 0.22));
+    }
+    __p.endShape();
+    // the bell, hanging under the pom-pom
+    var tip = [p2x, p2y];
+    __p.pushMatrix();
+    __p.translate(tip[0], tip[1] + 3 * u);
+    __p.rotate(ba);
+    __p.stroke(0);
+    __p.strokeWeight(1.2 * u);
+    __p.line(0, 0, 0, 5 * u);
+    __p.fill(255, 205, 50);
+    __p.strokeWeight(1.4 * u);
+    __p.ellipse(0, 8.5 * u, 8 * u, 8 * u);
+    __p.line(-2.2 * u, 9.6 * u, 2.2 * u, 9.6 * u);
+    __p.noStroke();
+    __p.fill(255, 255, 255, 150);
+    __p.ellipse(-1.6 * u, 7 * u, 2.2 * u, 1.8 * u);
+    __p.popMatrix();
+    // jingle lines when it shakes
+    if (jingle > 0.12) {
+      __p.noFill();
+      __p.stroke(255, 200, 40, 220 * jingle);
+      __p.strokeWeight(1.3 * u);
+      var bx = tip[0] + __p.sin(ba) * -8 * u, by = tip[1] + 3 * u + __p.cos(ba) * 8.5 * u;
+      __p.arc(bx, by, 16 * u, 16 * u, -40, 20);
+      __p.arc(bx, by, 16 * u, 16 * u, 160, 220);
+    }
+    // the pom-pom
+    __p.stroke(0);
+    __p.strokeWeight(1.6 * u);
+    __p.fill(255);
+    __p.ellipse(tip[0], tip[1], 11 * u, 11 * u);
+    // the white fur band
+    __p.rect(-bw / 2, -bandH, bw, bandH, bandH / 2);
+    __p.noStroke();
+    __p.fill(222, 232, 240);
+    for (var f = 0; f < 5; f++) {
+      __p.ellipse(-bw / 2 + bw * (0.16 + f * 0.17), -bandH * 0.32 + (f % 2) * 1.2 * u, 6 * u, 3 * u);
+    }
+    __p.fill(255, 255, 255, 200);
+    __p.ellipse(-bw * 0.3, -bandH * 0.7, 9 * u, 2.6 * u);
+    __p.popMatrix();
+    return jingle;
+  };
+  // ---------- presents ----------
+  // 7 colours: red, green, sky blue, pink, orange, yellow, dark blue (with a ribbon that stands out)
+  var HOL_PRESENTS = [
+    { c: [226, 38, 50], r: [255, 208, 60] },
+    { c: [40, 172, 72], r: [226, 38, 50] },
+    { c: [92, 192, 255], r: [255, 255, 255] },
+    { c: [255, 122, 190], r: [255, 255, 255] },
+    { c: [255, 142, 30], r: [255, 255, 255] },
+    { c: [255, 214, 40], r: [226, 38, 50] },
+    { c: [36, 56, 160], r: [255, 208, 60] }
+  ];
+  // bottom middle at (x, y), s wide. o.lid: 0 .. 1 (the lid popping off), o.lidDir: -1 / 1
+  var drawPresent = function drawPresent(x, y, s, ci, o) {
+    o = o || {};
+    var P = HOL_PRESENTS[(ci % 7 + 7) % 7];
+    var c = P.c, r = P.r;
+    var bw = s * 0.9, bh = s * 0.66, lh = s * 0.2;
+    __p.noStroke();
+    // box
+    __p.fill(c[0], c[1], c[2]);
+    __p.rect(x - bw / 2, y - bh, bw, bh, s * 0.12);
+    // the lid's shadow on the box
+    __p.fill(0, 0, 0, 40);
+    __p.rect(x - bw / 2, y - bh, bw, s * 0.07);
+    // ribbon (down the box)
+    __p.fill(r[0], r[1], r[2]);
+    __p.rect(x - s * 0.075, y - bh, s * 0.15, bh);
+    // the lid (with the bow)
+    var lid = o.lid || 0;
+    __p.pushMatrix();
+    __p.translate(x + lid * s * 0.55 * (o.lidDir || 1), y - bh - lid * s * 1.1 + lid * lid * s * 0.45);
+    __p.rotate(lid * 70 * (o.lidDir || 1));
+    __p.fill(c[0] * 0.92, c[1] * 0.92, c[2] * 0.92);
+    __p.rect(-s / 2, -lh, s, lh, s * 0.07);
+    __p.fill(r[0], r[1], r[2]);
+    __p.rect(-s * 0.075, -lh, s * 0.15, lh);
+    // bow: two loops, two tails and a knot
+    var bowS = s * 0.26;
+    __p.fill(r[0] * 0.85, r[1] * 0.85, r[2] * 0.85);
+    __p.triangle(-s * 0.02, -lh, -s * 0.16, -lh + s * 0.03, -s * 0.12, -lh - s * 0.05);
+    __p.triangle(s * 0.02, -lh, s * 0.16, -lh + s * 0.03, s * 0.12, -lh - s * 0.05);
+    __p.fill(r[0], r[1], r[2]);
+    __p.pushMatrix(); __p.translate(-bowS * 0.42, -lh - bowS * 0.3); __p.rotate(-28);
+    __p.ellipse(0, 0, bowS, bowS * 0.62);
+    __p.fill(r[0] * 0.7, r[1] * 0.7, r[2] * 0.7);
+    __p.ellipse(bowS * 0.08, 0, bowS * 0.42, bowS * 0.2);
+    __p.popMatrix();
+    __p.fill(r[0], r[1], r[2]);
+    __p.pushMatrix(); __p.translate(bowS * 0.42, -lh - bowS * 0.3); __p.rotate(28);
+    __p.ellipse(0, 0, bowS, bowS * 0.62);
+    __p.fill(r[0] * 0.7, r[1] * 0.7, r[2] * 0.7);
+    __p.ellipse(-bowS * 0.08, 0, bowS * 0.42, bowS * 0.2);
+    __p.popMatrix();
+    __p.fill(r[0] * 0.92, r[1] * 0.92, r[2] * 0.92);
+    __p.ellipse(0, -lh - bowS * 0.2, bowS * 0.42, bowS * 0.38);
+    // shine on the lid's top corner
+    __p.noFill();
+    __p.stroke(255, 255, 255, 110);
+    __p.strokeWeight(s / 24);
+    __p.arc(s / 2 - s * 0.16, -lh + s * 0.1, s * 0.2, s * 0.16, 280, 345);
+    __p.popMatrix();
+    // and a soft one on the box
+    __p.noStroke();
+    __p.fill(255, 255, 255, 60);
+    __p.ellipse(x - bw * 0.3, y - bh * 0.72, bw * 0.16, bh * 0.08);
+  };
+  // ---------- the event badge (600 x 600): Dash holding a present, on pink ----------
+  var holBadgeArt = function holBadgeArt(hat) {
+    __p.background(255, 228, 242);
+    __p.noStroke();
+    __p.fill(255, 120, 190);
+    __p.ellipse(300, 300, 470, 470);
+    __p.fill(255, 190, 225);
+    __p.ellipse(300, 300, 400, 400);
+    // snowflakes in the ring
+    __p.stroke(255, 255, 255, 200);
+    __p.strokeWeight(6);
+    for (var i = 0; i < 6; i++) {
+      var a = i * 60 + 30, fx = 300 + __p.cos(a) * 218, fy = 300 + __p.sin(a) * 218;
+      for (var j = 0; j < 3; j++) {
+        __p.line(fx - __p.cos(j * 60) * 11, fy - __p.sin(j * 60) * 11, fx + __p.cos(j * 60) * 11, fy + __p.sin(j * 60) * 11);
+      }
+    }
+    // Dash
+    var d = hat ? 200 : 220, top = hat ? 150 : 112;
+    __p.noStroke();
+    __p.fill(255, 0, 0);
+    __p.rect(300 - d / 2, top, d, d, d * 0.25);
+    __p.fill(255);
+    __p.ellipse(300 - d * 0.25, top + d * 0.3, d / 3, d / 3);
+    __p.ellipse(300 + d * 0.25, top + d * 0.3, d / 3, d / 3);
+    __p.fill(0);
+    __p.ellipse(300 - d * 0.22, top + d * 0.33, d / 6, d / 6);
+    __p.ellipse(300 + d * 0.28, top + d * 0.33, d / 6, d / 6);
+    __p.fill(255, 255, 255, 70);
+    __p.ellipse(300 - d * 0.29, top + d * 0.08, d * 0.22, d * 0.08);
+    // happy open smile, peeking over the present
+    __p.stroke(0);
+    __p.strokeWeight(d * 0.05);
+    __p.fill(140, 0, 20);
+    __p.arc(300 + 4, top + d * 0.56, d / 2.4, d / 3.2, 0, 180);
+    __p.line(300 + 4 - d / 4.8, top + d * 0.56, 300 + 4 + d / 4.8, top + d * 0.56);
+    if (hat) {
+      santaHat({ face: 1, hta: -62, hba: 10 }, 300 + 8, top + 16, d * 0.62, 8, 0, 0, 1);
+    }
+    // the present he's holding (with his little red hands round its sides)
+    drawPresent(300, 500, 220, 2);
+    __p.noStroke();
+    __p.fill(255, 0, 0);
+    __p.ellipse(300 - 104, 420, 44, 44);
+    __p.ellipse(300 + 104, 420, 44, 44);
+    __p.fill(255, 255, 255, 70);
+    __p.ellipse(300 - 110, 411, 15, 7);
+    __p.ellipse(300 + 98, 411, 15, 7);
+  };
+  // ---------- the event button (title screen and world map) ----------
+  var holDrop = { y: -450, go: -450, block: false, hov: {}, mx: 0, my: 0 };
+  var holDropOpen = function holDropOpen() {
+    return holDrop.go !== -450 || holDrop.y > -440;
+  };
+  // (call first on the title screen / world map: while the drop-down is up, nothing
+  // under it reacts to the mouse)
+  var holEventPre = function holEventPre() {
+    holDrop.mx = worldMouseX;
+    holDrop.my = worldMouseY;
+    if (!__p.mouseIsPressed) {
+      holDrop.block = false;
+    }
+    if (holDropOpen() || holDrop.block) {
+      worldMouseX = worldMouseY = -99999;
+    }
+  };
+  // the button: a rounded square with the badge's picture, s across, centred on (x, y).
+  // It grows a little, wobbles and sparkles when the mouse is on it
+  // (words: "EVENT" over it and SOON / the days left under it, where there's room)
+  var holEventButton = function holEventButton(key, x, y, s, words) {
+    if (holPhase() === "over") {
+      return;
+    }
+    var on = !holDropOpen() && !holDrop.block && !transitionActive && dropDownGoToY === dropDownInitialY && __p.abs(holDrop.mx - x) < s / 2 && __p.abs(holDrop.my - y) < s / 2;
+    var hov = holDrop.hov[key] = __p.lerp(holDrop.hov[key] || 0, on ? 1 : 0, dtLerp(0.2));
+    var tm = __p.frameCount;
+    __p.pushMatrix();
+    __p.translate(x, y);
+    __p.scale(1 + 0.1 * hov + 0.015 * __p.sin(tm * 3));
+    __p.rotate(__p.sin(tm * 6) * 4 * hov);
+    __p.noStroke();
+    __p.fill(0, 0, 0, 50);
+    __p.rect(-s / 2 + s * 0.04, -s / 2 + s * 0.06, s, s, s * 0.22);
+    __p.stroke(0);
+    __p.strokeWeight(s / 30);
+    __p.fill(255, 228, 242);
+    __p.rect(-s / 2, -s / 2, s, s, s * 0.22);
+    if (imgs.holidayBadge && imgs.holidayBadge.width) {
+      __p.imageMode(__p.CENTER);
+      __p.image(imgs.holidayBadge, 0, 0, s * 0.96, s * 0.96);
+      __p.imageMode(__p.CORNER);
+    }
+    __p.noFill();
+    __p.stroke(0);
+    __p.strokeWeight(s / 30);
+    __p.rect(-s / 2, -s / 2, s, s, s * 0.22);
+    __p.stroke(255, 255, 255, 130);
+    __p.strokeWeight(s / 22);
+    __p.arc(s / 2 - s * 0.24, -s / 2 + s * 0.24, s * 0.3, s * 0.3, 285, 345);
+    if (hov > 0.02) {
+      for (var i = 0; i < 4; i++) {
+        var a = tm * 90 + i * 90,
+          rr = s * 0.66;
+        var sx = __p.cos(a) * rr,
+          sy = __p.sin(a) * rr,
+          ss = s * 0.09 * hov * (0.7 + 0.3 * __p.sin(tm * 8 + i));
+        __p.noStroke();
+        __p.fill(255, 215, 60, 230 * hov);
+        __p.quad(sx, sy - ss, sx + ss * 0.35, sy, sx, sy + ss, sx - ss * 0.35, sy);
+        __p.quad(sx - ss, sy, sx, sy + ss * 0.35, sx + ss, sy, sx, sy - ss * 0.35);
+      }
+    }
+    __p.popMatrix();
+    if (words) {
+      var L = s * 0.14,
+        under = holUnderText();
+      arcAlign(__p.CENTER);
+      __p.stroke(214, 30, 42);
+      arcSize(L);
+      arcText("EVENT", x, y - s / 2 - L * 1.2);
+      __p.stroke(0, 90, 210);
+      arcSize(__p.min(L, s / (under.length * 1.25)));
+      arcText(under, x, y + s / 2 + L * 1.2);
+      arcAlign(__p.LEFT);
+    }
+    if (on) {
+      __p.cursor(__p.HAND);
+      if (__p.mouseIsPressed) {
+        holDrop.go = dropDownVisibleY;
+        holDrop.block = true;
+      }
+    }
+  };
+  // the drop-down (drawn last; any click closes it)
+  var holEventDrop = function holEventDrop() {
+    holDrop.y = __p.lerp(holDrop.y, holDrop.go, dtLerp(0.1));
+    if (holDrop.go !== -450 && __p.mouseIsPressed && !holDrop.block) {
+      holDrop.go = -450;
+      holDrop.block = true; // (and the press that closed it does nothing else)
+    }
+    if (holDrop.y < -440) {
+      return;
+    }
+    var x = 100,
+      y = holDrop.y,
+      s = 400;
+    __p.fill(255);
+    __p.stroke(0, 90, 210);
+    __p.strokeWeight(s / 20);
+    __p.rect(x, y, s, s, s / 15);
+    // a big red present behind the words
+    drawPresent(x + s / 2, y + s * 0.86, s * 0.62, 0);
+    __p.noStroke();
+    __p.fill(255, 255, 255, 175);
+    __p.rect(x + s * 0.1, y + s * 0.12, s * 0.8, s * 0.76, s / 20);
+    arcAlign(__p.CENTER);
+    __p.stroke(0);
+    arcSize(s / 31);
+    arcText("Holiday 2026 Event:", x + s / 2, y + s / 12);
+    __p.stroke(214, 30, 42);
+    arcSize(s / 25);
+    arcText("Dashing All the Way!", x + s / 2, y + s / 6.4);
+    __p.stroke(0);
+    __p.strokeWeight(s / 100);
+    __p.line(x + s * 0.14, y + s / 4.3, x + s * 0.86, y + s / 4.3);
+    var soon = holPhase() === "soon";
+    __p.stroke(40);
+    arcSize(s / 41);
+    arcAlign(__p.LEFT);
+    arcText(soon ? "   This holiday, Santa Parkour\nMaster is hiding 20 presents\nall over the Parkour Challenge.\n   Find every one to win the\nSanta Dash costume and the\nDashing All the Way badge!" : "   Santa Parkour Master has\nhidden 20 presents all over\nthe Parkour Challenge.\n   Find every one to win the\nSanta Dash costume and the\nDashing All the Way badge!", x + s / 12, y + s / 3.5);
+    arcAlign(__p.CENTER);
+    __p.stroke(0, 90, 210);
+    arcSize(s / 42);
+    arcText("Mon December 21 - Fri January 1", x + s / 2, y + s * 0.73);
+    __p.stroke(214, 30, 42);
+    arcSize(s / 40);
+    arcText((soon ? "Starts in " : "Ends in ") + holCountdown(), x + s / 2, y + s * 0.8);
+    __p.stroke(40);
+    arcSize(s / 45);
+    arcText("- Click to continue -", x + s / 2, y + s / 1.1);
+    arcAlign(__p.LEFT);
+  };
+
   // [v1.9] the intro's "world's greatest players tried" (t: frames into the scene).
   // Everything comes from t alone, so it looks the same at any frame rate.
   var INTRO_PROS = [
@@ -48896,6 +49297,14 @@ function program() {
         drawIdleCrown.baking = true; // (the shine is drawn live, over the badge)
         drawIdleCrown(300, 400, 400);
         drawIdleCrown.baking = false;
+      }
+    },
+    holidayBadge: {
+      // [HOLIDAY 2026] "Dashing All the Way": Dash in a Santa hat holding a present, on pink
+      w: __p.width,
+      h: __p.height,
+      mImg: function mImg() {
+        holBadgeArt(true);
       }
     },
     parkourMasterIcon: {
@@ -49538,6 +49947,7 @@ function program() {
         switch (scene) {
           case "title":
             //[
+            holEventPre(); // [HOLIDAY 2026]
 
             worldBackground(__p.frameCount / 4, __p.frameCount / 4, 1);
 
@@ -49561,12 +49971,18 @@ function program() {
             titlePlayer.draw();
             __p.popMatrix();
             dkNameLink(588 + widePad, 26, 14, __p.RIGHT); // [v1.11] D&K leaderboards
+            // [HOLIDAY 2026] the event button, under the link (bigger on wider screens)
+            // (with EVENT / SOON round it when there's room beside the logo)
+            var holTS = __p.constrain(58 + widePad * 0.2, 58, 110),
+              holTW = widePad >= 60;
+            holEventButton("title", 588 + widePad - holTS / 2, (holTW ? 36 + holTS * 0.3 : 46) + holTS / 2, holTS, holTW);
             __p.fill(170, 0, 0);
             pxlText('DIGITSOFPI', 130, 570, 2);
             __p.fill(0);
             pxlText('AND', 306, 570, 2);
             __p.fill(0, 0, 170);
             pxlText('KINETO', 370, 570, 2);
+            holEventDrop();
             //]
             break;
           case "Goals":
@@ -50145,6 +50561,7 @@ function program() {
               dropDownGoToY = dropDownVisibleY;
             }
             if (worldSubScreen === 0) {
+              holEventPre(); // [HOLIDAY 2026]
               if (areaSelected[0] || areaSelected[1] || areaSelected[2] || areaSelected[3]) {
                 aSelectX = __p.lerp(aSelectX, aSelectXGoal + widePad, dtLerp(0.2));
               } else {
@@ -50269,6 +50686,12 @@ function program() {
               }
               uiThemeOff();
               mpMapButton(widePad >= 45 ? 80 - widePad : 52, widePad >= 45 ? 140 : 146, widePad >= 45 ? 60 : 40); // (smaller on square screens, clear of the Area ONE title; [v1.6] and well in from the screen edge, glow and all) // [MP] two-Dash multiplayer button
+              // [HOLIDAY 2026] the event button, under the WORLD MAP card (above the Area
+              // TWO title on square screens; bigger the wider the screen is)
+              var holMS = __p.constrain(44 + widePad * 0.24, 44, 100);
+              var holMW = widePad >= 60;
+              holEventButton("map", 600 + widePad - 22 - holMS / 2, (holMW ? 162 + holMS * 0.3 : 160) + holMS / 2, holMS, holMW);
+              holEventDrop();
             } else {
               worldBackground(-__p.frameCount / 3, 0, worldSubScreen);
               arcSize(26);
