@@ -48475,110 +48475,140 @@ function program() {
   };
   // ---------- the Santa hat ----------
   // Drawn with the middle of the bottom of its white band at (x, y), "w" wide (a Dash is 40).
-  // st: any object (the hat keeps its springs on it). tilt: degrees. vx, vy: how its owner moves.
-  // face: -1 / 1 (the tip flops behind him). Returns how hard the bell is jingling (0 .. 1).
+  // st: any object (the hat keeps its springs on it). tilt: degrees. vx, vy: how its owner
+  // moves. face: -1 / 1 (the floppy end hangs behind; it flips over when he turns round)
   var santaHat = function santaHat(st, x, y, w, tilt, vx, vy, face) {
-    var u = w / 40;
+    var u = w / 48;
     vx = vx || 0; vy = vy || 0;
     if (face) { st.face = face; }
-    var fs = holSpring(st, "hfs", st.face || 1, 0.05, 0.3); // (turns round smoothly)
-    // the tip: flops back, flies out behind when he runs, lifts when he falls
-    var mag = __p.constrain(62 + __p.constrain(-vy * 3, -40, 22), 18, 90);
-    var tipT = -fs * mag - __p.constrain(vx * 3.5, -40, 40) + __p.sin(__p.frameCount * 2.1 + (st.seed || 0)) * 4;
-    var ta = holSpring(st, "hta", tipT, 0.08, 0.2);
-    // the bell swings under the pom-pom (little damping, so it keeps jingling)
-    var bt = __p.constrain(-vx * 7, -70, 70) - (ta - tipT) * 1.2;
-    var ba = holSpring(st, "hba", bt, 0.07, 0.07);
-    var jingle = __p.constrain(__p.abs(st.hbaV || 0) / 6, 0, 1);
+    var fsT = st.face || 1;
+    if (st.hfs === undefined) { st.hfs = fsT; } // (a new hat starts at rest, facing the right way)
+    var fs = holSpring(st, "hfs", fsT, 0.12, 0.35); // (turning round flips it over)
+    if (__p.abs(fs) < 0.08) { fs = fs < 0 ? -0.08 : 0.08; }
+    // the floppy end: hangs out behind him, flies back when he runs, lifts when he falls
+    var fwd = vx * (st.face || 1);
+    var aT = 6 + __p.constrain(fwd * 5, -14, 48) + __p.constrain(vy * 3.5, -22, 34) + __p.sin(__p.frameCount * 2.3 + (st.seed || 0)) * 3;
+    if (st.hta === undefined) { st.hta = aT; }
+    var a = __p.constrain(holSpring(st, "hta", aT, 0.09, 0.2), -25, 95);
+    // the pom-pom jiggles a little behind the end of it
+    var pj = holSpring(st, "hpj", a, 0.16, 0.16) - a;
+    var sq = holSpring(st, "hsq", __p.constrain(-vy * 0.04, -0.12, 0.12), 0.15, 0.2); // (squash on landing)
 
+    var ctx = __p.externals.context;
+    var bandH = 15 * u, bw = 50 * u;
     __p.pushMatrix();
     __p.translate(x, y);
     __p.rotate(tilt || 0);
-    var bw = 46 * u, bandH = 10 * u, coneH = 31 * u;
-    // the cone, along a curved middle line: up, then bending towards the tip
-    var a = ta;
-    var p0x = 0, p0y = -bandH * 0.5;
-    var p1x = __p.sin(a) * coneH * 0.15, p1y = -bandH - coneH * 0.62;
-    var p2x = p1x + __p.sin(a) * coneH * 0.62, p2y = p1y - __p.cos(a) * coneH * 0.62;
-    var N = 16, L = [], R = [];
+    __p.scale(fs, 1 - sq);
+    __p.rotate(-9); // (it sits a little lower on the floppy side, like the picture)
+    var F = [-27 * u, -26 * u]; // (where it folds over, out past the band)
+    var L = 38 * u;
+    // ---- the pom-pom ----
+    var pr = 8.5 * u;
+    var pa = a + pj;
+    var px = F[0] - __p.sin(pa) * (L + pr * 0.35), py = F[1] + __p.cos(pa) * (L + pr * 0.35);
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(px, py, pr, 0, Math.PI * 2);
+    ctx.fillStyle = "rgb(253,253,253)";
+    ctx.fill();
+    ctx.clip();
+    __p.noStroke();
+    __p.fill(232, 244, 251);
+    __p.ellipse(px + pr * 1.15, py + pr * 0.2, pr * 1.9, pr * 2.4);
+    ctx.restore();
+    __p.noFill();
+    __p.stroke(8);
+    __p.strokeWeight(2.4 * u);
+    __p.ellipse(px, py, pr * 2, pr * 2);
+    // ---- the red part: the crown, then the end hanging down on the left ----
+    var dx = -__p.sin(a), dy = __p.cos(a);
+    var P0 = F, P1 = [F[0] + dx * L * 0.42 - 5 * u, F[1] + dy * L * 0.42 - 3 * u], P2 = [F[0] + dx * L, F[1] + dy * L];
+    var N = 12, outer = [], inner = [];
     for (var i = 0; i <= N; i++) {
       var t = i / N, it = 1 - t;
-      var cx = it * it * p0x + 2 * it * t * p1x + t * t * p2x;
-      var cy = it * it * p0y + 2 * it * t * p1y + t * t * p2y;
-      var dx = 2 * it * (p1x - p0x) + 2 * t * (p2x - p1x);
-      var dy = 2 * it * (p1y - p0y) + 2 * t * (p2y - p1y);
-      var dl = Math.sqrt(dx * dx + dy * dy) || 1;
-      var hw = bw * 0.44 * Math.pow(it, 0.85) + 1.2 * u;
-      L.push([cx + dy / dl * hw, cy - dx / dl * hw]);
-      R.push([cx - dy / dl * hw, cy + dx / dl * hw]);
+      var cx = it * it * P0[0] + 2 * it * t * P1[0] + t * t * P2[0];
+      var cy = it * it * P0[1] + 2 * it * t * P1[1] + t * t * P2[1];
+      var tx = 2 * it * (P1[0] - P0[0]) + 2 * t * (P2[0] - P1[0]);
+      var ty = 2 * it * (P1[1] - P0[1]) + 2 * t * (P2[1] - P1[1]);
+      var tl = Math.sqrt(tx * tx + ty * ty) || 1;
+      var nx = -ty / tl, ny = tx / tl; // (the outer side)
+      if (nx > 0) { nx = -nx; ny = -ny; }
+      var hw = 10.5 * u * Math.pow(1 - t, 0.8) + 2.8 * u * t;
+      outer.push([cx + nx * hw, cy + ny * hw]);
+      inner.push([cx - nx * hw, cy - ny * hw]);
     }
-    __p.stroke(0);
-    __p.strokeWeight(1.6 * u);
-    __p.fill(214, 30, 42);
-    __p.beginShape();
-    for (i = 0; i <= N; i++) { __p.vertex(L[i][0], L[i][1]); }
-    for (i = N; i >= 0; i--) { __p.vertex(R[i][0], R[i][1]); }
-    __p.endShape(__p.CLOSE);
-    // a darker fold on the back side, and the shine on the front corner
+    var A = [24 * u, -10 * u], B = [-20 * u, -11 * u];
+    var path = function () {
+      ctx.beginPath();
+      ctx.moveTo(A[0], A[1]);
+      // (the crown rounds smoothly over into the floppy end)
+      var ox = outer[1][0] - outer[0][0], oy = outer[1][1] - outer[0][1], ol = Math.sqrt(ox * ox + oy * oy) || 1;
+      ctx.bezierCurveTo(20 * u, -42 * u, outer[0][0] - ox / ol * 18 * u + 4 * u, outer[0][1] - oy / ol * 18 * u, outer[0][0], outer[0][1]);
+      for (var k = 1; k <= N; k++) { ctx.lineTo(outer[k][0], outer[k][1]); }
+      for (k = N; k >= 3; k--) { ctx.lineTo(inner[k][0], inner[k][1]); }
+      ctx.quadraticCurveTo(inner[1][0], inner[1][1], B[0], B[1]);
+      ctx.lineTo(A[0], -5 * u);
+      ctx.closePath();
+    };
     __p.noStroke();
-    __p.fill(160, 14, 26, 120);
-    __p.beginShape();
-    var back = fs > 0 ? L : R, front = fs > 0 ? R : L;
-    for (i = 0; i <= N - 3; i++) {
-      var t2 = i / N;
-      __p.vertex(__p.lerp(back[i][0], front[i][0], 0.1 + 0.18 * (1 - t2)), __p.lerp(back[i][1], front[i][1], 0.1 + 0.18 * (1 - t2)));
-    }
-    for (i = N - 3; i >= 0; i--) { __p.vertex(back[i][0] * 0.96, back[i][1]); }
-    __p.endShape(__p.CLOSE);
+    __p.fill(237, 31, 36);
+    // (drawn on the canvas itself so the shading can be clipped inside it)
+    path();
+    ctx.fillStyle = "rgb(237,31,36)";
+    ctx.fill();
+    ctx.save();
+    path();
+    ctx.clip();
+    __p.noStroke();
+    __p.fill(208, 32, 40); // the darker back of the crown
+    __p.ellipse(16 * u, -40 * u, 52 * u, 30 * u);
     __p.noFill();
-    __p.stroke(255, 255, 255, 110);
-    __p.strokeWeight(2.2 * u);
+    __p.stroke(240, 88, 88); // the light stripe down the outside of the end
+    __p.strokeWeight(3 * u);
     __p.beginShape();
-    for (i = 2; i <= 6; i++) {
-      __p.vertex(__p.lerp(front[i][0], back[i][0], 0.22), __p.lerp(front[i][1], back[i][1], 0.22));
+    for (i = 1; i <= N - 2; i++) {
+      __p.vertex(__p.lerp(outer[i][0], inner[i][0], 0.2), __p.lerp(outer[i][1], inner[i][1], 0.2));
     }
     __p.endShape();
-    // the bell, hanging under the pom-pom
-    var tip = [p2x, p2y];
-    __p.pushMatrix();
-    __p.translate(tip[0], tip[1] + 3 * u);
-    __p.rotate(ba);
-    __p.stroke(0);
-    __p.strokeWeight(1.2 * u);
-    __p.line(0, 0, 0, 5 * u);
-    __p.fill(255, 205, 50);
-    __p.strokeWeight(1.4 * u);
-    __p.ellipse(0, 8.5 * u, 8 * u, 8 * u);
-    __p.line(-2.2 * u, 9.6 * u, 2.2 * u, 9.6 * u);
+    ctx.restore();
+    path();
+    ctx.lineJoin = "round";
+    ctx.lineWidth = 2.4 * u;
+    ctx.strokeStyle = "rgb(8,8,8)";
+    ctx.stroke();
+    // the fold line in the crown
+    __p.noFill();
+    __p.stroke(8);
+    __p.strokeWeight(2.4 * u);
+    __p.bezier(-11 * u, -32 * u, -11 * u, -23 * u, -15 * u, -16 * u, B[0], B[1]);
+    // ---- the white fur band ----
+    var bandPath = function () {
+      ctx.beginPath();
+      var r = bandH / 2;
+      ctx.moveTo(-bw / 2 + r, -bandH);
+      ctx.bezierCurveTo(-bw / 6, -bandH - 1.5 * u, bw / 6, -bandH - 1.5 * u, bw / 2 - r, -bandH);
+      ctx.arc(bw / 2 - r, -bandH / 2, r, -Math.PI / 2, Math.PI / 2);
+      ctx.bezierCurveTo(bw / 6, 1.8 * u, -bw / 6, 1.8 * u, -bw / 2 + r, 0);
+      ctx.arc(-bw / 2 + r, -bandH / 2, r, Math.PI / 2, Math.PI * 1.5);
+      ctx.closePath();
+    };
+    bandPath();
+    ctx.fillStyle = "rgb(236,246,252)";
+    ctx.fill();
+    ctx.save();
+    bandPath();
+    ctx.clip();
     __p.noStroke();
-    __p.fill(255, 255, 255, 150);
-    __p.ellipse(-1.6 * u, 7 * u, 2.2 * u, 1.8 * u);
+    __p.fill(200, 213, 220); // (the shaded end)
+    __p.ellipse(bw / 2 + 2 * u, -bandH / 2, 20 * u, 36 * u);
+    ctx.restore();
+    bandPath();
+    ctx.lineWidth = 2.4 * u;
+    ctx.strokeStyle = "rgb(8,8,8)";
+    ctx.stroke();
     __p.popMatrix();
-    // jingle lines when it shakes
-    if (jingle > 0.12) {
-      __p.noFill();
-      __p.stroke(255, 200, 40, 220 * jingle);
-      __p.strokeWeight(1.3 * u);
-      var bx = tip[0] + __p.sin(ba) * -8 * u, by = tip[1] + 3 * u + __p.cos(ba) * 8.5 * u;
-      __p.arc(bx, by, 16 * u, 16 * u, -40, 20);
-      __p.arc(bx, by, 16 * u, 16 * u, 160, 220);
-    }
-    // the pom-pom
-    __p.stroke(0);
-    __p.strokeWeight(1.6 * u);
-    __p.fill(255);
-    __p.ellipse(tip[0], tip[1], 11 * u, 11 * u);
-    // the white fur band
-    __p.rect(-bw / 2, -bandH, bw, bandH, bandH / 2);
-    __p.noStroke();
-    __p.fill(222, 232, 240);
-    for (var f = 0; f < 5; f++) {
-      __p.ellipse(-bw / 2 + bw * (0.16 + f * 0.17), -bandH * 0.32 + (f % 2) * 1.2 * u, 6 * u, 3 * u);
-    }
-    __p.fill(255, 255, 255, 200);
-    __p.ellipse(-bw * 0.3, -bandH * 0.7, 9 * u, 2.6 * u);
-    __p.popMatrix();
-    return jingle;
+    return 0;
   };
   // ---------- presents ----------
   // 7 colours: red, green, sky blue, pink, orange, yellow, dark blue (with a ribbon that stands out)
@@ -48683,7 +48713,7 @@ function program() {
     __p.arc(300 + 4, top + d * 0.56, d / 2.4, d / 3.2, 0, 180);
     __p.line(300 + 4 - d / 4.8, top + d * 0.56, 300 + 4 + d / 4.8, top + d * 0.56);
     if (hat) {
-      santaHat({ face: 1, hta: -62, hba: 10 }, 300 + 8, top + 16, d * 0.62, 8, 0, 0, 1);
+      santaHat({ face: 1 }, 300 + 14, top + 22, d * 0.78, 6, 0, 0, 1);
     }
     // the present he's holding (with his little red hands round its sides)
     drawPresent(300, 500, 220, 2);
