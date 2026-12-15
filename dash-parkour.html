@@ -27645,7 +27645,7 @@ function program() {
       name: "Back for More",
       img: imgs.welcomeBackIcon,
       description: "I have unfinished business.",
-      tutorial: "Use a savecode to rejoin.",
+      tutorial: "Use your account to rejoin.",
       rarity: "Common",
       class: "General",
       locked: !achievementStates.backForMore
@@ -47249,7 +47249,13 @@ function program() {
     transitionActive = true;
     // ([2026-12-08] the admin page's player: straight into the level, behind its cover;
     // the wipe across took a second and a half every time it switched runs)
-    transitionY = DKV.embed ? 130 : tranStartY;
+    // ([2026-12-14] just before the middle of the wipe, or of the fade with Scene Transitions
+    // off: the fade's middle is lower, and a fast screen's first frames stopped short of it,
+    // so the level never loaded and the run played over the last one's level)
+    transitionY = DKV.embed ? dkvMidY() - 5 : tranStartY;
+  };
+  var dkvMidY = function dkvMidY() {
+    return settings.sceneTransitions ? 135 : FADE_MID_Y;
   };
   // every frame (mpTick)
   var dkvTick = function dkvTick() {
@@ -47274,7 +47280,7 @@ function program() {
       }
       return;
     }
-    if (DKV.embed && transitionActive && scene === "game" && transitionY > 135) {
+    if (DKV.embed && transitionActive && scene === "game" && transitionY > dkvMidY()) {
       transitionActive = false; // ([2026-12-08] in the level: the rest of the wipe is behind the cover)
       transitionY = tranStartY;
     }
@@ -51080,8 +51086,11 @@ function program() {
               cameraShakeTimer -= DT;
             }
             var arena = bossArena[world - 1];
-            if (currentLevel === 15) {
-              arena = bossArena[world - 1].levels[bossRemixStage];
+            // ([2026-12-14] world 4's arena is X-4's stages, as everywhere else: a party's next
+            // level in world 4 started during a boss fight switched the world at once, and the
+            // fight still running under the wipe read the stage list as an arena (the error))
+            if (currentLevel === 15 || world === 4) {
+              arena = bossArena[world - 1].levels[bossRemixStage] || bossArena[world - 1].levels[0];
             }
             // Boss-fight-specific camera y centering
             if (currentLevel === 3 || currentLevel === 15 || currentLevel === 7 || currentLevel === 11) {
@@ -51100,7 +51109,7 @@ function program() {
             }
             // During boss levels, kill player if off arena
             // (arena is different for each level)
-            if (bossFight && p.y > arena.objects[0].y + lvl.arenaY + 400) {
+            if (bossFight && !transitionActive && p.y > arena.objects[0].y + lvl.arenaY + 400) {
               p.lastHurtBy = "fell off the arena"; // [v5] for the multiplayer death message
               p.health = 0;
             }
@@ -59547,6 +59556,11 @@ function program() {
       } else {
         marioDir = st.vx < -0.3 ? "left" : "right";
         activeSprite = st.vx < -0.5 ? imgs.pixelSkinLeft : st.vx > 0.5 ? imgs.pixelSkinRight : imgs.pixelSkinStraight;
+      }
+      // [2026-12-14] well off the screen: not drawn (their Dash, glow and name tag). Twelve
+      // players drawn every frame wherever they were took a slow computer down to 10-20 fps.
+      if (!worldBoundsVisible(g.x, g.y, 220, 240)) {
+        continue;
       }
       dashTint = mpColorOf(pl.id);
       var gAdm = mpAdmOf(pl);
