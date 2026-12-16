@@ -166,12 +166,8 @@ if [ -f "$SRC/server.js" ]; then
   [ -f "$SRC/dk-backup" ] && sudo install -m 755 "$SRC/dk-backup" /usr/local/bin/dk-backup
   # the D&K leaderboards (usernames and scores for every game): its own service
   if [ -f "$SRC/scores-server.js" ]; then
-    sudo install -m 644 "$SRC/scores-server.js" "$APP/scores-server.js"
-    sudo install -m 644 "$SRC/scores-wumpus.js" "$APP/scores-wumpus.js"
-    sudo install -m 644 "$SRC/scores-maze.js" "$APP/scores-maze.js"
-    sudo install -m 644 "$SRC/scores-timed.js" "$APP/scores-timed.js"
-    sudo install -m 644 "$SRC/scores-dash.js" "$APP/scores-dash.js"
-    [ -f "$SRC/scores-geo.js" ] && sudo install -m 644 "$SRC/scores-geo.js" "$APP/scores-geo.js"
+    # every scores-*.js (the server and each game's module: a new game needs no edit here)
+    for f in "$SRC"/scores-*.js; do case "$f" in *.test.js) continue ;; esac; sudo install -m 644 "$f" "$APP/$(basename "$f")"; done
     [ -f "$SRC/dk-geoip" ] && sudo install -m 755 "$SRC/dk-geoip" /usr/local/bin/dk-geoip
     sudo install -m 755 "$SRC/dk-scores" /usr/local/bin/dk-scores
     sudo mkdir -p /var/lib/dk-scores
