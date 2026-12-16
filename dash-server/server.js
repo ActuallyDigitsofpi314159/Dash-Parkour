@@ -1902,6 +1902,17 @@ async function handle(req, res) {
     return send(res, 200, { role: who.role, name: who.shown, status: { up: Math.round((Date.now() - startedAt) / 1000), piUp: Math.round(piUp), parties: parties.size, playing: list.filter((p) => p.playing).length, online: onl.n, inParties, made: stats.made, load, mem: Math.round(process.memoryUsage().rss / 1048576), maint: maint || "" }, parties: list });
   }
 
+  // [2026-12-15] the scores server (on this Pi, with its admin token): an account was just
+  // banned or temp banned (from the admin page's Reports, the Players tab, dk-scores, or a
+  // chat command): it leaves every party it's in now, as a moderator's kick (the host
+  // closes the party if it's theirs), and its game then shows the ban box
+  if (p0 === "/api/acct-kick" && req.method === "POST") {
+    let tok = "";
+    try { tok = fs.readFileSync(SCORES_TOKEN_FILE, "utf8").trim(); } catch (e) {}
+    if (!tok || !sameText(String(req.headers["x-admin-token"] || ""), tok)) return fail(res, 403, "No.");
+    return send(res, 200, { ok: true, n: kickAccount(String(body.name || "")) });
+  }
+
   // moderators: /kick and /ban (and unban) from the game
   if (p0 === "/api/admin") {
     const who = await staffGate(res, ip, body, "", "admin");
@@ -1915,7 +1926,8 @@ async function handle(req, res) {
   if (p0 === "/api/parties") {
     if (isBanned(ip, bdev)) return fail(res, 403, "You can't host multiplayer games right now.", { banned: true });
     if (parties.size >= MAX_PARTIES) return fail(res, 503, "The party server is full. Try again in a bit.");
-    if ((await accountOf(body)) === "") { log("ACCOUNT: no D&K account (party)", ipKey(ip).slice(0, 8)); return fail(res, 403, noAccountMsg(body), { account: false }); }
+    const hacct = await accountOf(body);
+    if (hacct === "") { log("ACCOUNT: no D&K account (party)", ipKey(ip).slice(0, 8)); return fail(res, 403, noAccountMsg(body), { account: false }); }
     // [v1.6] bot protection
     const pw = powCheck("create", body.pow);
     if (pw) return fail(res, pw === "old" ? 426 : 403, POW_MSG[pw], { pow: pw });
@@ -1952,7 +1964,7 @@ async function handle(req, res) {
     const pass = String(body.pass || "").slice(0, 24);
     if (priv && !pass) return fail(res, 400, "A private party needs a passcode.");
     const max = Math.max(2, Math.min(MAX_PLAYERS, Math.round(Number(body.max) || 4)));
-    const p = { id: id(6), token: id(18), name, priv, salt: id(9), pass: "", max, n: 1, playing: false, host: clean(body.host, 16) || "Host", hostIp: ip, hostDev: bdev, hostAdmin, roster: [], kicks: [], made: Date.now(), beat: Date.now(), app: appOf(body.app) };
+    const p = { id: id(6), token: id(18), name, priv, salt: id(9), pass: "", max, n: 1, playing: false, host: clean(body.host, 16) || "Host", hostIp: ip, hostDev: bdev, hostAdmin, roster: [], kicks: [], hostAcct: hacct || "", made: Date.now(), beat: Date.now(), app: appOf(body.app) };
     p.pass = priv ? hashPass(p.salt, pass) : "";
     newHistory(p, ip);
     parties.set(p.id, p);
@@ -2052,7 +2064,7 @@ async function handle(req, res) {
     }
     if (waiting >= MAX_PLAYERS) return fail(res, 429, "Lots of players are joining this party right now. Try again in a moment.");
     const rid = id(12);
-    requests.set(rid, { rid, party: p.id, name: jname, ip, dev: bdev, admin: false, helper: helperJoin, same: sameNet(ip, p.hostIp), rl: !!body.rl, offer: "", answer: "", given: false, done: false, seen: Date.now(), asked: Date.now() });
+    requests.set(rid, { rid, party: p.id, name: jname, acct: jacct || "", ip, dev: bdev, admin: false, helper: helperJoin, same: sameNet(ip, p.hostIp), rl: !!body.rl, offer: "", answer: "", given: false, done: false, seen: Date.now(), asked: Date.now() });
     stats.joins++;
     statDay(Date.now()).joins++;
     return send(res, 200, { rid });
@@ -2080,6 +2092,7 @@ async function handle(req, res) {
     if (Array.isArray(body.roster)) {
       p.roster = body.roster.slice(0, MAX_IN_PARTY).map((x) => ({ slot: Math.round(Number(x && x.slot)) || 0, name: clean(x && x.name, 16), rid: String((x && x.rid) || "").slice(0, 40) }));
       hRoster(p, p.roster);
+      if (recentBans.size) kickBanned(p); // [2026-12-15] (banned while they were still joining)
     }
     // [v1.7] a developer's name without the admin key: the host's party closes, and a
     // player using one is removed (also from parties made before this, and by games
@@ -2164,6 +2177,53 @@ async function handle(req, res) {
     return send(res, 200, { ok: true });
   }
   return fail(res, 404, "Not found.");
+}
+
+// [2026-12-15] out of every party: the parties it hosts close, and it's kicked from the
+// ones it joined (the host's game removes it on its next check-in). The number of parties.
+// A player still joining isn't in the host's list yet: for 2 minutes, a list that brings
+// them in kicks them then (kickBanned), and their join requests waiting now are dropped.
+const recentBans = new Map(); // norm(name) -> when
+function kickBanned(p, only) {
+  let n = 0;
+  const now = Date.now();
+  for (const [t, at] of recentBans) if (now - at > 120000) recentBans.delete(t);
+  if (p.hostAdmin) return 0; // (a developer's party: developers can't be banned)
+  const hit = (s) => !!s && (only ? norm(s) === only : recentBans.has(norm(s)));
+  if (hit(p.hostAcct) || hit(p.host)) {
+    if (!p.modClosed) {
+      p.modClosed = true;
+      hEvent(p, "ban", p.host + " (account banned)");
+      n++;
+    }
+    return n;
+  }
+  for (const x of p.roster) {
+    const r = requests.get(x.rid);
+    const who = norm((r && r.acct) || x.name) + ":" + x.slot;
+    if ((r && r.admin) || (p.banDone && p.banDone.has(who))) continue;
+    if (hit(r && r.acct) || hit(x.name)) {
+      p.kicks.push(x.slot);
+      (p.banDone = p.banDone || new Set()).add(who); // (once: the list may still show them a moment)
+      hEvent(p, "ban", x.name + " (account banned)");
+      n++;
+    }
+  }
+  return n;
+}
+function kickAccount(name) {
+  const t = norm(name);
+  if (!t) return 0;
+  recentBans.set(t, Date.now());
+  let n = 0;
+  for (const p of parties.values()) n += kickBanned(p, t);
+  for (const [rid, r] of requests) if (!r.done && !r.admin && (norm(r.acct) === t || norm(r.name) === t)) requests.delete(rid);
+  acctCache.clear();
+  if (n) {
+    stats.kicks += n;
+    log("ADMIN account banned: kicked", JSON.stringify(name), "out of", n, "part" + (n === 1 ? "y" : "ies"));
+  }
+  return n;
 }
 
 // body: { key, action: "kick" | "ban" | "unban", party, name }

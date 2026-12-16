@@ -26,19 +26,29 @@ const noteServer = http.createServer((req, res) => {
   req.on("data", (c) => (s += c));
   req.on("end", () => { NOTES.push({ title: req.headers.title, tags: req.headers.tags, click: req.headers.click, body: s }); res.end("{}"); });
 });
+// ([2026-12-15] the party server's stand-in: who a ban takes out of their party)
+const KICKS = [];
+const PARTY_PORT = NOTE_PORT + 1;
+process.env.PARTY_ADMIN = "http://127.0.0.1:" + PARTY_PORT;
+const partyServer = http.createServer((req, res) => {
+  let s = "";
+  req.on("data", (c) => (s += c));
+  req.on("end", () => { try { KICKS.push({ path: req.url, token: req.headers["x-admin-token"], ...JSON.parse(s) }); } catch (e) {} res.end('{"ok":true,"n":1}'); });
+});
 const W = require("./scores-wumpus");
 const S = require("./scores-server");
 
 let base, adminBase, token;
 test.before(async () => {
   await new Promise((ok) => noteServer.listen(NOTE_PORT, "127.0.0.1", ok));
+  await new Promise((ok) => partyServer.listen(PARTY_PORT, "127.0.0.1", ok));
   await new Promise((ok) => S.server.listen(0, "127.0.0.1", ok));
   await new Promise((ok) => S.admin.listen(0, "127.0.0.1", ok));
   base = "http://127.0.0.1:" + S.server.address().port + "/scores";
   adminBase = "http://127.0.0.1:" + S.admin.address().port;
   token = fs.readFileSync(path.join(process.env.DATA_DIR, "admin.token"), "utf8").trim();
 });
-test.after(() => { S.server.close(); S.admin.close(); noteServer.close(); fs.watchFile && fs.unwatchFile(process.env.ADMINS_FILE); });
+test.after(() => { S.server.close(); S.admin.close(); noteServer.close(); partyServer.close(); fs.watchFile && fs.unwatchFile(process.env.ADMINS_FILE); });
 
 async function call(p, body, key, ip) {
   // (new accounts need an email: the tests add one unless they say "email")
@@ -1702,7 +1712,7 @@ test("/report: a helper sends a player's chat lines; only Digits and Kineto see 
   assert.strictEqual((await call("/api/report", { name: "Report_X9" }, plain)).code, 429, "5 an hour");
   const r = await call("/api/report", { name: "report_target", lines: ["you all stink", "x".repeat(400)], party: "ABCD" }, hk);
   assert.strictEqual(r.code, 200, JSON.stringify(r.j));
-  assert.match(r.j.text, /Reported Report_Target with their last 2 chat lines/);
+  assert.match(r.j.text, /Reported Report_Target with the chat/);
   await new Promise((ok) => setTimeout(ok, 150));
   assert.ok(NOTES.slice(before).some((n) => /^Report: Report_Target/.test(n.title || "")), "a phone notice");
   // (helpers can't list or decide them)
@@ -1711,13 +1721,63 @@ test("/report: a helper sends a player's chat lines; only Digits and Kineto see 
   const e = list.j.reports.find((x) => x.name === "Report_Target");
   assert.ok(e && e.state === "open" && e.by === "Report_Helper" && e.byRole === "helper" && e.account);
   assert.strictEqual(list.j.reports.find((x) => x.name === "Report_Other").byRole, "player");
-  assert.strictEqual(e.lines[1].length, 300);
+  // (an older game's lines: the player's own, kept as { n, x })
+  assert.deepStrictEqual(e.lines[0], { n: "report_target", x: "you all stink" });
+  assert.strictEqual(e.lines[1].x.length, 300);
   const d = await call("/api/admin/report", { id: e.id, ban: true }, await kin());
   assert.strictEqual(d.code, 200, JSON.stringify(d.j));
   assert.match(d.j.text, /Banned Report_Target/);
   assert.strictEqual((await call("/api/admin/report", { id: e.id, ban: false }, await kin())).code, 409, "only once");
   assert.ok(!Object.values(S.DB.players.list).some((p) => p.name === "Report_Target"));
   await adm("/unban", { name: "Report_Target" });
+});
+
+test("[2026-12-15] /report sends the whole chat; the lines marked when banning go to the player's ban box, and a ban takes them out of their party", async () => {
+  const rk = await named("Rep2_Reporter");
+  const tk = await named("Rep2_Target");
+  const chat = [{ n: "Rep2_Reporter", x: "hi all" }, { n: "Rep2_Target", x: "you are ### dumb" }, { n: "Someone", x: "stop" }, { n: "rep2_target", x: "no u" }, { n: "Rep2_Target", x: "ok fine" }];
+  const r = await call("/api/report", { name: "Rep2_Target", lines: chat, party: "P1" }, rk);
+  assert.strictEqual(r.code, 200, JSON.stringify(r.j));
+  const list = await call("/api/admin/reports", {}, await kin());
+  const e = list.j.reports.find((x) => x.name === "Rep2_Target");
+  assert.deepStrictEqual(e.lines, chat, "everyone's lines, in order");
+  // a temp ban with lines 1 and 3 marked (and 2, someone else's, and 9, not there: left out)
+  KICKS.length = 0;
+  const d = await call("/api/admin/report", { id: e.id, tempban: 600, flag: [3, 1, 2, 9, 1] }, await kin());
+  assert.strictEqual(d.code, 200, JSON.stringify(d.j));
+  const after = (await call("/api/admin/reports", {}, await kin())).j.reports.find((x) => x.id === e.id);
+  assert.deepStrictEqual(after.flag, [1, 3]);
+  const me = await call("/api/me", undefined, tk);
+  assert.strictEqual(me.code, 200);
+  assert.strictEqual(me.j.ban.name, "Rep2_Target");
+  assert.ok(me.j.ban.until > Date.now());
+  assert.deepStrictEqual(me.j.ban.msgs, ["you are ### dumb", "no u"], "as typed, in order");
+  const locked = await call("/api/save/dash", undefined, tk);
+  assert.strictEqual(locked.code, 403);
+  assert.deepStrictEqual(locked.j.ban.msgs, ["you are ### dumb", "no u"], "with every locked answer");
+  await new Promise((ok) => setTimeout(ok, 150));
+  assert.ok(KICKS.some((k) => k.path === "/api/acct-kick" && k.name === "Rep2_Target" && k.token === token), "out of the party");
+  // a chat command's temp ban: no lines ("banned by an admin")
+  await adm("/unban", { name: "Rep2_Target" });
+  assert.ok(!(await call("/api/me", undefined, tk)).j.ban, "over");
+  assert.strictEqual((await call("/api/tempban", { name: "Rep2_Target", secs: 60 }, await kin())).code, 200);
+  assert.deepStrictEqual((await call("/api/me", undefined, tk)).j.ban.msgs, []);
+  await adm("/unban", { name: "Rep2_Target" });
+  // a ban from a report: the account goes, but its browser still learns why
+  const r2 = await call("/api/report", { name: "Rep2_Target", lines: chat }, await named("Rep2_Other"));
+  assert.strictEqual(r2.code, 200, JSON.stringify(r2.j));
+  const e2 = (await call("/api/admin/reports", {}, await kin())).j.reports.find((x) => x.name === "Rep2_Target" && x.state === "open");
+  KICKS.length = 0;
+  assert.strictEqual((await call("/api/admin/report", { id: e2.id, ban: true, flag: [4] }, await kin())).code, 200);
+  const gone = await call("/api/me", undefined, tk);
+  assert.strictEqual(gone.j.player, null);
+  assert.deepStrictEqual(gone.j.ban, { name: "Rep2_Target", until: 0, msgs: ["ok fine"] });
+  const bl = await call("/api/admin/banned", {}, await kin());
+  assert.ok(bl.j.banned.some((x) => x.name === "Rep2_Target") && !JSON.stringify(bl.j).includes('"keys"'), "the device keys stay on the server");
+  await new Promise((ok) => setTimeout(ok, 150));
+  assert.ok(KICKS.some((k) => k.name === "Rep2_Target"));
+  await adm("/unban", { name: "Rep2_Target" });
+  assert.ok(!(await call("/api/me", undefined, tk)).j.ban, "unbanned: no box");
 });
 
 test("IP addresses: each account's last few (90 days), where they are, and who shares one: Digits and Kineto only", async () => {

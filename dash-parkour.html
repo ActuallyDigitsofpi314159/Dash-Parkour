@@ -57299,6 +57299,9 @@ function program() {
     MP.gates = {};
     MP.gateSent = {};
     MP.finished = false;
+    if (scene === "Multiplayer" && !MP.active) {
+      dashBanCheck(); // [2026-12-15]
+    }
     // [v1.5] no name yet: ask for one first
     if (scene === "Multiplayer" && !MP.active && !MP.join && !mpRulesOk() && !(MP.modal && MP.modal.rules)) {
       // [v1.9] the rules first (once), then the name
@@ -59134,6 +59137,9 @@ function program() {
         if (!MP.isHost && fromId === 0) {
           MP.kicked = true;
           mpLeave(m.nm ? "That name belongs to the game's makers. Pick another name to play." : m.mod ? "A moderator removed you from the game." : "The host removed you from the game.");
+          if (m.mod) {
+            dashBanCheck(); // [2026-12-15] (banned: the ban box says why)
+          }
         }
         return;
     }
@@ -59217,6 +59223,19 @@ function program() {
   // goes: the username can never be used again, and all its times), /tempban NAME SECONDS,
   // /unban. DASH adds /spec and the number keys' line. The accounts (DKMP.accounts) are
   // the website's (dk-scores.js); the servers check who is asking.
+  // [2026-12-15] a temp-banned or banned account: the website's ban box (dk-scores.js),
+  // with how long and, for a ban from a report, the messages it was for. Asked when a
+  // moderator removes this player or closes their party, and when multiplayer opens.
+  var dashBanCheck = function dashBanCheck() {
+    var S = window.DKScores;
+    if (S && S.checkBan) {
+      S.checkBan().then(function (shown) {
+        if (shown) {
+          MP.chatOpen = false;
+        }
+      }, function () {});
+    }
+  };
   var MPACC = window.DKMP ? window.DKMP.accounts({
     game: "dash",
     server: {
@@ -64824,6 +64843,7 @@ function program() {
     },
     onModClosed: function () {
       mpLeave("A moderator closed this party.");
+      dashBanCheck(); // [2026-12-15]
     },
     takesInvites: function () {
       return settings.mpInvites !== false; // [v1.5] Receive Invites

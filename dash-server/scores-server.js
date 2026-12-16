@@ -83,9 +83,11 @@ function writeJson(f, data) {
 // denied: { boardId: { id: [score, at, why] } }   (shown to that player for 24 hours)
 // play: { dash: { p: { id: rec }, dev: { deviceHash: rec } } }, rec = { all, d: { day: ms }, at }
 // review: { list: { id: { id, board, pid, ms, at, run, rec, z, gt, mode, notified } } }   (DASH runs to watch)
-// reports: { list: { id: { id, at, by, byRole, name, pid, lines: [text], party, state, decidedBy, decidedAt } } }
+// reports: { list: { id: { id, at, by, byRole, name, pid, lines: [{ n, x }], party, state, decidedBy, decidedAt, flag: [i] } } }
 //   ([2026-12-09] a helper's /report in DASH: the player and their chat lines, for Digits and
-//   Kineto to ban or dismiss; kept 30 days)
+//   Kineto to ban or dismiss; kept 30 days. [2026-12-15] the whole chat in order, everyone's
+//   lines as typed: n the name, x the line (older reports: lines are the player's own, as
+//   text). flag: the lines Digits or Kineto marked when banning, shown to the banned player)
 // bugs: { list: { id: { id, at, by, pid, text, game, where, ua, state, decidedBy, decidedAt } } }
 //   ([2026-12-12] /bugreport in DASH: a signed-in player's bug, for the admin page's Bugs tab;
 //   kept 60 days)
@@ -115,6 +117,10 @@ for (const p of Object.values(DB.players.list)) {
   for (const k of p.keys || []) byKey.set(k, p.id);
   byName.set(p.lc, p.id);
 }
+// [2026-12-15] a banned (deleted) account's device keys -> its username (lower case), so
+// the game and the Account page can still show that browser why it was banned
+const byBannedKey = new Map();
+for (const [lc, e] of Object.entries(DB.banned.names)) for (const k of (e && e.keys) || []) byBannedKey.set(k, lc);
 
 // The boards: higher or lower is better. More games join later.
 const BOARDS = {
@@ -273,14 +279,38 @@ function howLong(ms) {
   return n + " " + u[1] + (n === 1 ? "" : "s");
 }
 const lockText = (p) => "This account is temporarily banned for " + howLong(lockLeft(p)) + " more (for breaking the rules).";
-function tempBan(p, secs, by) {
+// ([2026-12-15] msgs: the report lines Digits or Kineto marked, shown to the player in the
+// ban box; none (a ban from the game's chat, or the Players tab): "banned by an admin")
+function tempBan(p, secs, by, msgs) {
   if (DEV_SHOWN[p.lc]) return "That's a developer: their account can't be banned.";
   secs = Math.floor(Number(secs));
   if (!(secs >= 1 && secs <= 10 * 365 * 86400)) return "Give the seconds as a number from 1 up.";
-  p.lock = { until: now() + secs * 1000, at: now(), by: by || "", secs };
+  p.lock = { until: now() + secs * 1000, at: now(), by: by || "", secs, msgs: cleanMsgs(msgs) };
   save("players");
   log("TEMP BANNED", p.name, "for", secs + "s", "by", by || "?");
+  partyKick(p.name);
   return "";
+}
+const cleanMsgs = (m) => (Array.isArray(m) ? m : []).slice(0, 40).map((x) => String(x == null ? "" : x).replace(/[\u0000-\u001f]+/g, " ").slice(0, 300)).filter(Boolean);
+// [2026-12-15] what the ban box shows the banned player (their own browser only): the
+// username, until (0: for good), and the marked lines (none: "banned by an admin")
+const banView = (name, until, msgs) => ({ name, until: until || 0, msgs: cleanMsgs(msgs) });
+// [2026-12-15] a ban or temp ban takes them out of any party they're in now (the party
+// server on this Pi; before, only a ban typed in that party's own chat did): fire and forget
+const PARTY_ADMIN = process.env.PARTY_ADMIN === undefined ? "http://127.0.0.1:8787" : process.env.PARTY_ADMIN;
+function partyKick(name) {
+  if (!PARTY_ADMIN) return;
+  let u;
+  try { u = new URL("/api/acct-kick", PARTY_ADMIN); } catch (e) { return; }
+  const s = JSON.stringify({ name });
+  const req = http.request(u, { method: "POST", timeout: 4000, headers: { "X-Admin-Token": ADMIN_TOKEN, "Content-Type": "application/json", "Content-Length": Buffer.byteLength(s) } }, (res) => {
+    let t = "";
+    res.on("data", (c) => { if (t.length < 2048) t += c; });
+    res.on("end", () => { try { const j = JSON.parse(t); if (j.n) log("PARTY KICK", name, "out of", j.n, "part" + (j.n === 1 ? "y" : "ies")); } catch (e) {} });
+  });
+  req.on("timeout", () => req.destroy(new Error("timed out")));
+  req.on("error", (e) => log("PARTY KICK: the party server didn't answer (" + e.message + ")"));
+  req.end(s);
 }
 const tempBanText = (p) => "Temp banned " + p.name + " for " + howLong(p.lock.until - now()) + " (their times and progress are kept; /unban ends it early).";
 // [2026-12-07] the account's email: asked when an account is made (accounts made before
@@ -743,7 +773,7 @@ setInterval(sweepRuns, 60000).unref();
 // runs waiting for review, "Denied" notes, playtime, saved progress, reset requests, its
 // games going on now), and its username can't be used again. Their Wi-Fi and device
 // aren't blocked. Digits's and Kineto's accounts can't be banned.
-function banPlayer(p, by) {
+function banPlayer(p, by, msgs) {
   if (DEV_SHOWN[p.lc]) return "That's a developer: their account can't be banned.";
   for (const board of Object.keys(DB.boards)) delete DB.boards[board][p.id];
   for (const board of Object.keys(DB.denied)) delete DB.denied[board][p.id];
@@ -755,10 +785,13 @@ function banPlayer(p, by) {
   delete DB.players.list[p.id];
   byName.delete(p.lc);
   for (const k of p.keys || []) byKey.delete(k);
-  DB.banned.names[p.lc] = { name: p.name, at: now(), by: by || "" };
+  // ([2026-12-15] with its device keys and the marked lines, for the ban box)
+  DB.banned.names[p.lc] = { name: p.name, at: now(), by: by || "", keys: (p.keys || []).slice(), msgs: cleanMsgs(msgs) };
+  for (const k of p.keys || []) byBannedKey.set(k, p.lc);
   for (const w of ["boards", "denied", "review", "play", "saves", "resets", "players", "banned"]) save(w);
   saveRuns();
   log("BANNED", p.name, "by", by || "?", "(account and everything kept for it deleted)");
+  partyKick(p.name);
   return "";
 }
 function unbanName(name, by) {
@@ -772,6 +805,7 @@ function unbanName(name, by) {
     return true;
   }
   if (!DB.banned.names[lc]) return false;
+  for (const k of DB.banned.names[lc].keys || []) byBannedKey.delete(k);
   delete DB.banned.names[lc];
   save("banned");
   log("UNBANNED the username", lc, "by", by || "?");
@@ -950,9 +984,14 @@ async function handle(req, res) {
   const me = playerFor(req);
   const device = devOf(req);
   if (me) ipSeen(me, ip);
-  if (req.method === "GET" && p0 === "/api/me") return ok({ player: pub(me) });
+  // ([2026-12-15] a temp-banned or banned account: why, for the ban box)
+  if (req.method === "GET" && p0 === "/api/me") {
+    if (me) return ok({ player: pub(me), ...(lockLeft(me) ? { ban: banView(me.name, me.lock.until, me.lock.msgs) } : {}) });
+    const k = String(req.headers["x-dk-key"] || ""), blc = k.length >= 20 && byBannedKey.get(sha(k)), be = blc && DB.banned.names[blc];
+    return ok({ player: null, ...(be ? { ban: banView(be.name, 0, be.msgs) } : {}) });
+  }
   // [2026-12-12] a temp-banned account: only looking (the boards, search) and signing out
-  if (me && lockLeft(me) && !(req.method === "GET" && (p0.startsWith("/api/board/") || p0 === "/api/find")) && p0 !== "/api/signout" && p0 !== "/api/oops" && p0 !== "/api/delete") return fail(403, lockText(me), { locked: me.lock.until }); // ([2026-12-14] deleting too)
+  if (me && lockLeft(me) && !(req.method === "GET" && (p0.startsWith("/api/board/") || p0 === "/api/find")) && p0 !== "/api/signout" && p0 !== "/api/oops" && p0 !== "/api/delete") return fail(403, lockText(me), { locked: me.lock.until, ban: banView(me.name, me.lock.until, me.lock.msgs) }); // ([2026-12-14] deleting too)
 
   if (req.method === "GET" && p0.startsWith("/api/board/")) {
     const board = p0.slice(11);
@@ -1048,7 +1087,7 @@ async function handle(req, res) {
       if (!b.pass) return fail(409, hasPass ? "That username is taken. If it's yours, type its password." : "That username is taken. Pick another one.", { taken: true, pass: hasPass });
       if (over("pass", ip, 5, 60000) || over("passname", lc, 10, 60000)) return fail(429, "Too many tries. Wait a minute.");
       if (!(await passOk(p, b.pass))) return fail(403, "Wrong password.", { taken: true, pass: hasPass });
-      if (lockLeft(p)) return fail(403, lockText(p), { locked: p.lock.until });
+      if (lockLeft(p)) return fail(403, lockText(p), { locked: p.lock.until, ban: banView(p.name, p.lock.until, p.lock.msgs) });
       const key = newKey(p);
       sawDevice(p, device);
       save("players");
@@ -1497,14 +1536,18 @@ async function handle(req, res) {
     if (name.toLowerCase() === me.lc) return fail(400, "That's you!");
     if (!staff && over("report1", "p" + me.id + ":" + name.toLowerCase(), 1, 1800000)) return ok({ ok: true, text: "You reported " + name + " a moment ago. Digits and Kineto will take a look." });
     if (over("report", "p" + me.id, staff ? 20 : 5, 3600000)) return fail(429, "That's a lot of reports. Wait a while.");
-    const lines = (Array.isArray(b.lines) ? b.lines : []).slice(-40).map((x) => String(x == null ? "" : x).replace(/[\u0000-\u001f]+/g, " ").slice(0, 300)).filter(Boolean);
+    // ([2026-12-15] the whole chat, everyone's lines in order: { n, x }; an older game sends
+    // just the player's own lines, as text)
+    const tx = (v) => String(v == null ? "" : v).replace(/[\u0000-\u001f]+/g, " ");
+    const lines = (Array.isArray(b.lines) ? b.lines : []).slice(-60).map((x) => (x && typeof x === "object" ? { n: tx(x.n).slice(0, 16), x: tx(x.x).slice(0, 300) } : { n: name, x: tx(x).slice(0, 300) })).filter((x) => x.n && x.x);
     const p = findPlayer(name);
     const e = { id: crypto.randomBytes(9).toString("base64url"), at: now(), by: me.name, byRole: roleOf(me) || "player", name: p ? p.name : name, pid: p ? p.id : 0, lines, party: String(b.party || "").slice(0, 40), state: "open" };
+    const theirs = lines.filter((x) => x.n.toLowerCase() === name.toLowerCase()).map((x) => x.x);
     DB.reports.list[e.id] = e;
     save("reports");
-    log("REPORT", me.name, "reported", e.name, lines.length + " chat lines", e.id);
-    notifySend("Report: " + e.name, me.name + " reported " + e.name + (lines.length ? ":\n" + lines.slice(-3).join("\n") : " (no chat lines)"), SITE.replace(/\/$/, "") + "/admin/?report=" + e.id, "warning");
-    return ok({ ok: true, text: "Reported " + e.name + (lines.length ? " with their last " + lines.length + " chat line" + (lines.length === 1 ? "" : "s") : "") + ". Digits and Kineto will take a look." });
+    log("REPORT", me.name, "reported", e.name, theirs.length + " of their lines in " + lines.length + " chat lines", e.id);
+    notifySend("Report: " + e.name, me.name + " reported " + e.name + (theirs.length ? ":\n" + theirs.slice(-3).join("\n") : lines.length ? " (they wrote nothing in that chat)" : " (no chat lines)"), SITE.replace(/\/$/, "") + "/admin/?report=" + e.id, "warning");
+    return ok({ ok: true, text: "Reported " + e.name + (lines.length ? " with the chat" : "") + ". Digits and Kineto will take a look." });
   }
   // [2026-12-12] /bugreport in DASH: a signed-in player's bug (a few a day), for the admin
   // page's Bugs tab. (Not bugs, or suggestions: the box warns that's a ban.)
@@ -1965,22 +2008,27 @@ function adminCmd(a, b, q, post, by) {
     if (!e) return R(404, { error: "That report is gone." });
     if (e.state !== "open") return R(409, { error: "Already " + e.state + (e.decidedBy ? " by " + e.decidedBy : "") + "." });
     let text = "Dismissed.";
+    // ([2026-12-15] flag: the numbers of the player's own lines Digits or Kineto marked; the
+    // ban box shows them to the player, as typed)
+    const flag = (Array.isArray(b.flag) ? b.flag : []).map(Number).filter((i, j, a) => Number.isInteger(i) && e.lines[i] && a.indexOf(i) === j && (typeof e.lines[i] === "string" || String(e.lines[i].n).toLowerCase() === e.name.toLowerCase())).sort((x, y) => x - y);
+    const msgs = (b.tempban || b.ban) ? flag.map((i) => (typeof e.lines[i] === "string" ? e.lines[i] : e.lines[i].x)) : [];
     // ([2026-12-12] tempban: seconds, a temp ban instead; the report is kept as "temp banned")
     if (b.tempban) {
       const p = e.pid && DB.players.list[e.pid];
       if (!p) return R(404, { error: e.name + " has no D&K account to ban (kick them from the party instead)." });
-      const bad = tempBan(p, b.tempban, by);
+      const bad = tempBan(p, b.tempban, by, msgs);
       if (bad) return R(400, { error: bad });
       text = tempBanText(p);
     } else if (b.ban) {
       const p = e.pid && DB.players.list[e.pid];
       if (p) {
-        const bad = banPlayer(p, by);
+        const bad = banPlayer(p, by, msgs);
         if (bad) return R(403, { error: bad });
         text = "Banned " + p.name + ": their account and all its times are gone, and nobody can use that username again.";
       } else text = e.name + " has no D&K account to ban (kick them from the party instead).";
     }
     e.state = b.tempban ? "temp banned" : b.ban ? "banned" : "dismissed";
+    if (msgs.length) e.flag = flag;
     e.decidedBy = by;
     e.decidedAt = now();
     save("reports");
@@ -2006,7 +2054,7 @@ function adminCmd(a, b, q, post, by) {
     return R(200, { ok: true });
   }
   if (a === "/oops") return R(200, { oops: OOPS.slice().reverse() });
-  if (a === "/banned") return R(200, { banned: Object.values(DB.banned.names).concat(Object.values(DB.players.list).filter((p) => lockLeft(p)).map((p) => ({ name: p.name, at: p.lock.at, by: p.lock.by, until: p.lock.until }))) }); // ([2026-12-12] with the temp bans: until)
+  if (a === "/banned") return R(200, { banned: Object.values(DB.banned.names).map(({ keys, ...x }) => x).concat(Object.values(DB.players.list).filter((p) => lockLeft(p)).map((p) => ({ name: p.name, at: p.lock.at, by: p.lock.by, until: p.lock.until }))) }); // ([2026-12-12] with the temp bans: until)
   const p = findPlayer(b.name);
   if (!p) return R(404, { error: "No player called " + b.name });
   if (a === "/ban") {
