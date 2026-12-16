@@ -1241,13 +1241,26 @@ function dkSecret() {
 }
 const dkUsed = new Map(); // signature -> when (each one works once)
 const dkHits = new Map(); // address -> its requests in the last hour (30 at most)
-function piLanAddress() {
-  for (const list of Object.values(os.networkInterfaces())) for (const a of list || []) if ((a.family === "IPv4" || a.family === 4) && !a.internal && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(a.address)) return a.address;
-  return "";
+// (this Pi's home address: the one it would send from towards the PC, or the internet; a
+// UDP "connection" sends nothing. The service's sandbox doesn't allow listing interfaces.)
+const PRIVATE4 = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)\d{1,3}\.\d{1,3}(\.\d{1,3})?$/;
+function piLanAddress(toward) {
+  return new Promise((ok) => {
+    let sock;
+    try { sock = require("dgram").createSocket("udp4"); } catch (e) { return ok(""); }
+    const done = (a) => { try { sock.close(); } catch (e) {} ok(PRIVATE4.test(a || "") ? a : ""); };
+    sock.on("error", () => done(""));
+    try {
+      sock.connect(9, PRIVATE4.test(String(toward || "")) ? toward : "1.1.1.1", (err) => {
+        if (err) return done("");
+        try { done(sock.address().address); } catch (e) { done(""); }
+      });
+    } catch (e) { done(""); }
+  });
 }
 // can this Pi open a connection to the PC's DK Remote port? (true, false, or null: not asked)
 function dkReach(lan) {
-  if (!/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)\d{1,3}\.\d{1,3}(\.\d{1,3})?$/.test(String(lan || ""))) return Promise.resolve(null);
+  if (!PRIVATE4.test(String(lan || ""))) return Promise.resolve(null);
   return new Promise((ok) => {
     const sock = require("net").connect({ host: lan, port: 8765, timeout: 2000 });
     const end = (v) => { sock.destroy(); ok(v); };
@@ -1265,7 +1278,7 @@ async function dkRemoteTurn(res, body) {
   if (!(Math.abs(Date.now() / 1000 - t) < 300) || !sameText(sig, want) || dkUsed.has(sig)) return fail(res, 403, "No.");
   for (const [k, at] of dkUsed) if (Date.now() - at > 600000) dkUsed.delete(k);
   dkUsed.set(sig, Date.now());
-  const info = { pi: piLanAddress(), reach: await dkReach(body.lan) };
+  const info = { pi: await piLanAddress(body.lan), reach: await dkReach(body.lan) };
   const st = turnState();
   const c = turnConf();
   if (!st.on || !c || c.kind !== "cloudflare") return send(res, 200, { ...info, iceServers: [], why: st.on ? "the relay here isn't Cloudflare's" : "the relay is off (" + (st.why || "?") + ")" });
