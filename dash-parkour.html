@@ -8832,6 +8832,45 @@ function _typeof(o) {
           dashRafLast = 0,
           dashRefresh = 16.7,
           dashCost = 4;
+        // [2026-12-16] A steady 30 on a slow computer: when the frames keep missing the
+        // display's refresh (a 2-core Chromebook: 17, 33, 50 ms, all mixed, which looks like
+        // stutter), the game is made on every other refresh instead, evenly. It tries the full
+        // rate again after 30 s (then 1, 2, 4 minutes if it has to come back each time).
+        var dashHalf = false,
+          dashHalfMiss = [],
+          dashHalfLastTick = 0,
+          dashHalfUntil = 0,
+          dashHalfWait = 30000,
+          dashHalfLeftAt = 0,
+          dashHalfStart = 0;
+        var dashHalfWatch = function (iv, now) {
+          if (!dashHalfStart) dashHalfStart = now;
+          if (window.__dashUncapped || document.hidden || !iv || iv > 250 || now - dashHalfStart < 3000 || dashRefresh > 20) {
+            return;
+          }
+          if (dashHalf) {
+            if (now >= dashHalfUntil) {
+              dashHalf = false; // (try the full rate again)
+              dashHalfLeftAt = now;
+              dashHalfMiss = [];
+            }
+            return;
+          }
+          dashHalfMiss.push(iv > dashRefresh * 1.5 ? 1 : 0);
+          if (dashHalfMiss.length > 120) dashHalfMiss.shift();
+          var miss = 0;
+          for (var i = 0; i < dashHalfMiss.length; i++) miss += dashHalfMiss[i];
+          if (dashHalfMiss.length >= 60 && miss >= 12) {
+            // back within a minute of trying the full rate: wait longer next time
+            dashHalfWait = dashHalfLeftAt && now - dashHalfLeftAt < 60000 ? Math.min(dashHalfWait * 2, 240000) : 30000;
+            dashHalf = true;
+            dashHalfUntil = now + dashHalfWait;
+            dashHalfMiss = [];
+          }
+        };
+        window.__dashHalfRate = function () {
+          return dashHalf;
+        };
         var dashTimed = function (ts) {
           var t0 = window.performance.now();
           dashTick(ts);
@@ -8841,8 +8880,21 @@ function _typeof(o) {
         var dashOnRaf = function (ts) {
           dashRafPending = false;
           var now = window.performance.now();
-          if (dashRafLast && now - dashRafLast < 40) dashRefresh += (now - dashRafLast - dashRefresh) * 0.05;
-          dashRafLast = now;
+          // ([2026-12-16] timed by the refresh's own time, not when this ran: a late start
+          // followed by one on time looked like a refresh of a few ms. The display's refresh:
+          // from the intervals near it only; slow frames (33, 50 ms) pulled it up before.)
+          var dashVs = ts > 0 ? ts : now;
+          var dashIv = dashRafLast ? dashVs - dashRafLast : 0;
+          if (dashRafLast && dashIv > 4 && dashIv < 40 && dashIv < dashRefresh * 1.25) dashRefresh += (dashIv - dashRefresh) * 0.05;
+          dashRafLast = dashVs;
+          dashHalfWatch(dashIv, now);
+          // [2026-12-16] (a steady 30: this refresh is skipped, the next one makes the frame)
+          if (dashHalf && dashVs - dashHalfLastTick < dashRefresh * 1.5) {
+            dashRafPending = true;
+            dashRaf = window.requestAnimationFrame(dashOnRaf);
+            return;
+          }
+          dashHalfLastTick = dashVs;
           dashLastPresent = now;
           // (adaptive resolution removed by request: always full resolution)
           dashTimed(ts);
@@ -8894,6 +8946,9 @@ function _typeof(o) {
             if (dt > 0.94 && dt < 1.06) {
               dashDebt = dt - 1;
               dt = 1;
+            } else if (dashHalf && dt > 1.88 && dt < 2.12) {
+              dashDebt = dt - 2; // [2026-12-16] (a steady 30: two whole frames)
+              dt = 2;
             }
           }
           dashLast = now;
