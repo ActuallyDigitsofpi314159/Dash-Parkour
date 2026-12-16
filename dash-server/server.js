@@ -943,8 +943,8 @@ function cfRequest(host, pth, token, body, method) {
     req.end(data);
   });
 }
-function cloudflareIce(c, owner) {
-  return cfRequest("rtc.live.cloudflare.com", "/v1/turn/keys/" + encodeURIComponent(c.id) + "/credentials/generate-ice-servers", c.token, { ttl: TURN_TTL, customIdentifier: String(owner || "").slice(0, 60) }).then((j) => {
+function cloudflareIce(c, owner, ttl) {
+  return cfRequest("rtc.live.cloudflare.com", "/v1/turn/keys/" + encodeURIComponent(c.id) + "/credentials/generate-ice-servers", c.token, { ttl: ttl || TURN_TTL, customIdentifier: String(owner || "").slice(0, 60) }).then((j) => {
     let list = j.iceServers;
     if (list && !Array.isArray(list)) list = [list];
     // (browsers can't use port 53)
@@ -958,6 +958,7 @@ function revokeTurn(c, username) {
   return cfRequest("rtc.live.cloudflare.com", "/v1/turn/keys/" + encodeURIComponent(c.id) + "/credentials/" + encodeURIComponent(username) + "/revoke", c.token, {}).catch((e) => log("TURN: couldn't cancel a login:", e.message));
 }
 function revokeAllTurn(why) {
+  dkRevokeAll(why);
   const c = turnConf();
   let n = 0;
   for (const [k, t] of turnIssued) {
@@ -1028,16 +1029,33 @@ async function readTurnMeter() {
     for (const g of acc.callsTurnUsageAdaptiveGroups || []) b += Number(g.sum && g.sum.egressBytes) || 0;
     return b;
   };
+  // ([2026-12-15] DK Remote's share: its logins among the 200 that moved the most (a stream
+  // moves gigabytes, a DASH login megabytes, so its logins that count are always there))
+  const dkSum = async (from) => {
+    if (!dkSeen.size) return 0;
+    const j = await q('callsTurnUsageAdaptiveGroups(limit: 200, orderBy: [sum_egressBytes_DESC], filter: { date_geq: "' + from + '", date_leq: "' + gqlDay(new Date()) + '" }) { dimensions { username } sum { egressBytes } }');
+    if (j.errors && j.errors.length) throw new Error(String(j.errors[0].message || "query error"));
+    const acc = j.data && j.data.viewer && j.data.viewer.accounts && j.data.viewer.accounts[0];
+    let d = 0;
+    for (const g of (acc && acc.callsTurnUsageAdaptiveGroups) || []) if (g.dimensions && dkSeen.has(g.dimensions.username)) d += Number(g.sum && g.sum.egressBytes) || 0;
+    return d;
+  };
+  let dkBytes = 0, dkToday = 0;
   try {
     const now = Date.now(), day = gqlDay(new Date());
     const bytes = await sum(gqlDay(new Date(now - 29 * 864e5)));
     const today = await sum(day);
+    dkBytes = await dkSum(gqlDay(new Date(now - 29 * 864e5)));
+    dkToday = await dkSum(day);
     const prev = turnUse;
     // (how fast it's going: measured over at least 30 s, the meter's own delay)
     let rate = prev.v === 2 && prev.day === day ? prev.rate || 0 : 0;
     if (prev.v === 2 && prev.day === day && prev.at && now - prev.at >= 30000) rate = Math.max(0, (today - prev.today) / ((now - prev.at) / 1000));
-    turnUse = { v: 2, month: turnMonth(), bytes, today, day, at: now, rate, lockUntil: prev.lockUntil || 0, lockWhy: prev.lockWhy || "" };
+    turnUse = { v: 2, month: turnMonth(), bytes, today, day, at: now, rate, lockUntil: prev.lockUntil || 0, lockWhy: prev.lockWhy || "", dkBytes, dkToday };
     writeJson(TURN_USE_FILE, turnUse);
+    // [2026-12-15] DK Remote over its own share: its logins stop (DASH's relay carries on)
+    const dkOver = dkOverWhy();
+    if (dkOver) dkRevokeAll(dkOver);
     const soon = rate * 15 * 60; // what 15 more minutes like the last one would add
     if (bytes + soon >= c.budgetGB * 1e9) {
       // (stays off until the 30 days have room again: checked once a day)
@@ -1174,6 +1192,101 @@ setInterval(() => {
   for (const [k, t] of turnIssued) if (t.until < Date.now()) turnIssued.delete(k), gone++;
   if (gone) saveIssued();
 }, 10 * 60 * 1000).unref();
+
+// ---------------- [2026-12-15] DK Remote: Cloudflare relay logins for Kineto's PC ----------------
+// DK Remote (the remote desktop on Kineto's PC) gets its relay logins from the same Cloudflare
+// relay DASH uses, so nothing has to be set up on the PC. Only DK Remote can ask: each request
+// is signed with the secret it already shares with the relay on this Pi (DATA_DIR/dkremote.json
+// { secret }, the dk-remote-turn coturn's static-auth-secret). Its share is capped apart from
+// DASH's: 20 GB a day and 200 GB in any 30 days (a stream through the relay is 5-9 GB an hour),
+// read from Cloudflare's meter with DASH's (readTurnMeter); past it, DK Remote's logins stop
+// and DASH keeps the rest of the guard (60 GB a day, 900 GB in 30 days). The answer also says
+// this Pi's home address (pi), so DK Remote follows the Pi when it moves, and whether this Pi
+// can reach the PC's DK Remote port (reach): the backup connector here needs that.
+const DK_FILE = path.join(DATA_DIR, "dkremote.json");
+const DK_ISSUED_FILE = path.join(DATA_DIR, "turn-dkremote.json");
+const DK_DAY_GB = 20, DK_30_GB = 200;
+const DK_TTL = 12 * 3600;
+const dkIssued = new Map(); // username -> until (the logins that still work)
+const dkSeen = new Map(); // username -> when it was made (31 days: its traffic counts in the 30)
+for (const [u, t] of Object.entries(readJson(DK_ISSUED_FILE, {}) || {})) if (t && t.at > Date.now() - 31 * 864e5) { dkSeen.set(u, t.at); if (t.until > Date.now()) dkIssued.set(u, t.until); }
+function dkSave() {
+  const o = {};
+  for (const [u, at] of dkSeen) if (at > Date.now() - 31 * 864e5) o[u] = { at, until: dkIssued.get(u) || 0 };
+  writeJson(DK_ISSUED_FILE, o);
+}
+function dkOverWhy() {
+  if ((turnUse.dkToday || 0) >= DK_DAY_GB * 1e9 * 0.97) return "DK Remote's share for today (" + DK_DAY_GB + " GB) is used up: back tomorrow (UTC)";
+  if ((turnUse.dkBytes || 0) >= DK_30_GB * 1e9 * 0.97) return "DK Remote's share for 30 days (" + DK_30_GB + " GB) is used up";
+  return "";
+}
+function dkRevokeAll(why) {
+  const c = turnConf();
+  let n = 0;
+  for (const [u, until] of dkIssued) {
+    if (until > Date.now()) {
+      revokeTurn(c, u);
+      n++;
+    }
+  }
+  dkIssued.clear();
+  if (n) {
+    dkSave();
+    log("DK REMOTE: cancelled", n, "relay login" + (n === 1 ? "" : "s") + " (" + why + ")");
+  }
+}
+function dkSecret() {
+  const j = readJson(DK_FILE, {}) || {};
+  return /^[0-9a-f]{32,128}$/.test(String(j.secret || "")) ? String(j.secret) : "";
+}
+const dkUsed = new Map(); // signature -> when (each one works once)
+const dkHits = new Map(); // address -> its requests in the last hour (30 at most)
+function piLanAddress() {
+  for (const list of Object.values(os.networkInterfaces())) for (const a of list || []) if ((a.family === "IPv4" || a.family === 4) && !a.internal && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(a.address)) return a.address;
+  return "";
+}
+// can this Pi open a connection to the PC's DK Remote port? (true, false, or null: not asked)
+function dkReach(lan) {
+  if (!/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)\d{1,3}\.\d{1,3}(\.\d{1,3})?$/.test(String(lan || ""))) return Promise.resolve(null);
+  return new Promise((ok) => {
+    const sock = require("net").connect({ host: lan, port: 8765, timeout: 2000 });
+    const end = (v) => { sock.destroy(); ok(v); };
+    sock.on("connect", () => end(true));
+    sock.on("timeout", () => end(false));
+    sock.on("error", () => end(false));
+  });
+}
+async function dkRemoteTurn(res, body) {
+  const secret = dkSecret();
+  if (!secret) return fail(res, 404, "Not found.");
+  const t = Math.floor(Number(body.t));
+  const sig = String(body.sig || "");
+  const want = crypto.createHmac("sha256", secret).update("dk-remote-turn:" + t).digest("hex");
+  if (!(Math.abs(Date.now() / 1000 - t) < 300) || !sameText(sig, want) || dkUsed.has(sig)) return fail(res, 403, "No.");
+  for (const [k, at] of dkUsed) if (Date.now() - at > 600000) dkUsed.delete(k);
+  dkUsed.set(sig, Date.now());
+  const info = { pi: piLanAddress(), reach: await dkReach(body.lan) };
+  const st = turnState();
+  const c = turnConf();
+  if (!st.on || !c || c.kind !== "cloudflare") return send(res, 200, { ...info, iceServers: [], why: st.on ? "the relay here isn't Cloudflare's" : "the relay is off (" + (st.why || "?") + ")" });
+  const over = dkOverWhy();
+  if (over) return send(res, 200, { ...info, iceServers: [], why: over });
+  let servers;
+  try {
+    servers = await cloudflareIce(c, "dk-remote", DK_TTL);
+  } catch (e) {
+    log("DK REMOTE: couldn't get a relay login:", e.message);
+    return send(res, 200, { ...info, iceServers: [], why: "Cloudflare didn't give a login" });
+  }
+  const login = servers.find((x) => x.username);
+  if (login) {
+    dkIssued.set(login.username, Date.now() + DK_TTL * 1000);
+    dkSeen.set(login.username, Date.now());
+    dkSave();
+  }
+  log("DK REMOTE: a relay login (" + Math.round((turnUse.dkToday || 0) / 1e6) + " MB today, " + Math.round((turnUse.dkBytes || 0) / 1e6) + " MB in 30 days)" + (info.reach === false ? "; this Pi can't reach the PC at " + body.lan + ":8765" : ""));
+  return send(res, 200, { ...info, iceServers: servers, ttl: DK_TTL, gbToday: (turnUse.dkToday || 0) / 1e9, gb30: (turnUse.dkBytes || 0) / 1e9, capDay: DK_DAY_GB, cap30: DK_30_GB });
+}
 
 // ---------------- HTTP helpers ----------------
 const API_HEADERS = {
@@ -1900,6 +2013,16 @@ async function handle(req, res) {
     const inParties = [...parties.values()].reduce((a, p) => a + p.n, 0);
     const list = [...parties.values()].map((p) => ({ id: p.id, name: p.name, host: p.host, hostAdmin: !!p.hostAdmin, n: p.n, max: p.max, playing: !!p.playing, priv: !!p.priv, made: p.made, players: [{ name: p.host, host: true, admin: !!p.hostAdmin }].concat(p.roster.map((x) => { const r = requests.get(x.rid); return { name: x.name, admin: !!(r && r.admin), helper: !!(r && r.helper) }; })) }));
     return send(res, 200, { role: who.role, name: who.shown, status: { up: Math.round((Date.now() - startedAt) / 1000), piUp: Math.round(piUp), parties: parties.size, playing: list.filter((p) => p.playing).length, online: onl.n, inParties, made: stats.made, load, mem: Math.round(process.memoryUsage().rss / 1048576), maint: maint || "" }, parties: list });
+  }
+
+  // [2026-12-15] DK Remote's relay logins (signed with its secret; see dkRemoteTurn)
+  if (p0 === "/api/dkremote/turn" && req.method === "POST") {
+    const hits = (dkHits.get(ip) || []).filter((at) => Date.now() - at < 3600 * 1000);
+    if (hits.length >= 30) return fail(res, 429, "Too many.");
+    hits.push(Date.now());
+    if (dkHits.size > 1000) dkHits.clear();
+    dkHits.set(ip, hits);
+    return dkRemoteTurn(res, body);
   }
 
   // [2026-12-15] the scores server (on this Pi, with its admin token): an account was just

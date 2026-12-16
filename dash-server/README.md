@@ -207,13 +207,24 @@ multiplayer, and in a server-mode game type in chat:
   ends a multiplayer ban from before (those blocked a device and its internet
   address; `dash-party unban NAME` does the same on the Pi).
 
-* `/report NAME` (every signed-in player): sends that name's chat lines from your chat
-  (the last 40) to Digitsofpi and Kineto, with a phone notice. They read it on
-  the admin page's Reports tab (it says who sent it: a player, a helper or a
-  developer) and ban the account or dismiss it. Reports are kept 30 days. A
-  player can send 5 an hour, and report the same name once every 30 minutes
-  (helpers and developers: 20 an hour). The chat lines come from the reporter's
-  own game, so read them knowing who sent them.
+* `/report NAME` (every signed-in player): sends the chat as the reporter saw it
+  (everyone's lines in order, as typed, the last 60) to Digitsofpi and Kineto, with a
+  phone notice. NAME must be in the party or in that chat (the start of a name is
+  enough when only one fits). They read it on the admin page's Reports tab (it says
+  who sent it: a player, a helper or a developer), with the reported player's lines
+  highlighted: tapping one of their lines marks it, and a Temp ban or Ban from the
+  report shows the marked lines to that player in the ban box (DASH and the Account
+  page; nothing marked, or a ban from chat or `dk-scores`: "You were banned by an
+  admin"). A banned (deleted) account's browser still gets the box: its device keys
+  are kept with the ban. Reports are kept 30 days. A player can send 5 an hour, and
+  report the same name once every 30 minutes (helpers and developers: 20 an hour).
+  The chat lines come from the reporter's own game, so read them knowing who sent
+  them.
+* Every ban and temp ban (chat, admin page, `dk-scores`) also takes the player out of
+  every party they're in right away: the scores server tells the party server
+  (`/api/acct-kick`, with the scores server's admin token), which kicks them as a
+  moderator would (a party they host closes), and for 2 minutes kicks them as soon as
+  a host's player list shows them (a player still joining).
 
 * `/bugreport` (every signed-in player): a box to describe a bug, which warns that
   sending anything that isn't a bug, or a suggestion, gets a ban. It goes to the
@@ -406,6 +417,20 @@ linking through it can see your home IP. It is limited to about 0.25 MB/s per
 player (a game needs well under 0.1), never relays into your home network, and
 logins are shared-secret ones from the server with the same bot protection as
 above. `dash-party turn pi NAME` uses a DNS-only name instead of the IP.
+
+### DK Remote's share of Cloudflare's relay
+
+DK Remote (Kineto's remote desktop, which has its own relay on this Pi, `dk-remote-turn`)
+gets its receivers' relay logins from this server's Cloudflare relay at
+`/api/dkremote/turn`. Only DK Remote can ask: each request is signed with the secret it
+shares with `dk-remote-turn` (copied to `/var/lib/dash-party/dkremote.json` as
+`{"secret": "..."}`, only the server can read it; without that file the address answers
+"Not found"). Its traffic is read from Cloudflare's meter with DASH's, and capped apart:
+20 GB a day and 200 GB in any 30 days; past either, DK Remote's logins are cancelled and
+it gets none until there's room, while DASH keeps the rest of the guard. The answer also
+gives this Pi's home address (DK Remote follows the Pi when it moves) and whether this Pi
+can reach the PC's DK Remote port (8765), which the backup tunnel connector here needs.
+The logins it was given are kept in `turn-dkremote.json` (31 days, for the meter).
 
 `dash-party turn off` removes either. Relay addresses are only sent to games that
 can read them (older versions reject a code that has them), so mixed versions keep
