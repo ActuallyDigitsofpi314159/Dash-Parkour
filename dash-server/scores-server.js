@@ -64,7 +64,8 @@ const rnd = () => crypto.randomBytes(6).readUIntBE(0, 6) / 2 ** 48; // [0, 1), u
 const now = () => Date.now();
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
-const FILES = { players: path.join(DATA_DIR, "players.json"), boards: path.join(DATA_DIR, "boards.json"), denied: path.join(DATA_DIR, "denied.json"), play: path.join(DATA_DIR, "play.json"), review: path.join(DATA_DIR, "review.json"), saves: path.join(DATA_DIR, "saves.json"), resets: path.join(DATA_DIR, "resets.json"), banned: path.join(DATA_DIR, "banned.json"), reports: path.join(DATA_DIR, "reports.json"), bugs: path.join(DATA_DIR, "bugs.json"), daily: path.join(DATA_DIR, "daily.json"), deleted: path.join(DATA_DIR, "deleted.json"), aero: path.join(DATA_DIR, "aero.json") };
+const FILES = { players: path.join(DATA_DIR, "players.json"), boards: path.join(DATA_DIR, "boards.json"), denied: path.join(DATA_DIR, "denied.json"), play: path.join(DATA_DIR, "play.json"), review: path.join(DATA_DIR, "review.json"), saves: path.join(DATA_DIR, "saves.json"), resets: path.join(DATA_DIR, "resets.json"), banned: path.join(DATA_DIR, "banned.json"), reports: path.join(DATA_DIR, "reports.json"), bugs: path.join(DATA_DIR, "bugs.json"), daily: path.join(DATA_DIR, "daily.json"), deleted: path.join(DATA_DIR, "deleted.json"), aero: path.join(DATA_DIR, "aero.json"), perf: path.join(DATA_DIR, "perf.json") };
+const PERF_DIR = path.join(DATA_DIR, "perf"); // [2026-12-16] each performance report's numbers, <id>.json
 const RECS_DIR = path.join(DATA_DIR, "recs");
 function readJson(f, fallback) { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch (e) { return fallback; } }
 function writeJson(f, data) {
@@ -98,9 +99,14 @@ function writeJson(f, data) {
 // deleted: { list: { id: { id, name, lc, at, until, player, boards, denied, play, saves } } }
 //   ([2026-12-14] an account its player deleted (the Account page): everything kept for it,
 //   for 30 days so Digits and Kineto can put it back if asked; then gone for good)
+// perf: { list: { id: { id, at, by, pid, role, game, where, note, state, decidedBy, decidedAt,
+//   secs, fps, low1, worst, dips, freezes, hz, br, os, gpu, mobile, cores, ram, model } } }
+//   ([2026-12-16] Report lag in a game's pause menu (anyone, signed in or not): how the game
+//   ran on that device, for the admin page's Performance tab; the frame times and the rest in
+//   perf/<id>.json. Kept 90 days, and at most PERF_MAX)
 // saves: { playerId: { game: { d, v, at } } }   (each player's game progress: the same on every
 //   device signed in to the name; v counts up with each change)
-const DB = { players: readJson(FILES.players, { next: 1, list: {} }), boards: readJson(FILES.boards, {}), denied: readJson(FILES.denied, {}), play: readJson(FILES.play, {}), review: readJson(FILES.review, { list: {} }), saves: readJson(FILES.saves, {}), resets: readJson(FILES.resets, { list: {} }), banned: readJson(FILES.banned, { names: {} }), reports: readJson(FILES.reports, { list: {} }), bugs: readJson(FILES.bugs, { list: {} }), daily: readJson(FILES.daily, { used: {} }), deleted: readJson(FILES.deleted, { list: {} }), aero: readJson(FILES.aero, { runs: {} }) };
+const DB = { players: readJson(FILES.players, { next: 1, list: {} }), boards: readJson(FILES.boards, {}), denied: readJson(FILES.denied, {}), play: readJson(FILES.play, {}), review: readJson(FILES.review, { list: {} }), saves: readJson(FILES.saves, {}), resets: readJson(FILES.resets, { list: {} }), banned: readJson(FILES.banned, { names: {} }), reports: readJson(FILES.reports, { list: {} }), bugs: readJson(FILES.bugs, { list: {} }), daily: readJson(FILES.daily, { used: {} }), deleted: readJson(FILES.deleted, { list: {} }), aero: readJson(FILES.aero, { runs: {} }), perf: readJson(FILES.perf, { list: {} }) };
 const dirty = new Set();
 function save(which) { dirty.add(which); }
 function flush() {
@@ -408,6 +414,18 @@ function tooMany(kind, who, max, ms) { const b = buckets.get(kind + "|" + who); 
 setInterval(() => { const t = now(); for (const [k, b] of buckets) if (t - b.t > 3600000) buckets.delete(k); }, 600000).unref();
 // (reports go after 30 days)
 setInterval(() => { const t = now(); let n = 0; for (const e of Object.values(DB.reports.list)) if (t - e.at > 30 * 86400000) { delete DB.reports.list[e.id]; n++; } if (n) save("reports"); }, 3600000).unref();
+// ([2026-12-16] performance reports go after 90 days, and the oldest when there are too many)
+const PERF_MAX = 3000, PERF_DAYS = 90;
+const perfFile = (id) => path.join(PERF_DIR, String(id).replace(/[^\w-]/g, "") + ".json");
+function perfDrop(id) { delete DB.perf.list[id]; try { fs.unlinkSync(perfFile(id)); } catch (e) {} }
+function perfPrune(t) {
+  let n = 0;
+  for (const e of Object.values(DB.perf.list)) if (t - e.at > PERF_DAYS * 86400000) { perfDrop(e.id); n++; }
+  const all = Object.values(DB.perf.list);
+  if (all.length > PERF_MAX) { all.sort((x, y) => x.at - y.at).slice(0, all.length - PERF_MAX).forEach((e) => perfDrop(e.id)); n++; }
+  if (n) save("perf");
+}
+setInterval(() => perfPrune(now()), 3600000).unref();
 // (bug reports go after 60 days)
 setInterval(() => { const t = now(); let n = 0; for (const e of Object.values(DB.bugs.list)) if (t - e.at > 60 * 86400000) { delete DB.bugs.list[e.id]; n++; } if (n) save("bugs"); }, 3600000).unref();
 
@@ -1077,6 +1095,71 @@ function caveOut(r, extra) {
   return { run: r.id, round: r.round, seq: r.seq, mode: r.cave.mode, streak: r.streak, ended: !!r.endedAt, ...W.view(r.cave), ...extra };
 }
 
+// ---------------- [2026-12-16] performance reports ----------------
+// What a browser and its system are, short, for grouping: ["Chrome 131", "Windows"]
+function uaShort(ua, touch) {
+  ua = String(ua || "");
+  let m, br = "Other browser";
+  if ((m = /Edg(?:A|iOS)?\/(\d+)/.exec(ua))) br = "Edge " + m[1];
+  else if ((m = /OPR\/(\d+)/.exec(ua))) br = "Opera " + m[1];
+  else if ((m = /SamsungBrowser\/(\d+)/.exec(ua))) br = "Samsung Internet " + m[1];
+  else if ((m = /(?:Firefox|FxiOS)\/(\d+)/.exec(ua))) br = "Firefox " + m[1];
+  else if ((m = /(?:Chrome|CriOS)\/(\d+)/.exec(ua))) br = "Chrome " + m[1];
+  else if ((m = /Version\/(\d+)[\d.]*.*Safari/.exec(ua))) br = "Safari " + m[1];
+  let os = /CrOS/.test(ua) ? "ChromeOS" : /Android/.test(ua) ? "Android" : /iPhone|iPod/.test(ua) ? "iPhone" : /iPad/.test(ua) ? "iPad" : /Windows/.test(ua) ? "Windows" : /Macintosh|Mac OS X/.test(ua) ? "Mac" : /Linux/.test(ua) ? "Linux" : "Other";
+  if (os === "Mac" && touch > 1) os = "iPad"; // (an iPad asks for the desktop sites)
+  return [br, os];
+}
+// The graphics chip, short: "ANGLE (Intel, Intel(R) UHD Graphics 620 (0x00005917) Direct3D11
+// vs_5_0 ps_5_0, D3D11)" is "Intel(R) UHD Graphics 620"
+function gpuShort(g) {
+  g = String(g || "");
+  const a = /^ANGLE \((.*)\)$/.exec(g);
+  if (a) { const parts = a[1].split(", "); g = parts.length > 1 ? parts[1] : parts[0]; }
+  return g.replace(/^ANGLE \w+ Renderer: /, "").replace(/\s*\(0x[0-9a-f]+\)/gi, "").replace(/\s+(Direct3D|OpenGL|Vulkan|Metal).*$/i, "").replace(/,? Unspecified Version$/, "").trim().slice(0, 80);
+}
+// A report as sent (dk-perf.js snapshot + dev + note), kept only as the numbers and short
+// strings it should be: { sum (the list's row), detail (perf/<id>.json) }, or null
+function perfClean(b, req) {
+  if (!b || typeof b !== "object" || !b.s || typeof b.s !== "object") return null;
+  const game = String(b.game || "");
+  if (!GAME_NAMES[game]) return null;
+  const num = (v, hi, dp) => { v = Number(v); if (!isFinite(v) || v < 0) return 0; const k = 10 ** (dp || 0); return Math.round(Math.min(hi, v) * k) / k; };
+  const str = (v, n) => String(v == null ? "" : v).replace(/[\u0000-\u0009\u000b-\u001f\u007f]+/g, " ").trim().slice(0, n);
+  const nums = (a, n, hi, dp) => (Array.isArray(a) ? a.slice(-n).map((x) => num(x, hi, dp)) : []);
+  const s = b.s, d = b.dev && typeof b.dev === "object" ? b.dev : {};
+  const wheres = Array.isArray(b.wheres) ? b.wheres.slice(0, 60).map((x) => str(x, 120)) : [""];
+  const wi = (v) => Math.min(wheres.length - 1, Math.max(0, Math.floor(Number(v) || 0)));
+  const stat = {
+    secs: num(s.secs, 1e7), open: num(s.open, 1e7), hidden: num(s.hidden, 1e7), frames: num(s.frames, 1e9), fps: num(s.fps, 1000, 1), hz: num(s.hz, 1000),
+    p50: num(s.p50, 1e5, 1), p95: num(s.p95, 1e5, 1), p99: num(s.p99, 1e5, 1), low1: num(s.low1, 1000, 1), low01: num(s.low01, 1000, 1), worst: num(s.worst, 1e6, 1),
+    over: nums(s.over, 5, 1e9), loafN: num(s.loafN, 1e9), loafMs: num(s.loafMs, 1e10), ltN: num(s.ltN, 1e9), ltMs: num(s.ltMs, 1e10),
+    memMB: num(s.memMB, 1e6), memMax: num(s.memMax, 1e6), load: nums(s.load, 3, 1e7)
+  };
+  while (stat.over.length < 5) stat.over.push(0);
+  const ua = str(d.ua, 300), touch = num(d.touch, 100);
+  const dev = {
+    ua, brands: str(d.brands, 160), plat: str(d.plat, 40), platV: str(d.platV, 40), model: str(d.model, 60), arch: str(d.arch, 20), mobile: !!d.mobile,
+    cores: num(d.cores, 1024), ram: num(d.ram, 1024, 2), scr: nums(d.scr, 2, 1e5), dpr: num(d.dpr, 20, 2), win: nums(d.win, 2, 1e5), cvs: nums(d.cvs, 4, 1e5),
+    gpu: str(d.gpu, 160), gpuV: str(d.gpuV, 80), fs: !!d.fs, touch, net: str(d.net, 10), saveData: !!d.saveData, memLim: num(d.memLim, 1e6)
+  };
+  const loaf = Array.isArray(b.loaf) ? b.loaf.slice(-60).map((x) => (Array.isArray(x) ? [num(x[0], 1e7, 1), num(x[1], 1e6), num(x[2], 1e6), num(x[3], 1e6), (Array.isArray(x[4]) ? x[4].slice(0, 3) : []).map((y) => (Array.isArray(y) ? [num(y[0], 1e6), str(y[1], 60), str(y[2], 90), str(y[3], 100)] : [0, "", "", ""])), wi(x[5])] : null)).filter(Boolean) : [];
+  const detail = {
+    where: str(b.where, 120), build: str(b.build, 60), page: str(b.page, 120), s: stat, dev,
+    ft: nums(b.ft, 4096, 1e6), secF: nums(b.secF, 600, 1000), secW: nums(b.secW, 600, 65535),
+    dips: Array.isArray(b.dips) ? b.dips.slice(-150).map((x) => (Array.isArray(x) ? [num(x[0], 1e7, 1), num(x[1], 1e6), wi(x[2])] : null)).filter(Boolean) : [],
+    wheres, loaf,
+    lt: Array.isArray(b.lt) ? b.lt.slice(-40).map((x) => (Array.isArray(x) ? [num(x[0], 1e7, 1), num(x[1], 1e6), wi(x[2])] : null)).filter(Boolean) : [],
+    mem: nums(b.mem, 60, 1e6)
+  };
+  const [br, os] = uaShort(ua || req.headers["user-agent"], touch);
+  const sum = {
+    game, where: detail.where, note: str(b.note, 500), secs: stat.secs, fps: stat.fps, low1: stat.low1, worst: stat.worst, dips: stat.over[1], freezes: stat.over[3], hz: stat.hz,
+    br, os, gpu: gpuShort(dev.gpu), mobile: dev.mobile, cores: dev.cores, ram: dev.ram, model: dev.model
+  };
+  return { sum, detail };
+}
+
 // ---------------- HTTP ----------------
 function send(res, code, obj, origin) {
   const h = { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" };
@@ -1154,7 +1237,7 @@ async function handle(req, res) {
     return ok(reviewView(e));
   }
   if (req.method !== "POST") return fail(404, "Not found.");
-  const b = await body(req, p0 === "/api/maze/done" ? 1600000 : p0 === "/api/dash/rec" ? REC_MAX * 1.4 + 4096 : p0 === "/api/save" ? SAVE_MAX + 4096 : 4096); // (a level's steps can be long)
+  const b = await body(req, p0 === "/api/perf" ? 160000 : p0 === "/api/maze/done" ? 1600000 : p0 === "/api/dash/rec" ? REC_MAX * 1.4 + 4096 : p0 === "/api/save" ? SAVE_MAX + 4096 : 4096); // (a level's steps can be long)
 
   // ---- [2026-12-09] a game hit an error in a frame (it keeps going now): to the journal,
   // and the last 50 for the admin page, to find what froze people's games ----
@@ -1753,6 +1836,32 @@ async function handle(req, res) {
     notifySend("Bug: " + me.name, text.slice(0, 300) + (e.where ? "\n(" + e.where + ")" : ""), SITE.replace(/\/$/, "") + "/admin/?bug=" + e.id, "beetle");
     return ok({ ok: true, text: "Thanks! Your bug report went to Digits and Kineto." });
   }
+  // [2026-12-16] Report lag (a game's pause menu): how the game ran on this device, from
+  // anyone, signed in or not (dk-perf.js). Only the numbers it should have are kept.
+  if (p0 === "/api/perf") {
+    const staff = !!(me && roleOf(me));
+    if (!staff && (over("perf", ip, 3, 600000) || over("perfday", ip, 20, 86400000))) return fail(429, "You've sent a few already. Thanks! Try again later.");
+    if (over("perfall", "all", 300, 3600000)) return fail(429, "Lots of reports right now. Try again later.");
+    const r = perfClean(b, req);
+    if (!r) return fail(400, "That report can't be kept.");
+    const e = r.sum;
+    e.id = crypto.randomBytes(9).toString("base64url");
+    e.at = now();
+    e.by = me ? me.name : "";
+    e.pid = me ? me.id : 0;
+    e.role = me ? roleOf(me) || "player" : "guest";
+    e.state = "open";
+    try {
+      fs.mkdirSync(PERF_DIR, { recursive: true, mode: 0o700 });
+      fs.writeFileSync(perfFile(e.id), JSON.stringify(r.detail), { mode: 0o600 });
+    } catch (er) { log("PERF SAVE FAILED", er.message); return fail(500, "That didn't save. Try again later."); }
+    DB.perf.list[e.id] = e;
+    save("perf");
+    perfPrune(now());
+    log("PERF", e.by || "guest", e.game, e.fps + " fps", "low1 " + e.low1, e.dips + " dips", e.br, e.os, e.gpu, "|", e.where, "|", e.note.replace(/\s+/g, " ").slice(0, 120));
+    if (!over("perfnote", "all", 6, 3600000)) notifySend("Lag report: " + (GAME_NAMES[e.game] || e.game), (e.by || "A guest") + ": " + e.fps + " fps average, " + e.dips + " slowdowns" + (e.note ? "\n" + e.note.slice(0, 200) : "") + "\n(" + [e.br, e.os, e.gpu].filter(Boolean).join(", ") + ")", SITE.replace(/\/$/, "") + "/admin/?perf=" + e.id, "snail");
+    return ok({ ok: true, text: "Thanks! Your report went to Digits and Kineto." });
+  }
   // [2026-12-12] /tempban NAME SECONDS in DASH (Digits and Kineto)
   if (p0 === "/api/tempban") {
     const no = staffCheck("dev");
@@ -2086,7 +2195,7 @@ function adminCmd(a, b, q, post, by) {
     const boards = Object.keys(BOARDS).filter((k) => !BOARDS[k].dur && !BOARDS[k].count).map((k) => ({ board: k, game: BOARDS[k].game, what: BOARDS[k].what, n: Object.keys(BOARDS[k].rows ? BOARDS[k].rows() : DB.boards[k] || {}).length })).filter((x) => x.n);
     return R(200, {
       accounts: list.length, withEmail: list.filter((p) => p.email).length, beatDash: list.filter((p) => p.dashWon).length, helpers: list.filter((p) => p.helper).length, hidden: list.filter((p) => p.hide).length,
-      banned: Object.keys(DB.banned.names).length, tempBanned: list.filter((p) => lockLeft(p)).length, bugsOpen: Object.values(DB.bugs.list).filter((e) => e.state === "open").length, waiting: Object.values(DB.review.list).filter((e) => e.pid).length, reportsOpen: Object.values(DB.reports.list).filter((e) => e.state === "open").length,
+      banned: Object.keys(DB.banned.names).length, tempBanned: list.filter((p) => lockLeft(p)).length, bugsOpen: Object.values(DB.bugs.list).filter((e) => e.state === "open").length, waiting: Object.values(DB.review.list).filter((e) => e.pid).length, reportsOpen: Object.values(DB.reports.list).filter((e) => e.state === "open").length, perfOpen: Object.values(DB.perf.list).filter((e) => e.state === "open").length,
       going: { wumpus: runs.size, maze: mazeRuns.size, timed: timedRuns.size }, days, games, boards, oops: OOPS.length
     });
   }
@@ -2241,6 +2350,28 @@ function adminCmd(a, b, q, post, by) {
     log("ADMIN", by, "bug", e.id, st);
     return R(200, { ok: true });
   }
+  // [2026-12-16] the performance reports (Report lag): open ones first, newest first; one
+  // report's numbers; mark one fixed or open again, or delete it
+  if (a === "/perfs") {
+    const all = Object.values(DB.perf.list).sort((x, y) => (x.state === "open" ? 0 : 1) - (y.state === "open" ? 0 : 1) || y.at - x.at);
+    return R(200, { perfs: all.slice(0, 1000), total: all.length, days: PERF_DAYS });
+  }
+  if (a === "/perf") {
+    const e = DB.perf.list[String(b.id || "")];
+    if (!e) return R(404, { error: "That report is gone." });
+    if (b.del) { perfDrop(e.id); save("perf"); log("ADMIN", by, "deleted perf", e.id); return R(200, { ok: true }); }
+    if (b.state !== undefined) {
+      const st = String(b.state || "");
+      if (!["fixed", "open"].includes(st)) return R(400, { error: "fixed or open" });
+      e.state = st;
+      e.decidedBy = st === "open" ? "" : by;
+      e.decidedAt = st === "open" ? 0 : now();
+      save("perf");
+      log("ADMIN", by, "perf", e.id, st);
+      return R(200, { ok: true });
+    }
+    return R(200, { perf: e, detail: readJson(perfFile(e.id), null) });
+  }
   if (a === "/oops") return R(200, { oops: OOPS.slice().reverse() });
   if (a === "/banned") return R(200, { banned: Object.values(DB.banned.names).map(({ keys, ...x }) => x).concat(Object.values(DB.players.list).filter((p) => lockLeft(p)).map((p) => ({ name: p.name, at: p.lock.at, by: p.lock.by, until: p.lock.until }))) }); // ([2026-12-12] with the temp bans: until)
   const p = findPlayer(b.name);
@@ -2340,4 +2471,4 @@ if (require.main === module) {
   server.listen(PORT, HOST, () => log("D&K scores on http://" + HOST + ":" + PORT + PREFIX));
   admin.listen(ADMIN_PORT, "127.0.0.1", () => log("admin on 127.0.0.1:" + ADMIN_PORT));
 }
-module.exports = { aeroSweep, deletedPrune, ipsPrune, nerfOldDash, DASH_CLOCK_LIVE, server, admin, flush, DB, runs, mazeRuns, timedRuns, saveRuns, loadRuns, sweepRuns, dayKey, BOARDS, dashTime, dashMs, retimeReviews, reviewNotice, dropReview };
+module.exports = { perfClean, uaShort, gpuShort, perfPrune, aeroSweep, deletedPrune, ipsPrune, nerfOldDash, DASH_CLOCK_LIVE, server, admin, flush, DB, runs, mazeRuns, timedRuns, saveRuns, loadRuns, sweepRuns, dayKey, BOARDS, dashTime, dashMs, retimeReviews, reviewNotice, dropReview };

@@ -65,6 +65,7 @@ var dashServerMode = window.dashServerMode || { on: "auto", url: "https://party.
 <script src="../assets/no-zoom.js"></script>
 <!-- [v1.11] the D&K leaderboards (on the website only: elsewhere it isn't there, and nothing counts) -->
 <script src="../assets/dk-scores.js"></script>
+<script src="../assets/dk-perf.js"></script>
 <script src="../assets/dk-multiplayer.js"></script>
 <!-- DASH Parkour soundtrack + sound effects (synthesized live, see audio/dash-audio.js) -->
 <script src="audio/dash-audio.js"></script>
@@ -48201,6 +48202,23 @@ function program() {
     }
   };
   // (started once the game and its save are loaded) [v1.11] each save file on its own
+  // [2026-12-16] Report lag (dk-perf.js, in the level menu): where the player is, like
+  // /bugreport says it (each slowdown in the report is labelled with it); twice a second
+  var dkPerfAt = 0;
+  var dkPerfWhere = function dkPerfWhere() {
+    try {
+      return (scene === "game" ? mpLevelLabel(mpCurrentState().lv) : scene + " screen") + (MP.active ? ", multiplayer (" + mpModeName() + ")" : "");
+    } catch (e) {
+      return String(scene);
+    }
+  };
+  var dkPerfTick = function dkPerfTick() {
+    if (!window.DKPerf || __p.millis() - dkPerfAt < 500) {
+      return;
+    }
+    dkPerfAt = __p.millis();
+    window.DKPerf.where(dkPerfWhere());
+  };
   var dkSaveTick = function dkSaveTick() {
     if (dkSync || DKV.id || loading || window.__dashBootHold || window.__dashFresh || !(window.DKScores && window.DKScores.sync)) {
       return;
@@ -59666,6 +59684,7 @@ function program() {
     dkvTick(); // [v1.11] opened with a review link
     dkSignupAsk(); // [v1.13] sign up, or play as a guest
     dkSaveTick(); // [v1.11] progress kept with the D&K username
+    dkPerfTick(); // [2026-12-16] where the player is, for Report lag
     mpLinkedUnlock(); // [v1.1]
     // a press is latched by the mousedown event too, so very slow frames can't miss it
     MP.click = MP.clickLatch || __p.mouseIsPressed && !MP.mousePrev;
@@ -65638,6 +65657,16 @@ function program() {
 
               // continue button
               continueButton(qx + qMenuWidth / 2, 280, 150, 45);
+              // [2026-12-16] Report lag (dk-perf.js): how the game has been running, for Digits
+              // and Kineto. Under CONTINUE; with the admin tools (they fill the bottom) between
+              // the back button and CONTINUE
+              if (window.DKPerf && !window.DKPerf.isOpen()) {
+                var lagY = admOn() ? 226 : 322;
+                if (mpButton(qx + qMenuWidth / 2 - (admOn() ? 60 : 75), lagY, admOn() ? 120 : 150, admOn() ? 25 : 34, "REPORT LAG", __p.color(70, 22, 22))) {
+                  MP.click = false;
+                  window.DKPerf.open({ game: "dash", where: dkPerfWhere() });
+                }
+              }
               admMenu(qx); // [ADMIN] toggles
             }
             DT = qKeepDT;
