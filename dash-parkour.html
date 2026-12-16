@@ -65,7 +65,6 @@ var dashServerMode = window.dashServerMode || { on: "auto", url: "https://party.
 <script src="../assets/no-zoom.js"></script>
 <!-- [v1.11] the D&K leaderboards (on the website only: elsewhere it isn't there, and nothing counts) -->
 <script src="../assets/dk-scores.js"></script>
-<script src="../assets/dk-perf.js"></script>
 <script src="../assets/dk-multiplayer.js"></script>
 <!-- DASH Parkour soundtrack + sound effects (synthesized live, see audio/dash-audio.js) -->
 <script src="audio/dash-audio.js"></script>
@@ -48202,23 +48201,6 @@ function program() {
     }
   };
   // (started once the game and its save are loaded) [v1.11] each save file on its own
-  // [2026-12-16] Report lag (dk-perf.js, in the level menu): where the player is, like
-  // /bugreport says it (each slowdown in the report is labelled with it); twice a second
-  var dkPerfAt = 0;
-  var dkPerfWhere = function dkPerfWhere() {
-    try {
-      return (scene === "game" ? mpLevelLabel(mpCurrentState().lv) : scene + " screen") + (MP.active ? ", multiplayer (" + mpModeName() + ")" : "");
-    } catch (e) {
-      return String(scene);
-    }
-  };
-  var dkPerfTick = function dkPerfTick() {
-    if (!window.DKPerf || __p.millis() - dkPerfAt < 500) {
-      return;
-    }
-    dkPerfAt = __p.millis();
-    window.DKPerf.where(dkPerfWhere());
-  };
   var dkSaveTick = function dkSaveTick() {
     if (dkSync || DKV.id || loading || window.__dashBootHold || window.__dashFresh || !(window.DKScores && window.DKScores.sync)) {
       return;
@@ -51207,7 +51189,7 @@ function program() {
                   }
                   // [DELTA] the spring is a 60 Hz recurrence: tick it at 60 Hz
                   // (drawn with extrapolation, see trampolineSpringShown)
-                  o.springAcc = (o.springAcc || 0) + (redLightFreeze ? 0 : DT); // ([v1.8] not on a red light)
+                  o.springAcc = (o.springAcc || 0) + (redLightFreeze ? gameRealDT : DT); // ([2026-12-16] on a red light too, at real time: bounced on then, it kept squashing deeper and never sprang back)
                   while (o.springAcc >= 1) {
                     o.springAcc -= 1;
                     o.springPrev = o.springOffset;
@@ -51475,6 +51457,9 @@ function program() {
               p.dead = true;
               p.deathTriggered = true;
               sfx("death"); // [v1.1] sound
+              if (redLightFreeze || MP.fzOutPend) {
+                MP.fzHold = MP.fz ? MP.fz.n : 0; // [2026-12-16] out on a red light: back on green (see mpFzHoldRespawn)
+              }
               mpOnLocalDeath(); // [MP]
               p.deathFrames = 1;
               p.lives--;
@@ -51502,7 +51487,7 @@ function program() {
                 p.deathFrames = 314159;
                 MP.awayDeath = false;
               }
-              if (p.deathFrames >= p.deathTimer) {
+              if (p.deathFrames >= p.deathTimer && !mpFzHoldRespawn()) {
                 p.health = 100;
                 p.deathFrames = 0;
                 p.deathTriggered = false;
@@ -58362,6 +58347,30 @@ function program() {
   var mpFzRand = function mpFzRand(a, b) {
     return a + Math.random() * (b - a);
   };
+  // [2026-12-16] every player in the party has reported on this red light
+  var mpFzAllIn = function mpFzAllIn(J, now) {
+    var reps = MP.fzReps && MP.fzReps[J.n];
+    if (!reps || now - J.red < (FZ_GRACE + 0.05) * 1000) {
+      return false;
+    }
+    for (var id in MP.players) {
+      if (!reps[id]) {
+        return false;
+      }
+    }
+    return true;
+  };
+  // [2026-12-16] out on a red light: the player stays out until it's green again
+  var mpFzHoldRespawn = function mpFzHoldRespawn() {
+    if (MP.fzHold === undefined || MP.fzHold === null) {
+      return false;
+    }
+    if (!mpFreezeOn() || !MP.fz || MP.fz.ses !== MP.session || MP.fz.s !== "red") {
+      MP.fzHold = null;
+      return false;
+    }
+    return true;
+  };
   // the host calls the lights, and judges each red light a moment after it ends
   var mpFzHostTick = function mpFzHostTick() {
     if (!MP.isHost) {
@@ -58397,6 +58406,7 @@ function program() {
         // the reports leave each game 0.8 s after the red light reaches it
         H.judge = {
           n: H.redN,
+          red: now,
           at: now + 1500
         };
       } else {
@@ -58405,7 +58415,9 @@ function program() {
       }
       mpFzSend(H.s, H.n, H.until - now);
     }
-    if (H.judge && now >= H.judge.at) {
+    // [2026-12-16] ...or as soon as every player's report is in (the one who moved last is
+    // out right then, not up to 1.5 s later)
+    if (H.judge && (now >= H.judge.at || mpFzAllIn(H.judge, now))) {
       var J = H.judge;
       H.judge = null;
       // [v1.10] not once the red light is over (a host whose tab was in the background
@@ -58503,8 +58515,8 @@ function program() {
     }
     var t = (Date.now() - (R.from === undefined ? MP.fz.at : R.from)) / 1000;
     if (!mpFzEligible()) {
-      if (R.el && t >= FZ_GRACE + 0.05) {
-        mpFzSendReport(); // [v1.9] (out or finished since: what they did still counts)
+      if (t >= FZ_GRACE + 0.05) {
+        mpFzSendReport(); // [v1.9] (out or finished since: what they did still counts. [2026-12-16] and the ones not playing too: the host judges once everyone has reported)
       }
       MP.fzLatch = false;
       return;
@@ -58803,6 +58815,36 @@ function program() {
       }
     }
   };
+  // [2026-12-16] RACE and FREEZE: a player who joins while a level is running plays it
+  // from the start line (as if they'd started late) instead of watching it
+  var mpSendHopIn = function mpSendHopIn(id) {
+    if (MP.players[id]) {
+      MP.players[id].spec = false;
+    }
+    var link = mpLinkById(id);
+    if (!link) {
+      return;
+    }
+    mpSendRaw(link, {
+      t: "go",
+      lv: currentLevel,
+      w: world,
+      ses: MP.session,
+      mode: MP.mode,
+      lives: p.lives
+    });
+    // the countdown: the one going on, or (already over) start at once. Still waiting for
+    // everyone to load: they're one of those waited for.
+    if (MP.countSes === MP.session) {
+      mpSendCount(link);
+    } else if (!MP.hold) {
+      mpSendRaw(link, { t: "count", ses: MP.session, ms: 0 });
+    }
+    mpSendRaw(link, {
+      t: "sys",
+      x: "You joined while a level is running: you're in! Go!"
+    });
+  };
   // [v1.5] is the host playing a level right now (for a player on the map)?
   var mpHostLevelOn = function mpHostLevelOn() {
     var h = MP.players[0];
@@ -58840,7 +58882,9 @@ function program() {
           t: "sys",
           x: pl.name + " joined the game"
         }, fromId);
-        if (scene === "game" || transitionActive && sceneToTransition === "game") {
+        if ((MP.mode === "race" || MP.mode === "freeze") && (scene === "game" || transitionActive && sceneToTransition === "game") && !MP.race && !MP.raceDecided && currentLevel < 16) {
+          mpSendHopIn(fromId); // [2026-12-16] RACE and FREEZE: a late joiner plays this level too
+        } else if (scene === "game" || transitionActive && sceneToTransition === "game") {
           // [v1.3] the host is already in a level: the new player can only watch
           // it (spectate) until the next level starts
           mpSendSpectate(fromId, "You joined while a level is running, so you are spectating. You will play from the next level.");
@@ -59684,7 +59728,6 @@ function program() {
     dkvTick(); // [v1.11] opened with a review link
     dkSignupAsk(); // [v1.13] sign up, or play as a guest
     dkSaveTick(); // [v1.11] progress kept with the D&K username
-    dkPerfTick(); // [2026-12-16] where the player is, for Report lag
     mpLinkedUnlock(); // [v1.1]
     // a press is latched by the mousedown event too, so very slow frames can't miss it
     MP.click = MP.clickLatch || __p.mouseIsPressed && !MP.mousePrev;
@@ -59749,11 +59792,11 @@ function program() {
             allIn = false;
           }
         }
-        if (allIn || Date.now() - MP.holdSince > 15000) {
+        if (allIn || Date.now() - MP.holdSince > 10000) { // ([2026-12-16] 10 s, was 15: someone's tab not loaded in, or in the background)
           mpStartCountdown();
         }
       }
-      if (MP.countSes === MP.session && Date.now() >= MP.countEnd || Date.now() - MP.holdSince > 25000) {
+      if (MP.countSes === MP.session && Date.now() >= MP.countEnd || Date.now() - MP.holdSince > 16000) { // ([2026-12-16] 16 s, was 25: the host's 10 s, its 3-2-1 and a bit)
         MP.hold = false;
         MP.releasedAt = Date.now();
         MP.goFlash = 50;
@@ -65657,16 +65700,6 @@ function program() {
 
               // continue button
               continueButton(qx + qMenuWidth / 2, 280, 150, 45);
-              // [2026-12-16] Report lag (dk-perf.js): how the game has been running, for Digits
-              // and Kineto. Under CONTINUE; with the admin tools (they fill the bottom) between
-              // the back button and CONTINUE
-              if (window.DKPerf && !window.DKPerf.isOpen()) {
-                var lagY = admOn() ? 226 : 322;
-                if (mpButton(qx + qMenuWidth / 2 - (admOn() ? 60 : 75), lagY, admOn() ? 120 : 150, admOn() ? 25 : 34, "REPORT LAG", __p.color(70, 22, 22))) {
-                  MP.click = false;
-                  window.DKPerf.open({ game: "dash", where: dkPerfWhere() });
-                }
-              }
               admMenu(qx); // [ADMIN] toggles
             }
             DT = qKeepDT;

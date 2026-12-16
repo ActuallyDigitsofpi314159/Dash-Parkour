@@ -789,7 +789,18 @@
       }
       var lim = until === undefined ? now + E.ahead() : until;
       var guard = 0;
+      // [2026-12-16] at most ~5 ms of work a call (the lag reports: on slow Chromebooks one
+      // call took 74 ms on average, building half a second of notes at once, and the game's
+      // frame waited for it). What's left is done in a moment (see pumpMore), between the
+      // game's frames; the notes due within 0.15 s are always done at once, so none is late.
+      var t0 = until === undefined && !opts.offline && window.performance ? performance.now() : 0;
+      var must = now + 0.15;
+      this.cut = false;
       while (!this.ended && this.timeOf(this.g) < lim && guard++ < 100000) {
+        if (t0 && this.timeOf(this.g) >= must && performance.now() - t0 > 5) { this.cut = true; break; }
+        // [2026-12-16] music turned all the way down: the song goes on, but no notes are made
+        // (they were all still built, silent, and cost as much as playing them)
+        if (E.quiet && E.quiet()) { this.stepOnceSilent(); continue; }
         if (this.stepOnce() === false) break;
       }
     };
@@ -862,6 +873,7 @@
       live.game = makeEngine(new AC(), { lite: true, noReverb: false });
     } catch (e) { live.ui = live.game = null; return false; }
     live.ui.onEvent = function (type, info) { logEv(type, info); };
+    live.ui.quiet = function () { return DA.vol.music <= 0.001; }; // [2026-12-16] (see Player.pump)
     live.ui.musicLevel.gain.value = musicLevelFor(DA.paused);
     applySfxVolume();
     live.ui.ctx.onstatechange = function () { if (live.ui.ctx.state === 'running' && DA.wanted && !DA.current) startSong(DA.wanted); };
@@ -947,12 +959,21 @@
     }
   }
 
+  // [2026-12-16] a pump cut short (see Player.pump) carries on here, after the next task
+  var moreOn = false;
+  function pumpMore() {
+    moreOn = false;
+    var P = DA.current;
+    if (!P || !live.ui || P.ended) return;
+    try { P.pump(); } catch (e) { return; }
+    if (P.cut) { moreOn = true; setTimeout(pumpMore, 0); }
+  }
   function pumpLoop() {
     setTimeout(pumpLoop, 45);
     try { watchdog(Date.now()); } catch (e) { /* never break the music */ }
     var P = DA.current;
     if (P && live.ui) {
-      try { P.pump(); P.errs = 0; } catch (e) {
+      try { P.pump(); P.errs = 0; if (P.cut && !moreOn) { moreOn = true; setTimeout(pumpMore, 0); } } catch (e) {
         if (window.console) console.error(e);
         // [v1.5] a song that keeps failing is started again rather than staying silent
         if ((P.errs = (P.errs || 0) + 1) > 20 && DA.current === P) { DA.current = null; try { P.stop(0.1); } catch (e2) { /* gone */ } }
@@ -1021,6 +1042,7 @@
     var defs = window.DASH_SFX || {};
     var def = defs[name];
     if (!def) return false;
+    if (DA.vol.sfx <= 0.001) return false; // [2026-12-16] sound effects turned all the way down: none made
     if (!ensure()) return false;
     var E = def.ui ? live.ui : live.game;
     if (!def.ui && DA.paused) return false;

@@ -1938,7 +1938,10 @@ test("deleting your account: username, password and DELETE; signed out everywher
   assert.strictEqual((await call("/api/name", { name: "Delete_Me1", pass: PW, mode: "create" })).code, 200, "the name can be used again");
   // a developer's account can't be deleted
   const kk = await kin();
-  assert.strictEqual((await ask({ name: "Kineto", pass: ADMIN_KEY, confirm: "DELETE" }, kk)).code, 403);
+  const dv = await ask({ name: "Kineto", pass: "any-pass-at-all", confirm: "DELETE" }, kk); // ([2026-12-16] before the password: permanent)
+  assert.strictEqual(dv.code, 403);
+  assert.match(dv.j.error, /permanent/);
+  assert.ok(Object.values(S.DB.players.list).some((x) => x.name === "Kineto"));
 });
 
 test("an email needs the 13-or-older (or a parent's OK) box ticked: at sign-up and when adding one", async () => {
@@ -2003,63 +2006,6 @@ test("/bugreport: signed in, a few an hour; the Bugs tab lists them for Digits a
   assert.strictEqual((await call("/api/admin/bug", { id: e.id, state: "fixed" }, await kin())).code, 200);
   assert.strictEqual(S.DB.bugs.list[e.id].state, "fixed");
   assert.ok((await call("/api/admin/stats", {}, await kin())).j.bugsOpen >= 2);
-});
-
-// [2026-12-16] Report lag (dk-perf.js, each game's pause menu)
-test("performance reports: anyone, a few per address; cleaned, kept 90 days; the Performance tab (Digits and Kineto)", async () => {
-  const before = NOTES.length;
-  const rep = (o) => ({
-    game: "aero", where: "World 2, wave 5", build: "b1", page: "/aero-2000/", note: "choppy at the boss",
-    s: { secs: 600, open: 620, hidden: 3, frames: 34000, fps: 56.7, hz: 60, p50: 16.5, p95: 20, p99: 40, low1: 22.4, low01: 9.1, worst: 812.3, over: [400, 120, 30, 4, 0], loafN: 50, loafMs: 6000, ltN: 0, ltMs: 0, memMB: 80, memMax: 95, load: [120, 900, 1400] },
-    ft: Array.from({ length: 5000 }, (_, i) => 166 + (i % 50 === 0 ? 400 : 0)), secF: Array(700).fill(58), secW: Array(700).fill(250),
-    dips: [[12.5, 120, 1], [3, 812, 9]], wheres: ["", "World 2, wave 5"],
-    loaf: [[10, 130, 80, 12, [[110, "drawGlowCells", "aero-2000/:123", "FrameRequestCallback"]], 1]], lt: [], mem: [70, 80],
-    dev: { ua: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36", cores: 4, ram: 8, scr: [1920, 1080], dpr: 1, win: [1900, 950], cvs: [1704, 960, 1900, 950], gpu: "ANGLE (Intel, Intel(R) UHD Graphics 620 (0x00005917) Direct3D11 vs_5_0 ps_5_0, D3D11)", touch: 0, evil: "<script>" },
-    ...o
-  });
-  assert.strictEqual((await call("/api/perf", rep({ game: "nope" }), null, "198.51.100.40")).code, 400, "no such game");
-  assert.strictEqual((await call("/api/perf", { game: "aero" }, null, "198.51.100.40")).code, 400, "no numbers");
-  // a guest
-  const g = await call("/api/perf", rep(), null, "198.51.100.41");
-  assert.strictEqual(g.code, 200, JSON.stringify(g.j));
-  for (let i = 0; i < 2; i++) assert.strictEqual((await call("/api/perf", rep(), null, "198.51.100.41")).code, 200);
-  assert.strictEqual((await call("/api/perf", rep(), null, "198.51.100.41")).code, 429, "3 in 10 minutes from one address");
-  // signed in
-  const k = await named("Lag_Finder");
-  assert.strictEqual((await call("/api/perf", rep({ game: "dash", where: "X-4", note: "x".repeat(900) }), k, "198.51.100.42")).code, 200);
-  await new Promise((ok) => setTimeout(ok, 150));
-  assert.ok(NOTES.slice(before).some((n) => /^Lag report: Aero 2000/.test(n.title || "") && /perf=/.test(n.click || "")));
-  // the tab: Digits and Kineto only
-  assert.strictEqual((await call("/api/admin/perfs", {}, k)).code, 403);
-  const list = (await call("/api/admin/perfs", {}, await kin())).j;
-  const mine = list.perfs.find((x) => x.by === "Lag_Finder");
-  assert.ok(mine && mine.game === "dash" && mine.role === "player" && mine.note.length === 500 && mine.state === "open");
-  const guest = list.perfs.find((x) => x.role === "guest" && x.game === "aero");
-  assert.ok(guest && guest.by === "" && guest.fps === 56.7 && guest.dips === 120 && guest.freezes === 4, JSON.stringify(guest));
-  assert.deepStrictEqual([guest.br, guest.os, guest.gpu], ["Chrome 131", "Windows", "Intel(R) UHD Graphics 620"]);
-  const one = (await call("/api/admin/perf", { id: guest.id }, await kin())).j;
-  assert.strictEqual(one.detail.ft.length, 4096, "the last 4096 frames");
-  assert.strictEqual(one.detail.secF.length, 600, "the last 10 minutes");
-  assert.strictEqual(one.detail.dev.evil, undefined, "only what it should have");
-  assert.strictEqual(one.detail.loaf[0][4][0][1], "drawGlowCells");
-  assert.strictEqual(one.detail.dips[1][2], 1, "a where that isn't there: the last one");
-  // fixed, open again, deleted
-  assert.strictEqual((await call("/api/admin/perf", { id: guest.id, state: "fixed" }, await kin())).code, 200);
-  assert.strictEqual(S.DB.perf.list[guest.id].state, "fixed");
-  assert.ok((await call("/api/admin/stats", {}, await kin())).j.perfOpen >= 3);
-  assert.strictEqual((await call("/api/admin/perf", { id: guest.id, del: true }, await kin())).code, 200);
-  assert.ok(!S.DB.perf.list[guest.id] && !fs.existsSync(path.join(process.env.DATA_DIR, "perf", guest.id + ".json")));
-  // 90 days
-  const old = list.perfs.find((x) => x.id !== guest.id && x.role === "guest");
-  S.DB.perf.list[old.id].at -= 91 * 86400000;
-  S.perfPrune(Date.now());
-  assert.ok(!S.DB.perf.list[old.id] && !fs.existsSync(path.join(process.env.DATA_DIR, "perf", old.id + ".json")));
-  assert.ok(S.DB.perf.list[mine.id]);
-  // the short names
-  assert.deepStrictEqual(S.uaShort("Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1", 5), ["Safari 18", "iPhone"]);
-  assert.deepStrictEqual(S.uaShort("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15", 5), ["Safari 18", "iPad"]);
-  assert.deepStrictEqual(S.uaShort("Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36", 0), ["Chrome 130", "ChromeOS"]);
-  assert.strictEqual(S.gpuShort("ANGLE (Apple, ANGLE Metal Renderer: Apple M1, Unspecified Version)"), "Apple M1");
 });
 
 test("this week's playtime and deaths boards: Sunday to today", async () => {
