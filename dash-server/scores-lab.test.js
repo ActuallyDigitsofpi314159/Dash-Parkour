@@ -37,11 +37,15 @@ test.before(async () => {
 });
 test.after(() => { S.server.close(); S.admin.close(); noteServer.close(); fs.unwatchFile(process.env.ADMINS_FILE); });
 
-// a request as DKScores.call sends it; raw: a body sent as it is (not as JSON)
-async function call(p, body, key, raw) {
+// a request as DKScores.call sends it; raw: a body sent as it is (not as JSON). [2026-12-17]
+// Each account comes from an address of its own (as separate people do: Code Lab's limits are
+// per address too), unless ip says which.
+const ipOfKey = (key) => "10.9." + (crypto.createHash("sha256").update(key).digest()[0]) + "." + (crypto.createHash("sha256").update(key).digest()[1]);
+async function call(p, body, key, raw, ip) {
   if (p === "/api/name" && body && !("email" in body)) body = { ...body, email: "tester@example.com", age: true };
   const h = { "Content-Type": "application/json", Origin: "https://digitsandkineto.com" };
   if (key) h["X-DK-Key"] = key;
+  if (ip || key) h["CF-Connecting-IP"] = ip || ipOfKey(key);
   const r = await fetch(base + p, body === undefined && raw === undefined ? { headers: h } : { method: "POST", headers: h, body: raw !== undefined ? raw : JSON.stringify(body) });
   const t = await r.text();
   let j;
@@ -49,7 +53,12 @@ async function call(p, body, key, raw) {
   return { code: r.status, j };
 }
 const PW = "test-pass-1234";
-const named = async (name) => (await call("/api/name", { name, pass: PW })).j.key;
+// (an account past its first week, unless fresh: a new one gets less room, see NEW_DAYS)
+const named = async (name, fresh) => {
+  const key = (await call("/api/name", { name, pass: PW }, undefined, undefined, "10.8." + crypto.randomInt(256) + "." + crypto.randomInt(256))).j.key;
+  if (!fresh) { const p = Object.values(S.DB.players.list).find((x) => x.lc === name.toLowerCase()); p.at = Date.now() - 30 * 86400000; }
+  return key;
+};
 let kinKey = null;
 const kin = async () => kinKey || (kinKey = (await call("/api/name", { name: "Kineto", pass: ADMIN_KEY })).j.key);
 const make = (key, extra) => call("/api/lab/create", { format: "pjs", title: "My program", description: "", files: { js: "rect(10, 10, 50, 50);\n" }, ...extra }, key);
@@ -810,4 +819,44 @@ test("subpages: one at a time, only its owner posts, subscribers hear about each
   assert.strictEqual(pr.sub.subscribed, undefined);
   assert.strictEqual((await call("/api/lab/sub/end", {}, k)).code, 200);
   assert.strictEqual((await call("/api/lab/profile?id=" + ownerId)).j.profile.sub, undefined);
+});
+
+test("against bots: a new account makes 10 programs a day with 5 MB; one address shares higher limits; nothing grows when Code Lab is out of room", async () => {
+  // a new account (its first week)
+  const k = await named("Fresh_One", true);
+  for (let i = 0; i < L.NEW_CREATE_DAY; i++) assert.strictEqual((await make(k)).code, 200, "program " + (i + 1));
+  const no = await make(k);
+  assert.strictEqual(no.code, 429);
+  assert.match(no.j.error, /new account/);
+  // its space: 5 MB, not 50 (random code doesn't compress: about 1 MB stored each)
+  const k2 = await named("Fresh_Two", true);
+  const big = () => ({ js: "// " + crypto.randomBytes(750000).toString("base64") + "\n" });
+  let full = null;
+  for (let i = 0; i < 8 && !full; i++) { const r = await make(k2, { files: big() }); if (r.code !== 200) full = r; }
+  assert.ok(full, "a new account fills up");
+  assert.strictEqual(full.code, 403);
+  assert.match(full.j.error, /New accounts get 5 MB/);
+  // one address, many accounts: comments share the address's limit
+  const owner = await named("Ip_Owner");
+  const pid = (await make(owner)).j.program.id;
+  const ip = "10.77.1.1";
+  let blocked = 0;
+  for (let a = 0; a < 7; a++) {
+    const kk = await named("Ip_Bot" + a);
+    for (let i = 0; i < 10; i++) if ((await call("/api/lab/comment", { id: pid, text: "spam " + a + " " + i }, kk, undefined, ip)).code === 429) blocked++;
+  }
+  assert.strictEqual(blocked, 70 - L.IP_LIMITS.comment10, "the address's " + L.IP_LIMITS.comment10 + " in 10 minutes");
+  // out of room (LAB_MAX): no new programs, saves of code or comments; a phone notice; votes still work
+  S.LAB.setLabMax(1);
+  const before = NOTES.length;
+  try {
+    const nope = await make(owner);
+    assert.strictEqual(nope.code, 507);
+    assert.ok(nope.j.noRoom);
+    assert.strictEqual((await call("/api/lab/comment", { id: pid, text: "hi" }, k2)).code, 507);
+    assert.strictEqual((await call("/api/lab/vote", { id: pid, on: true }, k2)).code, 200);
+    await new Promise((done) => setTimeout(done, 150));
+    assert.ok(NOTES.slice(before).some((n) => /out of room/.test(n.title)), "a phone notice");
+  } finally { S.LAB.setLabMax(0); }
+  assert.strictEqual((await make(owner)).code, 200, "room again");
 });

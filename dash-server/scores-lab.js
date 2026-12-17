@@ -68,6 +68,19 @@ const LIMITS = {
   reportHour: 5, reportHourStaff: 20, contestDay: 20, contestHour: 30,
   profileHour: 20, subPostHour: 30, subNewDay: 10, subscribeHour: 60
 };
+// [2026-12-17] Against bots: one address can make many accounts (sign-ups are limited per
+// address, 60 an hour), so the limits above (per account) are also kept per address, higher,
+// as a school's or a family's people share one. Staff aren't limited by these.
+const IP_LIMITS = { createHour: 40, saveHour: 600, comment10: 60, commentDay: 600, voteHour: 600, commentVoteHour: 600, profileHour: 60, subPostHour: 60 };
+// A new account (its first NEW_DAYS days) gets less: NEW_CREATE_DAY programs a day and
+// NEW_ACCOUNT_MAX of space, so a pile of new accounts can't fill the disk.
+const NEW_DAYS = 7, NEW_CREATE_DAY = 10, NEW_ACCOUNT_MAX = 5 * 1024 * 1024;
+// And nothing grows (programs, saves, thumbnails, comments, posts) while Code Lab's programs
+// add up to LAB_MAX, or the disk has less than DISK_FREE_MIN free (env: LAB_MAX,
+// LAB_DISK_FREE_MIN, in bytes). Phone notice when it happens.
+const LAB_MAX = Number(process.env.LAB_MAX) || 8 * 1024 * 1024 * 1024;
+const DISK_FREE_MIN = Number(process.env.LAB_DISK_FREE_MIN) || 1024 * 1024 * 1024;
+const FULL_TEXT = "Code Lab is out of room right now. Digits and Kineto have been told: try again later.";
 // [2026-12-17] profiles, subpages, notifications, canvas sizes, thumbnails
 const DISPLAY_MAX = 30, BIO_MAX = 500, SUB_TITLE_MAX = 80, SUB_POST_MAX = 2000, SUB_POSTS_MAX = 300, NOTES_MAX = 60, PINS_MAX = 2;
 const CANVAS_SIZES = [400, 500, 600]; // (a ProcessingJS program's width and height, each)
@@ -238,6 +251,20 @@ function open(opts) {
   const cfileOf = (id) => path.join(CDIR, id.slice(0, 2), id + ".json.gz");
   const snapOf = (rid) => path.join(RDIR, rid + ".lab");
   const TDIR = path.join(DIR, "t");
+  // [2026-12-17] room left (see LAB_MAX): the disk is looked at every 30 seconds at most
+  let diskAt = 0, diskOk = true, fullTold = 0, labMax = opts.labMax || LAB_MAX;
+  function roomLeft() {
+    const t = now();
+    if (t - diskAt > 30000) {
+      diskAt = t;
+      try { if (fs.statfsSync) { const st = fs.statfsSync(DIR); diskOk = st.bavail * st.bsize >= DISK_FREE_MIN; } } catch (e) { diskOk = true; }
+    }
+    let total = 0;
+    for (const v of usedBy.values()) total += v;
+    const room = diskOk && total < labMax;
+    if (!room && t - fullTold > 6 * 3600000) { fullTold = t; log("CODE LAB: out of room", diskOk ? "(LAB_MAX)" : "(the disk)"); notify("Code Lab is out of room", "New programs, code saves and comments are stopped. " + (diskOk ? "Its programs reached LAB_MAX (scores-lab.js)." : "The Pi's disk is nearly full."), ADMIN_URL); }
+    return room;
+  }
   const thumbOf = (id) => path.join(TDIR, id.slice(0, 2), id + ".jpg");
   // (from scores-server.js: an account's role and dev name, and the account of a username)
   const infoOf = opts.infoOf || (() => null);
@@ -671,6 +698,12 @@ function open(opts) {
     const b = got.body;
     const pkey = "p" + me.id;
     const staff = ctx.role === "dev" || ctx.role === "helper";
+    // [2026-12-17] per address too (IP_LIMITS), and less for a new account (NEW_DAYS)
+    const ipKey = "ip" + (ctx.ip || "?");
+    const ipOver = (kind, max, ms) => !staff && over(kind, ipKey, max, ms);
+    const fresh = !staff && !!me.at && now() - me.at < NEW_DAYS * 86400000;
+    const spaceMax = fresh ? NEW_ACCOUNT_MAX : ACCOUNT_MAX;
+    const SPACE_TEXT = fresh ? "New accounts get " + (NEW_ACCOUNT_MAX >> 20) + " MB of Code Lab space for their first " + NEW_DAYS + " days. Delete a program to make room, or wait a few days." : "Your programs have used all of your Code Lab space. Delete some to make more.";
 
     // ---- a new program: { format, title, description, files, hidden }, or a spin-off of a
     // program: { id, title, description, files, hidden } (files: the code as it is in the
@@ -681,8 +714,10 @@ function open(opts) {
         parent = ID_RE.test(String(b.id || "")) && I.programs[String(b.id)];
         if (!parent) return fail(404, GONE, { gone: true });
       }
-      if (over("labmake", pkey, LIMITS.createHour, 3600000)) return fail(429, "That's a lot of new programs. Wait a while.");
-      if (madeToday(me.id) >= LIMITS.createDay) return fail(429, "That's " + LIMITS.createDay + " new programs today, the most for a day. Try again tomorrow.");
+      const dayMax = fresh ? NEW_CREATE_DAY : LIMITS.createDay;
+      if (madeToday(me.id) >= dayMax) return fail(429, "That's " + dayMax + " new programs today, the most for a day" + (fresh ? " for a new account" : "") + ". Try again tomorrow.");
+      if (over("labmake", pkey, LIMITS.createHour, 3600000) || ipOver("labmakeip", IP_LIMITS.createHour, 3600000)) return fail(429, "That's a lot of new programs. Wait a while.");
+      if (!roomLeft()) return fail(507, FULL_TEXT, { noRoom: true });
       const fmt = parent ? parent.format : String(b.format || "");
       if (!FORMATS[fmt]) return fail(400, "Pick ProcessingJS, p5.js or HTML.");
       const t = textsIn(parent && b.title === undefined ? { ...b, title: parent.title } : b, null);
@@ -705,7 +740,7 @@ function open(opts) {
         files = fi.files; size = fi.size;
       }
       const zfiles = await squeeze(Buffer.from(JSON.stringify(files)));
-      if ((usedBy.get(me.id) || 0) + zfiles.length > ACCOUNT_MAX) return fail(403, "Your programs have used all of your Code Lab space. Delete some to make more.", { full: true });
+      if ((usedBy.get(me.id) || 0) + zfiles.length > spaceMax) return fail(403, SPACE_TEXT, { full: true });
       const id = newId((x) => !!I.programs[x] || fs.existsSync(fileOf(x)));
       if (th.buf) writeWhole(thumbOf(id), th.buf);
       const meta = { id, by: me.id, name: me.name, format: fmt, title: t.title, desc: t.desc, ...(t.raw ? { raw: t.raw } : {}), ...(cv.canvas ? { canvas: cv.canvas } : {}), ...(th.buf ? { th: at } : {}), copy, ...(parent ? { parent: { id: parent.id, title: parent.title, name: nameOf(parent.by) || parent.name, by: parent.by } } : {}), at, up: at, v: 1, hidden: !!b.hidden, size, zs: zfiles.length, h: sha(files) };
@@ -779,7 +814,7 @@ function open(opts) {
 
     // ---- [2026-12-17] your profile: { display, bio } (each left out stays as it is) ----
     if (c === "/profile") {
-      if (over("labprof", pkey, LIMITS.profileHour, 3600000)) return fail(429, "That's a lot of changes. Wait a while.");
+      if (over("labprof", pkey, LIMITS.profileHour, 3600000) || ipOver("labprofip", IP_LIMITS.profileHour, 3600000)) return fail(429, "That's a lot of changes. Wait a while.");
       const pr = { ...(P[me.id] || {}) };
       if (b.display !== undefined) {
         const d = oneLine(b.display);
@@ -845,7 +880,8 @@ function open(opts) {
         const ci = commentIn(b.text);
         if (ci.error) return fail(400, ci.error.replace("A comment", "A post"));
         if (chars(manyLines(b.text)) > SUB_POST_MAX) return fail(400, "A post is up to " + SUB_POST_MAX + " characters.");
-        if (over("labsubpost", pkey, LIMITS.subPostHour, 3600000)) return fail(429, "That's a lot of posts. Wait a while.");
+        if (over("labsubpost", pkey, LIMITS.subPostHour, 3600000) || ipOver("labsubpostip", IP_LIMITS.subPostHour, 3600000)) return fail(429, "That's a lot of posts. Wait a while.");
+        if (!roomLeft()) return fail(507, FULL_TEXT, { noRoom: true });
         const x = { id: newId((k) => pr.sub.posts.some((y) => y.id === k), 10), x: ci.x, ...(ci.raw ? { raw: ci.raw } : {}), at: now() };
         pr.sub.posts = pr.sub.posts.concat(x).slice(-SUB_POSTS_MAX);
         for (const to of Object.keys(pr.sub.subs || {})) if (nameOf(Number(to))) noteTo(Number(to), { k: "sub", by: me.id, name: me.name, owner: me.id, sub: pr.sub.title, x: ci.x.slice(0, 140) });
@@ -877,7 +913,7 @@ function open(opts) {
 
     // ---- vote for it, or take the vote back: { id, on } (one vote per account) ----
     if (c === "/vote") {
-      if (over("labvote", pkey, LIMITS.voteHour, 3600000)) return fail(429, "That's a lot of votes. Wait a few minutes.");
+      if (over("labvote", pkey, LIMITS.voteHour, 3600000) || ipOver("labvoteip", IP_LIMITS.voteHour, 3600000)) return fail(429, "That's a lot of votes. Wait a few minutes.");
       const on = !!b.on, had = !!(V[id] && V[id][me.id]);
       if (on && m.by === me.id) return fail(403, "You can't vote for your own program.", { own: true });
       if (on !== had) {
@@ -894,7 +930,8 @@ function open(opts) {
     if (c === "/comment") {
       const C = cfOf(id);
       if (C.lock) return fail(403, "Comments on this program are locked.", { locked: true });
-      if (over("labc10", pkey, LIMITS.comment10, 600000) || over("labcday", pkey, LIMITS.commentDay, 86400000)) return fail(429, "That's a lot of comments. Wait a while.");
+      if (over("labc10", pkey, LIMITS.comment10, 600000) || over("labcday", pkey, LIMITS.commentDay, 86400000) || ipOver("labc10ip", IP_LIMITS.comment10, 600000) || ipOver("labcdayip", IP_LIMITS.commentDay, 86400000)) return fail(429, "That's a lot of comments. Wait a while.");
+      if (!roomLeft()) return fail(507, FULL_TEXT, { noRoom: true });
       const ci = commentIn(b.text);
       if (ci.error) return fail(400, ci.error);
       if (C.list.length >= COMMENTS_MAX) return fail(403, "This program has all the comments it can hold.");
@@ -951,7 +988,7 @@ function open(opts) {
       const v = Number(b.v) > 0 ? 1 : Number(b.v) < 0 ? -1 : 0;
       if (v && x.by === me.id) return fail(403, "You can't vote on your own comment.", { own: true });
       if (((x.v && x.v[me.id]) || 0) === v) return ok({ score: x.s || 0, myVote: v });
-      if (over("labcvote", pkey, LIMITS.commentVoteHour, 3600000)) return fail(429, "That's a lot of votes. Wait a few minutes.");
+      if (over("labcvote", pkey, LIMITS.commentVoteHour, 3600000) || ipOver("labcvoteip", IP_LIMITS.commentVoteHour, 3600000)) return fail(429, "That's a lot of votes. Wait a few minutes.");
       const votes = { ...(x.v || {}) };
       if (v) votes[me.id] = v; else delete votes[me.id];
       const y = { ...x, v: votes, s: Object.values(votes).reduce((a, n) => a + n, 0) };
@@ -998,7 +1035,7 @@ function open(opts) {
     // version this editor has (another tab or device saved meanwhile: 409 with the version
     // now, nothing written) ----
     if (c === "/save") {
-      if (over("labsave", pkey, LIMITS.saveHour, 3600000)) return fail(429, "That's a lot of saves. Wait a few minutes.");
+      if (over("labsave", pkey, LIMITS.saveHour, 3600000) || ipOver("labsaveip", IP_LIMITS.saveHour, 3600000)) return fail(429, "That's a lot of saves. Wait a few minutes.");
       if (Number(b.v) !== m.v) return fail(409, "This program was saved from somewhere else meanwhile. Open it again to get that version.", { stale: true, v: m.v });
       const t = textsIn(b, m);
       if (t.error) return fail(400, t.error);
@@ -1020,12 +1057,13 @@ function open(opts) {
       if (!filesChange && !th.buf && next.title === m.title && next.desc === m.desc && JSON.stringify(next.raw) === JSON.stringify(m.raw) && next.name === m.name && JSON.stringify(next.canvas) === JSON.stringify(m.canvas)) {
         return ok({ program: view(m, fi ? fi.files : null, me, nameOf), same: true }); // (nothing changed: nothing written)
       }
+      if ((filesChange || th.buf) && !roomLeft()) return fail(507, FULL_TEXT, { noRoom: true });
       busy.add(id);
       try {
         let zfiles;
         if (filesChange) {
           zfiles = await squeeze(Buffer.from(JSON.stringify(fi.files)));
-          if ((usedBy.get(me.id) || 0) - m.zs + zfiles.length > ACCOUNT_MAX) return fail(403, "Your programs have used all of your Code Lab space. Delete some to make more.", { full: true });
+          if (zfiles.length > m.zs && (usedBy.get(me.id) || 0) - m.zs + zfiles.length > spaceMax) return fail(403, SPACE_TEXT, { full: true });
           next.size = fi.size;
           next.h = sha(fi.files);
         } else zfiles = (await readFiles(id)).zfiles;
@@ -1160,7 +1198,7 @@ function open(opts) {
     return [404, { error: "Not found." }];
   }
 
-  return { handle, admin, flush, load, relist: () => { lists.at = 0; }, contests: () => K, index: () => I, votes: () => V, reports: () => R, fileOf, thumbOf, used: (pid) => usedBy.get(pid) || 0, profiles: () => P, notes: () => NT };
+  return { handle, admin, flush, load, relist: () => { lists.at = 0; }, contests: () => K, index: () => I, votes: () => V, reports: () => R, fileOf, thumbOf, used: (pid) => usedBy.get(pid) || 0, profiles: () => P, notes: () => NT, setLabMax: (n) => { labMax = n || LAB_MAX; } };
 }
 
-module.exports = { open, FORMATS, SRC_MAX, BODY_MAX, LIMITS, ACCOUNT_MAX, REPORT_REASONS, HOT_GRAVITY, HOT_OFFSET, header, stripHeader, unpack, jpegSize, thumbIn, canvasIn };
+module.exports = { open, FORMATS, SRC_MAX, BODY_MAX, LIMITS, IP_LIMITS, NEW_DAYS, NEW_CREATE_DAY, NEW_ACCOUNT_MAX, ACCOUNT_MAX, REPORT_REASONS, HOT_GRAVITY, HOT_OFFSET, header, stripHeader, unpack, jpegSize, thumbIn, canvasIn };
