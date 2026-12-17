@@ -643,8 +643,10 @@ The places come from a free city database read on the Pi, so no address is ever 
 `dash-party update` installs `scores-geo.js`, `dk-geoip` and the newest `dash-party` and `dk-scores` commands. The watchdog installs every `scores-*.js` from GitHub, but on purpose never the commands it runs as root, so run `dash-party update` once after they change.
 
 
-## DK Code Lab (being built)
+## DK Code Lab (on the test site)
 
-People's programs (ProcessingJS, p5.js, HTML) for DK Code Lab, under their D&K accounts: `scores-lab.js`, at `https://party.YOURSITE/scores/api/lab/...`. The plan and the decisions are in `docs/code-lab` (DECISIONS.md is the reference). Nothing on the website uses it yet.
+People's programs (ProcessingJS, p5.js, HTML) for DK Code Lab, under their D&K accounts: `scores-lab.js`, at `https://party.YOURSITE/scores/api/lab/...`. The plan and the decisions are in `docs/code-lab` (DECISIONS.md is the reference). The website's side is `/test/codelab/` (Digitsofpi, Kineto and the helpers only, for now), and its reports are on the test admin page's Code Lab tab.
 
 Each program is its own compressed file, `/var/lib/dk-scores/lab/p/xx/ID.lab`, written only when that program changes; `lab/index.json.gz` lists them all for the lists and is rebuilt from the program files if it's lost or behind. A program's code is at most 1 MB as typed; each account's programs at most 50 MB as stored; 10 new programs an hour and 30 a day. Titles and descriptions go through the chat filter (`scores-filter.js`, a copy of the website's), the code never does. `dk-backup` copies it all with the rest of `/var/lib/dk-scores`.
+
+The rest, in `lab/` too: `votes.json.gz` (one vote per account per program), `c/xx/ID.json.gz` (a program's comments: filtered, as typed kept for moderators, deleted ones kept and never shown), `reports.json.gz` with `r/ID.lab` (each program report keeps a copy of the program as it was) and `creports.json.gz` (comment reports). Reports go after 30 days, and send a phone notice that opens the test admin page (`CODELAB_ADMIN`, default `/test/admin/`). Lists: Recent, Votes, and Hot = votes / (hours since made + 2)^1.8 (`HOT_GRAVITY`, `HOT_OFFSET` in scores-lab.js). Report reasons are `REPORT_REASONS` in scores-lab.js. Comments: 10 in 10 minutes and 100 a day per account; votes 120 an hour; reports 5 an hour. Like the server's other limits, the hourly ones are in memory and start again when it restarts (the day's count of new programs is kept on disk).

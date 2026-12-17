@@ -52,4 +52,18 @@ Treat these as fixed. Don't change them without asking.
 - **MIT header:** the server adds it, in each format's own comment syntax (`/* */` for ProcessingJS, p5.js, CSS and JS; `<!-- -->` for HTML). It doesn't count toward the 1 MB cap. If an edit removes it, the server puts it back. A spin-off keeps every earlier copyright line and adds its new author's.
 - **The 1 MB cap** counts UTF-8 bytes of the source as typed; an HTML program's three files count together.
 - **Temp-banned accounts** can view Code Lab programs and lists (as they can view leaderboards) but can't create, edit, vote, comment or report.
-- **Frontend, runner origin and editor:** not decided until Phase 7.
+- **Frontend, runner origin and editor:** decided while building Phase 7 (below).
+
+## Decided 2026-12-16 (building Phases 2 to 7)
+- **Hot:** votes / (hours since it was made + 2)^1.8. The constants are `HOT_GRAVITY` and `HOT_OFFSET` in scores-lab.js; a bigger gravity lets new programs take over sooner.
+- **Lists:** a program is in Recent, Votes, Hot, search and a parent's spin-off list only when it isn't hidden (by its owner or a moderator) and its author's account still exists.
+- **Search:** title matches first (the whole title, then titles starting with it, then a word starting with it, then anywhere), then creators' names; each group by votes.
+- **Votes:** one per account per program, and you can vote for your own program (as on Khan Academy).
+- **Spin-offs:** a spin-off of a hidden program is allowed (its link was shared). The spin-off list shows direct spin-offs; a program also shows its original at the top of the chain. A deleted program's title and author stay as its spin-offs' credit.
+- **Comments:** up and down votes, the program's owner pins and locks, the author edits (the earlier text is kept for moderators) and deletes (kept for moderation, never shown, no placeholder). Comments by an account that's gone aren't shown.
+- **Report reasons:** AI-generated, Inappropriate, Stolen or plagiarized, in one setting (`REPORT_REASONS`) until the project guidelines settle the list.
+- **Moderators' decisions** on a program report: dismiss, hide (sticks: the owner can't show it again) or delete. On a comment report: dismiss or delete. None of them bans; that stays the Players tab.
+- **Editor:** Ace 1.36.5 from cdnjs. **Runtimes:** processing.js 1.6.6 and p5.js 1.11.1, pinned, from cdnjs.
+- **Runner:** for now each run is an `<iframe sandbox="allow-scripts" srcdoc>` made from `/test/codelab/runner.html`'s text: an opaque origin with a strict Content Security Policy (no network but the pinned runtimes, no storage, no cookies, no parent). **Before Code Lab is public, the runner should move to a domain of its own** (as Khan Academy's kasandbox.org), so a browser bug in the sandbox can't reach digitsandkineto.com.
+- **ProcessingJS** works as on Khan Academy: angles in degrees, `draw = function () {}`, `mouseIsPressed`, `keyIsPressed`, `println`, `Program.restart`. Khan Academy's images and sounds (`getImage`, `getSound`) aren't there yet.
+- **Loop protection:** a `for`, `while` or `do` loop with braces that runs 2.5 seconds without the page drawing is stopped with a message. A loop without braces isn't protected.
