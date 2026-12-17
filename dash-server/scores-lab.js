@@ -30,6 +30,11 @@
 //                    the chat reports)
 //   contests.json.gz contests (Digits and Kineto and the helpers post them; people enter their
 //                    programs), written when one changes
+//   t/xx/ID.jpg      a program's thumbnail (at most 250 x 250, a JPEG the editor makes on save)
+//   profiles.json.gz [2026-12-17] each account's Code Lab profile: display name, bio, the two
+//                    programs it pins, and its subpage (one at a time: its owner's posts, and
+//                    who's subscribed), every 15 seconds when something changed
+//   notes.json.gz    [2026-12-17] each account's notifications (the last 60), every 15 seconds
 // The backups (dk-backup) copy all of DATA_DIR, so this too. A crash loses at most the last
 // 15 seconds of votes and list order (never a program or a comment).
 //
@@ -60,8 +65,15 @@ const ACCOUNT_MAX = 50 * 1024 * 1024; // each account's programs together, as st
 const LIMITS = {
   createHour: 10, createDay: 30, saveHour: 60, hideHour: 60, deleteHour: 30, voteHour: 120,
   comment10: 10, commentDay: 100, commentEditHour: 30, commentVoteHour: 120, pinHour: 60,
-  reportHour: 5, reportHourStaff: 20, contestDay: 20, contestHour: 30
+  reportHour: 5, reportHourStaff: 20, contestDay: 20, contestHour: 30,
+  profileHour: 20, subPostHour: 30, subNewDay: 10, subscribeHour: 60
 };
+// [2026-12-17] profiles, subpages, notifications, canvas sizes, thumbnails
+const DISPLAY_MAX = 30, BIO_MAX = 500, SUB_TITLE_MAX = 80, SUB_POST_MAX = 2000, SUB_POSTS_MAX = 300, NOTES_MAX = 60, PINS_MAX = 2;
+const CANVAS_SIZES = [400, 500, 600]; // (a ProcessingJS program's width and height, each)
+const THUMB_MAX = 60 * 1024, THUMB_SIDE = 256;
+// display names nobody can take (besides another account's username): they'd pass for staff
+const RESERVED = ["digitsofpi", "digits", "kineto", "admin", "administrator", "moderator", "mod", "helper", "dev", "developer", "dk", "digitsandkineto", "staff", "owner", "system", "codelab"];
 const CONTEST_TITLE_MAX = 100, CONTEST_DESC_MAX = 5000;
 // [2026-12-16] What a program can be reported for. The full list waits for the project
 // guidelines: change it here (the website asks for it, /api/lab/config).
@@ -70,7 +82,10 @@ const REPORT_DAYS = 30; // (reports go after 30 days, as the chat reports do)
 // [2026-12-16] Hot: votes, less and less as a program gets older:
 //   hot = votes / (hours since it was made + HOT_OFFSET) ^ HOT_GRAVITY
 // (the usual time-decayed form). A bigger HOT_GRAVITY lets new programs take over sooner.
-const HOT_GRAVITY = 1.8, HOT_OFFSET = 2;
+// [2026-12-17] Was 1.8 and 2: a couple of quick votes put a new program on top. Now a day's
+// head start (24) and a gentler fall (1.5): 3 votes in its first hour (0.026) is about 10
+// votes a day old (0.030) or 30 votes three days old (0.032), so a good one lasts days.
+const HOT_GRAVITY = 1.5, HOT_OFFSET = 24;
 const PAGE = 30;
 const INDEX_EVERY = 15000;
 const MIT = "Released under the MIT license: https://opensource.org/licenses/MIT";
@@ -124,6 +139,40 @@ function filesIn(fmt, given, ...copies) {
   return size > SRC_MAX ? { tooBig: true, size } : { files, size };
 }
 const sha = (files) => crypto.createHash("sha256").update(JSON.stringify(files)).digest("hex");
+// a JPEG's width and height (from its first frame header), or null if it isn't a JPEG
+function jpegSize(buf) {
+  if (buf.length < 4 || buf[0] !== 0xff || buf[1] !== 0xd8) return null;
+  let i = 2;
+  while (i + 9 < buf.length) {
+    if (buf[i] !== 0xff) return null;
+    const mk = buf[i + 1];
+    if (mk === 0xff) { i++; continue; }
+    if (mk === 0x01 || (mk >= 0xd0 && mk <= 0xd7)) { i += 2; continue; }
+    if (mk >= 0xc0 && mk <= 0xcf && mk !== 0xc4 && mk !== 0xc8 && mk !== 0xcc) return { h: buf.readUInt16BE(i + 5), w: buf.readUInt16BE(i + 7) };
+    i += 2 + buf.readUInt16BE(i + 2);
+  }
+  return null;
+}
+// a thumbnail from a request: {} (none sent), { buf } or { error }. A data: URL of a JPEG,
+// at most 256 x 256 and 60 KB (the editor makes it 250 x 250, from the program's canvas)
+function thumbIn(v) {
+  if (v === undefined || v === null || v === "") return {};
+  const m = /^data:image\/jpeg;base64,([A-Za-z0-9+/=]+)$/.exec(String(v));
+  if (!m) return { error: "That thumbnail isn't a JPEG." };
+  const buf = Buffer.from(m[1], "base64");
+  if (buf.length > THUMB_MAX) return { error: "That thumbnail is too big." };
+  const sz = jpegSize(buf);
+  if (!sz || !sz.w || !sz.h || sz.w > THUMB_SIDE || sz.h > THUMB_SIDE) return { error: "That thumbnail isn't a JPEG of up to 250 x 250." };
+  return { buf };
+}
+// a ProcessingJS program's canvas: { w, h }, each 400, 500 or 600 (others: no choice, undefined)
+function canvasIn(fmt, v, was) {
+  if (fmt !== "pjs") return {};
+  if (v === undefined || v === null) return { canvas: was };
+  const w = Math.floor(Number(v.w)), h = Math.floor(Number(v.h));
+  if (!CANVAS_SIZES.includes(w) || !CANVAS_SIZES.includes(h)) return { error: "The canvas is 400, 500 or 600 wide and high." };
+  return { canvas: w === 400 && h === 400 ? undefined : { w, h } };
+}
 
 // ---- a request's body, read here (not with the server's body(), which drops anything over
 // its limit without saying so): { body } or { tooBig, cut } or { bad } ----
@@ -188,6 +237,11 @@ function open(opts) {
   const fileOf = (id) => path.join(PDIR, id.slice(0, 2), id + ".lab");
   const cfileOf = (id) => path.join(CDIR, id.slice(0, 2), id + ".json.gz");
   const snapOf = (rid) => path.join(RDIR, rid + ".lab");
+  const TDIR = path.join(DIR, "t");
+  const thumbOf = (id) => path.join(TDIR, id.slice(0, 2), id + ".jpg");
+  // (from scores-server.js: an account's role and dev name, and the account of a username)
+  const infoOf = opts.infoOf || (() => null);
+  const idOfName = opts.idOfName || (() => undefined);
 
   // ---- the index ----
   // programs: { id: meta }, meta = { id, by, name, format, title, desc, raw, copy, parent, at,
@@ -203,7 +257,15 @@ function open(opts) {
   let I = { programs: {}, days: {}, gone: {} };
   const dayKey = (t) => { const d = new Date(t); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); };
   let V = {}; // votes: { programId: { accountId: at } }
-  let dirty = false, votesDirty = false;
+  let dirty = false, votesDirty = false, profilesDirty = false, notesDirty = false;
+  // [2026-12-17] profiles: { accountId: { display, rawDisplay, bio, rawBio, pins: [programId],
+  //   sub: { id, title, at, posts: [{ id, x, raw, at }], subs: { accountId: at } } } }
+  const PROFILES_FILE = path.join(DIR, "profiles.json.gz"), NOTES_FILE = path.join(DIR, "notes.json.gz");
+  const P = readGz(PROFILES_FILE, {});
+  // notifications: { accountId: { seen: at, list: [{ id, at, k, by, pid, title, cid, sub, x }] } }
+  //   k: "comment" (on your program), "reply" (to your comment), "thread" (in a thread you
+  //   wrote in), "sub" (a post on a subpage you're subscribed to)
+  const NT = readGz(NOTES_FILE, {});
   const usedBy = new Map(); // account id -> its programs' bytes on disk
   const kids = new Map(); // program id -> Set of its spin-offs' ids
   const busy = new Set(); // programs being written now
@@ -234,6 +296,8 @@ function open(opts) {
     for (const id of Object.keys(I.programs)) if (!seen.has(id)) { delete I.programs[id]; fixed++; }
     V = readGz(VOTES_FILE, {});
     for (const pid of Object.keys(V)) if (!I.programs[pid]) { delete V[pid]; votesDirty = true; }
+    // ([2026-12-17] nobody votes for their own program: any from before go)
+    for (const pid of Object.keys(V)) { const by = I.programs[pid].by; if (V[pid][by]) { delete V[pid][by]; if (!Object.keys(V[pid]).length) delete V[pid]; votesDirty = true; } }
     usedBy.clear();
     kids.clear();
     for (const m of Object.values(I.programs)) {
@@ -256,6 +320,14 @@ function open(opts) {
     if (votesDirty) {
       votesDirty = false;
       try { writeGz(VOTES_FILE, V); } catch (e) { votesDirty = true; log("CODE LAB: VOTES SAVE FAILED", e.message); }
+    }
+    if (profilesDirty) {
+      profilesDirty = false;
+      try { writeGz(PROFILES_FILE, P); } catch (e) { profilesDirty = true; log("CODE LAB: PROFILES SAVE FAILED", e.message); }
+    }
+    if (notesDirty) {
+      notesDirty = false;
+      try { writeGz(NOTES_FILE, NT); } catch (e) { notesDirty = true; log("CODE LAB: NOTIFICATIONS SAVE FAILED", e.message); }
     }
   }
   load();
@@ -285,7 +357,7 @@ function open(opts) {
   function contestView(k, me, nameOf, full) {
     const live = k.entries.filter((e) => { const m = I.programs[e.pid]; return m && listed(m, nameOf); });
     const mine = me && k.entries.find((e) => e.by === me.id);
-    const out = { id: k.id, title: k.title, description: k.desc, by: { id: k.by, name: nameOf(k.by) || k.name }, at: k.at, ends: k.ends || 0, open: contestOpen(k), ...(k.closed ? { closed: true } : {}), entries: live.length, ...(mine ? { mine: mine.pid } : {}) };
+    const out = { id: k.id, title: k.title, description: k.desc, by: who(k.by, nameOf, k.name), at: k.at, ends: k.ends || 0, open: contestOpen(k), ...(k.closed ? { closed: true } : {}), entries: live.length, ...(mine ? { mine: mine.pid } : {}) };
     if (full) {
       const win = (k.winners || []).filter((pid) => live.some((e) => e.pid === pid));
       const place = (pid) => (win.indexOf(pid) < 0 ? 1e9 : win.indexOf(pid));
@@ -339,7 +411,9 @@ function open(opts) {
   function removeProgram(m, by) {
     try { fs.unlinkSync(fileOf(m.id)); } catch (e) { if (e.code !== "ENOENT") throw e; }
     try { fs.unlinkSync(cfileOf(m.id)); } catch (e) {}
+    try { fs.unlinkSync(thumbOf(m.id)); } catch (e) {}
     ccache.delete(m.id);
+    for (const pr of Object.values(P)) if (pr.pins && pr.pins.includes(m.id)) { pr.pins = pr.pins.filter((x) => x !== m.id); profilesDirty = true; }
     if (kids.has(m.id)) I.gone[m.id] = { title: m.title, name: m.name, by: m.by, at: now() };
     delete I.programs[m.id];
     dropKid(m);
@@ -352,6 +426,25 @@ function open(opts) {
   const madeToday = (pid) => { const d = I.days[pid]; return d && d[0] === dayKey(now()) ? d[1] : 0; };
 
   // ---- what a browser sees ----
+  // an account: its username, Code Lab display name, and DEV or HELPER (and which dev: their
+  // names have their own looks). fb: the name kept with a program or comment, for a gone account
+  function who(id, nameOf, fb) {
+    const i = infoOf(id) || {}, pr = P[id];
+    return { id, name: nameOf(id) || fb || "", ...(pr && pr.display ? { display: pr.display } : {}), ...(i.role ? { role: i.role } : {}), ...(i.dev ? { dev: i.dev } : {}) };
+  }
+  // ---- notifications ----
+  function noteTo(to, n) {
+    if (!to || to === n.by) return;
+    const box = NT[to] || (NT[to] = { seen: 0, list: [] });
+    box.list.unshift({ id: newId((k) => box.list.some((y) => y.id === k), 10), at: now(), ...n });
+    if (box.list.length > NOTES_MAX) box.list.length = NOTES_MAX;
+    notesDirty = true;
+  }
+  const unseen = (id) => { const box = NT[id]; return box ? box.list.filter((n) => n.at > box.seen).length : 0; };
+  // ---- subpages ----
+  function subView(owner, sub, me, nameOf) {
+    return { id: sub.id, title: sub.title, at: sub.at, owner: who(owner, nameOf), posts: sub.posts.slice(-100).reverse().map((x) => ({ id: x.id, text: x.x, at: x.at })), subs: Object.keys(sub.subs || {}).length, ...(me && sub.subs && sub.subs[me.id] ? { subscribed: true } : {}), ...(me && me.id === owner ? { mine: true } : {}) };
+  }
   // a spin-off's parent, as it is now (or as it was, once it's deleted)
   function parentView(m, nameOf) {
     if (!m.parent) return null;
@@ -372,8 +465,9 @@ function open(opts) {
     const C = cfOf(m.id);
     return {
       id: m.id, format: m.format, title: m.title, description: m.desc,
-      author: { id: m.by, name: nameOf(m.by) || m.name },
+      author: who(m.by, nameOf, m.name),
       at: m.at, up: m.up, v: m.v, hidden: !!(m.hidden || m.mod), ...(m.mod ? { modHidden: true } : {}),
+      ...(m.canvas ? { canvas: m.canvas } : {}), ...(m.th ? { thumb: m.th } : {}),
       size: m.size, max: SRC_MAX, copy: m.copy.map((c) => "Copyright (c) " + c.y + " " + c.n),
       votes: m.votes || 0, ...(me && V[m.id] && V[m.id][me.id] ? { voted: true } : {}),
       parent: parentView(m, nameOf), origin: originView(m, nameOf), spinoffs: visibleKids(m.id, nameOf).length,
@@ -383,7 +477,7 @@ function open(opts) {
     };
   }
   // a program in a list
-  const card = (m, nameOf) => ({ id: m.id, format: m.format, title: m.title, author: { id: m.by, name: nameOf(m.by) || m.name }, at: m.at, up: m.up, votes: m.votes || 0, ...(m.parent ? { spinoff: true } : {}), ...(m.hidden || m.mod ? { hidden: true } : {}) });
+  const card = (m, nameOf) => ({ id: m.id, format: m.format, title: m.title, author: who(m.by, nameOf, m.name), at: m.at, up: m.up, votes: m.votes || 0, ...(m.th ? { thumb: m.th } : {}), ...(m.parent ? { spinoff: true } : {}), ...(m.hidden || m.mod ? { hidden: true } : {}) });
   // in the lists: not hidden (by its owner or a moderator), and its account is still there
   const listed = (m, nameOf) => !m.hidden && !m.mod && !!nameOf(m.by);
   const hot = (m, t) => (m.votes || 0) / Math.pow(Math.max(0, t - m.at) / 3600000 + HOT_OFFSET, HOT_GRAVITY);
@@ -451,7 +545,7 @@ function open(opts) {
   const saveC = (id, C) => { writeGz(cfileOf(id), C); ccache.set(id, C); };
   function cview(c, me, owner, nameOf) {
     return {
-      id: c.id, kind: c.k || "tip", ...(c.re ? { re: c.re } : {}), author: { id: c.by, name: nameOf(c.by) || c.name }, text: c.x, at: c.at,
+      id: c.id, kind: c.k || "tip", ...(c.re ? { re: c.re } : {}), author: who(c.by, nameOf, c.name), text: c.x, at: c.at,
       ...(c.up ? { edited: c.up } : {}), ...(c.pin ? { pin: true } : {}), score: c.s || 0,
       ...(me && c.v && c.v[me.id] ? { myVote: c.v[me.id] } : {}), ...(me && me.id === c.by ? { mine: true } : {}), ...(c.by === owner ? { owner: true } : {})
     };
@@ -506,7 +600,7 @@ function open(opts) {
         if (!name) return fail(404, "There's no D&K account like that (or it's gone).", { gone: true });
         const mine = !!me && me.id === aid;
         const arr = Object.values(I.programs).filter((m) => m.by === aid && (!m.mod || mine)).sort((a, b) => b.at - a.at);
-        return ok({ author: { id: aid, name }, ...page(arr, url, nameOf) });
+        return ok({ author: who(aid, nameOf), ...page(arr, url, nameOf) });
       }
       // ---- a program's spin-offs (direct ones, not hidden): most votes first ----
       if (c === "/spinoffs") {
@@ -521,6 +615,32 @@ function open(opts) {
         const k = K[id];
         if (!k) return fail(404, "There's no contest at that link (it may have been deleted).", { gone: true });
         return ok({ contest: contestView(k, me, nameOf, true), ...(isStaff ? { staff: true } : {}) });
+      }
+      // ---- [2026-12-17] a program's thumbnail: ?id= (&v= its version, for caching) ----
+      if (c === "/thumb") {
+        const m = ID_RE.test(id) && I.programs[id];
+        let buf = null;
+        if (m && m.th && !m.mod) try { buf = await fs.promises.readFile(thumbOf(id)); } catch (e) {}
+        if (!buf) return fail(404, "No thumbnail.");
+        res.writeHead(200, { "Content-Type": "image/jpeg", "Content-Length": buf.length, "Cache-Control": "public, max-age=31536000, immutable", "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'" });
+        return res.end(buf);
+      }
+      // ---- [2026-12-17] a profile: ?name= (a username) or ?id= (an account number) ----
+      if (c === "/profile") {
+        const nm = String(url.searchParams.get("name") || "").toLowerCase();
+        const aid = nm ? idOfName(nm) : Math.floor(Number(id));
+        if (!aid || !nameOf(aid)) return fail(404, "There's no D&K account with that name.", { gone: true });
+        const pr = P[aid] || {};
+        const pins = (pr.pins || []).map((x) => I.programs[x]).filter((x) => x && listed(x, nameOf));
+        const count = Object.values(I.programs).filter((x) => x.by === aid && listed(x, nameOf)).length;
+        return ok({ profile: { ...who(aid, nameOf), bio: pr.bio || "", pins: pins.map((x) => card(x, nameOf)), programs: count, ...(pr.sub ? { sub: subView(aid, pr.sub, me, nameOf) } : {}), ...(me && me.id === aid ? { mine: true, pinIds: pr.pins || [] } : {}) } });
+      }
+      // ---- [2026-12-17] your notifications (and how many are new) ----
+      if (c === "/notes/count") return ok({ unseen: me ? unseen(me.id) : 0 });
+      if (c === "/notes") {
+        if (!me) return fail(401, "Sign in to your D&K account to see your notifications.");
+        const box = NT[me.id] || { seen: 0, list: [] };
+        return ok({ unseen: unseen(me.id), notes: box.list.map((n) => ({ id: n.id, at: n.at, kind: n.k, ...(n.q ? { q: true } : {}), from: who(n.by, nameOf, n.name), ...(n.pid ? { pid: n.pid, title: (I.programs[n.pid] || {}).title || n.title } : {}), ...(n.cid ? { cid: n.cid } : {}), ...(n.sub ? { sub: n.sub, owner: nameOf(n.owner) || "" } : {}), text: n.x, ...(n.at > box.seen ? { fresh: true } : {}) })) });
       }
       // ---- a program's comments ----
       if (c === "/comments") {
@@ -567,6 +687,10 @@ function open(opts) {
       if (!FORMATS[fmt]) return fail(400, "Pick ProcessingJS, p5.js or HTML.");
       const t = textsIn(parent && b.title === undefined ? { ...b, title: parent.title } : b, null);
       if (t.error) return fail(400, t.error);
+      const cv = canvasIn(fmt, b.canvas, parent ? parent.canvas : undefined);
+      if (cv.error) return fail(400, cv.error);
+      const th = thumbIn(b.thumb);
+      if (th.error) return fail(400, th.error);
       const at = now(), y = new Date(at).getFullYear();
       // (a spin-off keeps every copyright line before it, and adds its own)
       const pc = parent ? parent.copy : [];
@@ -583,7 +707,8 @@ function open(opts) {
       const zfiles = await squeeze(Buffer.from(JSON.stringify(files)));
       if ((usedBy.get(me.id) || 0) + zfiles.length > ACCOUNT_MAX) return fail(403, "Your programs have used all of your Code Lab space. Delete some to make more.", { full: true });
       const id = newId((x) => !!I.programs[x] || fs.existsSync(fileOf(x)));
-      const meta = { id, by: me.id, name: me.name, format: fmt, title: t.title, desc: t.desc, ...(t.raw ? { raw: t.raw } : {}), copy, ...(parent ? { parent: { id: parent.id, title: parent.title, name: nameOf(parent.by) || parent.name, by: parent.by } } : {}), at, up: at, v: 1, hidden: !!b.hidden, size, zs: zfiles.length, h: sha(files) };
+      if (th.buf) writeWhole(thumbOf(id), th.buf);
+      const meta = { id, by: me.id, name: me.name, format: fmt, title: t.title, desc: t.desc, ...(t.raw ? { raw: t.raw } : {}), ...(cv.canvas ? { canvas: cv.canvas } : {}), ...(th.buf ? { th: at } : {}), copy, ...(parent ? { parent: { id: parent.id, title: parent.title, name: nameOf(parent.by) || parent.name, by: parent.by } } : {}), at, up: at, v: 1, hidden: !!b.hidden, size, zs: zfiles.length, h: sha(files) };
       writeFile(meta, zfiles);
       keep(meta, 0);
       addKid(meta);
@@ -652,6 +777,99 @@ function open(opts) {
       return fail(404, "Not found.");
     }
 
+    // ---- [2026-12-17] your profile: { display, bio } (each left out stays as it is) ----
+    if (c === "/profile") {
+      if (over("labprof", pkey, LIMITS.profileHour, 3600000)) return fail(429, "That's a lot of changes. Wait a while.");
+      const pr = { ...(P[me.id] || {}) };
+      if (b.display !== undefined) {
+        const d = oneLine(b.display);
+        if (chars(d) > DISPLAY_MAX) return fail(400, "A display name is up to " + DISPLAY_MAX + " characters.");
+        if (d && F.clean(d) !== d) return fail(400, "That display name isn't allowed. Pick another one.");
+        const flat = d.toLowerCase().replace(/[^a-z0-9_-]/g, "");
+        const other = flat && idOfName(flat);
+        if (d && ctx.role !== "dev" && (RESERVED.includes(flat.replace(/[_-]/g, "")) || (other && other !== me.id))) return fail(400, "That display name belongs to someone else. Pick another one.");
+        if (d) pr.display = d; else delete pr.display;
+      }
+      if (b.bio !== undefined) {
+        const raw = manyLines(b.bio);
+        if (chars(raw) > BIO_MAX) return fail(400, "A bio is up to " + BIO_MAX + " characters.");
+        const x = F.clean(raw);
+        if (x) pr.bio = x; else delete pr.bio;
+        if (x !== raw) pr.rawBio = raw; else delete pr.rawBio;
+      }
+      P[me.id] = pr;
+      profilesDirty = true;
+      return ok({ profile: { ...who(me.id, nameOf), bio: pr.bio || "" } });
+    }
+    // ---- pin up to two of your programs on your profile: { pins: [programId] } ----
+    if (c === "/pins") {
+      if (over("labprof", pkey, LIMITS.profileHour, 3600000)) return fail(429, "That's a lot of changes. Wait a while.");
+      const want = (Array.isArray(b.pins) ? b.pins : []).map(String).filter((x, i, a) => a.indexOf(x) === i);
+      if (want.length > PINS_MAX) return fail(400, "Pin up to " + PINS_MAX + " programs.");
+      for (const x of want) {
+        const m = I.programs[x];
+        if (!m || m.by !== me.id) return fail(403, "You can only pin your own programs.");
+        if (m.hidden || m.mod) return fail(400, "That program is hidden: show it in the lists first.");
+      }
+      P[me.id] = { ...(P[me.id] || {}), pins: want };
+      profilesDirty = true;
+      return ok({ pins: want });
+    }
+    // ---- your subpage: one at a time. Make one { title } (it replaces the one before), post
+    // on it { text }, delete a post { pid }, end it {}; or subscribe to someone's { id, on } ----
+    if (c.startsWith("/sub/")) {
+      const pr = P[me.id] || {};
+      if (c === "/sub/subscribe") {
+        const aid = Math.floor(Number(b.id));
+        const sub = P[aid] && P[aid].sub;
+        if (!sub || !nameOf(aid)) return fail(404, "That subpage is gone.", { gone: true });
+        if (aid === me.id) return fail(400, "That's your own subpage.");
+        if (over("labsubs", pkey, LIMITS.subscribeHour, 3600000)) return fail(429, "Too fast. Wait a few minutes.");
+        sub.subs = sub.subs || {};
+        if (b.on) sub.subs[me.id] = now(); else delete sub.subs[me.id];
+        profilesDirty = true;
+        return ok({ subscribed: !!b.on, subs: Object.keys(sub.subs).length });
+      }
+      if (c === "/sub/new") {
+        const title = oneLine(b.title);
+        if (!title) return fail(400, "Give your subpage a title.");
+        if (chars(title) > SUB_TITLE_MAX) return fail(400, "A subpage's title is up to " + SUB_TITLE_MAX + " characters.");
+        if (over("labsubnew", pkey, LIMITS.subNewDay, 86400000)) return fail(429, "That's a lot of subpages for one day.");
+        pr.sub = { id: newId(() => false, 10), title: F.clean(title), at: now(), posts: [], subs: {} };
+        P[me.id] = pr;
+        profilesDirty = true;
+        return ok({ sub: subView(me.id, pr.sub, me, nameOf) });
+      }
+      if (!pr.sub) return fail(404, "You don't have a subpage.", { gone: true });
+      if (c === "/sub/post") {
+        const ci = commentIn(b.text);
+        if (ci.error) return fail(400, ci.error.replace("A comment", "A post"));
+        if (chars(manyLines(b.text)) > SUB_POST_MAX) return fail(400, "A post is up to " + SUB_POST_MAX + " characters.");
+        if (over("labsubpost", pkey, LIMITS.subPostHour, 3600000)) return fail(429, "That's a lot of posts. Wait a while.");
+        const x = { id: newId((k) => pr.sub.posts.some((y) => y.id === k), 10), x: ci.x, ...(ci.raw ? { raw: ci.raw } : {}), at: now() };
+        pr.sub.posts = pr.sub.posts.concat(x).slice(-SUB_POSTS_MAX);
+        for (const to of Object.keys(pr.sub.subs || {})) if (nameOf(Number(to))) noteTo(Number(to), { k: "sub", by: me.id, name: me.name, owner: me.id, sub: pr.sub.title, x: ci.x.slice(0, 140) });
+        profilesDirty = true;
+        return ok({ sub: subView(me.id, pr.sub, me, nameOf) });
+      }
+      if (c === "/sub/delete") {
+        pr.sub.posts = pr.sub.posts.filter((x) => x.id !== String(b.pid || ""));
+        profilesDirty = true;
+        return ok({ sub: subView(me.id, pr.sub, me, nameOf) });
+      }
+      if (c === "/sub/end") {
+        delete pr.sub;
+        profilesDirty = true;
+        return ok({ ok: true });
+      }
+      return fail(404, "Not found.");
+    }
+    // ---- your notifications: all seen now ----
+    if (c === "/notes/seen") {
+      if (NT[me.id]) { NT[me.id].seen = now(); notesDirty = true; }
+      return ok({ unseen: 0 });
+    }
+
     // the rest: a program
     const id = String(b.id || "");
     const m = ID_RE.test(id) && I.programs[id];
@@ -661,6 +879,7 @@ function open(opts) {
     if (c === "/vote") {
       if (over("labvote", pkey, LIMITS.voteHour, 3600000)) return fail(429, "That's a lot of votes. Wait a few minutes.");
       const on = !!b.on, had = !!(V[id] && V[id][me.id]);
+      if (on && m.by === me.id) return fail(403, "You can't vote for your own program.", { own: true });
       if (on !== had) {
         if (on) (V[id] = V[id] || {})[me.id] = now();
         else { delete V[id][me.id]; if (!Object.keys(V[id]).length) delete V[id]; }
@@ -689,6 +908,16 @@ function open(opts) {
       }
       const x = { id: newId((k) => C.list.some((y) => y.id === k), 10), by: me.id, name: me.name, k: kind, ...(re ? { re } : {}), x: ci.x, ...(ci.raw ? { raw: ci.raw } : {}), at: now(), s: 0 };
       saveC(id, { ...C, list: C.list.concat(x) });
+      // (who hears about it: the program's owner of a new comment; of a reply, the comment's
+      // writer and everyone else who replied to it)
+      const n = { by: me.id, name: me.name, pid: id, title: m.title, cid: re || x.id, x: ci.x.slice(0, 140) };
+      if (!re) noteTo(m.by, { ...n, k: "comment", ...(kind === "q" ? { q: true } : {}) });
+      else {
+        const top = C.list.find((y) => y.id === re);
+        noteTo(top.by, { ...n, k: "reply", ...(kind === "q" ? { q: true } : {}) });
+        const told = new Set([top.by, me.id]);
+        for (const y of C.list) if (y.re === re && !y.del && !told.has(y.by)) { told.add(y.by); noteTo(y.by, { ...n, k: "thread" }); }
+      }
       return ok({ comment: cview(x, me, m.by, nameOf) });
     }
     // a comment of this program: { id, cid }
@@ -720,6 +949,7 @@ function open(opts) {
       const C = cfOf(id), x = commentOf(C);
       if (!x) return fail(404, NO_COMMENT, { gone: true });
       const v = Number(b.v) > 0 ? 1 : Number(b.v) < 0 ? -1 : 0;
+      if (v && x.by === me.id) return fail(403, "You can't vote on your own comment.", { own: true });
       if (((x.v && x.v[me.id]) || 0) === v) return ok({ score: x.s || 0, myVote: v });
       if (over("labcvote", pkey, LIMITS.commentVoteHour, 3600000)) return fail(429, "That's a lot of votes. Wait a few minutes.");
       const votes = { ...(x.v || {}) };
@@ -778,11 +1008,16 @@ function open(opts) {
         if (fi.error) return fail(400, fi.error);
         if (fi.tooBig) return fail(413, TOO_BIG, { tooBig: true, max: SRC_MAX, size: fi.size });
       }
+      const cv = canvasIn(m.format, b.canvas, m.canvas);
+      if (cv.error) return fail(400, cv.error);
+      const th = thumbIn(b.thumb);
+      if (th.error) return fail(400, th.error);
       const next = { ...m, ...(t.title !== undefined ? { title: t.title } : {}), ...(t.desc !== undefined ? { desc: t.desc } : {}), name: me.name };
       delete next.votes;
       if (t.raw) next.raw = t.raw; else delete next.raw;
+      if (cv.canvas) next.canvas = cv.canvas; else delete next.canvas;
       const filesChange = fi && sha(fi.files) !== m.h;
-      if (!filesChange && next.title === m.title && next.desc === m.desc && JSON.stringify(next.raw) === JSON.stringify(m.raw) && next.name === m.name) {
+      if (!filesChange && !th.buf && next.title === m.title && next.desc === m.desc && JSON.stringify(next.raw) === JSON.stringify(m.raw) && next.name === m.name && JSON.stringify(next.canvas) === JSON.stringify(m.canvas)) {
         return ok({ program: view(m, fi ? fi.files : null, me, nameOf), same: true }); // (nothing changed: nothing written)
       }
       busy.add(id);
@@ -798,6 +1033,7 @@ function open(opts) {
         next.v = m.v + 1;
         next.up = now();
         next.zs = zfiles.length;
+        if (th.buf) { writeWhole(thumbOf(id), th.buf); next.th = next.up; }
         writeFile(next, zfiles);
         keep(next, m.zs);
         if (next.title !== m.title) lists.at = 0;
@@ -924,7 +1160,7 @@ function open(opts) {
     return [404, { error: "Not found." }];
   }
 
-  return { handle, admin, flush, load, relist: () => { lists.at = 0; }, contests: () => K, index: () => I, votes: () => V, reports: () => R, fileOf, used: (pid) => usedBy.get(pid) || 0 };
+  return { handle, admin, flush, load, relist: () => { lists.at = 0; }, contests: () => K, index: () => I, votes: () => V, reports: () => R, fileOf, thumbOf, used: (pid) => usedBy.get(pid) || 0, profiles: () => P, notes: () => NT };
 }
 
-module.exports = { open, FORMATS, SRC_MAX, BODY_MAX, LIMITS, ACCOUNT_MAX, REPORT_REASONS, HOT_GRAVITY, HOT_OFFSET, header, stripHeader, unpack };
+module.exports = { open, FORMATS, SRC_MAX, BODY_MAX, LIMITS, ACCOUNT_MAX, REPORT_REASONS, HOT_GRAVITY, HOT_OFFSET, header, stripHeader, unpack, jpegSize, thumbIn, canvasIn };

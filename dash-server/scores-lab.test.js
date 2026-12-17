@@ -336,7 +336,7 @@ test("Recent, Votes and Hot: hidden programs and banned creators' programs aren'
   const want = [a.id, b.id, c.id, h.id];
   assert.deepStrictEqual(ids(await whole("/api/lab/list?sort=recent"), want), [c.id, b.id, a.id], "newest first, no hidden one");
   assert.deepStrictEqual(ids(await whole("/api/lab/list?sort=votes"), want), [a.id, b.id, c.id], "most votes first");
-  // Hot: A's 3 votes / (72 + 2)^1.8 is less than B's 1 vote / (0 + 2)^1.8
+  // Hot: A's 3 votes / (72 + 24)^1.5 is less than B's 1 vote / (0 + 24)^1.5
   assert.deepStrictEqual(ids(await whole("/api/lab/list?sort=hot"), want), [b.id, a.id, c.id], "new votes count more");
   assert.strictEqual((await call("/api/lab/list?sort=oldest")).code, 400);
   // a banned creator: out of the lists (the programs stay, hidden)
@@ -518,7 +518,7 @@ test("reporting a program: a reason from the list, a copy of the code as it was,
   await new Promise((done) => setTimeout(done, 150));
   const n = NOTES.find((x) => /Code Lab report/.test(x.title));
   assert.ok(n && /Rep_Reporter/.test(n.body) && /Stolen or plagiarized/.test(n.body));
-  assert.match(n.click, /\/test\/admin\/\?labreport=[a-z0-9]{10}$/);
+  assert.match(n.click, /\/admin\/\?labreport=[a-z0-9]{10}$/);
   // the author changes it after: the report keeps what was reported
   await save(ak, { id: p.id, v: 1, files: { js: "text('changed', 10, 10);\n" } });
   // only Digits and Kineto see the reports
@@ -634,4 +634,180 @@ test("contests: only Digits and Kineto and the helpers post them; people enter t
   assert.strictEqual((await call("/api/lab/contest/delete", { id: cid }, pk)).code, 403);
   assert.strictEqual((await call("/api/lab/contest/delete", { id: cid }, hk)).code, 200);
   assert.strictEqual((await call("/api/lab/contest?id=" + cid)).code, 404);
+});
+
+// ---------------- [2026-12-17] ----------------
+// a real JPEG of w x h (made by hand: the smallest baseline JPEG header that jpegSize reads)
+function jpeg(w, h, pad = 0) {
+  const sof = Buffer.from([0xff, 0xc0, 0x00, 0x11, 0x08, h >> 8, h & 255, w >> 8, w & 255, 0x03, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1]);
+  return Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]), Buffer.alloc(14), sof, Buffer.alloc(pad), Buffer.from([0xff, 0xd9])]);
+}
+const dataUrl = (buf) => "data:image/jpeg;base64," + buf.toString("base64");
+
+test("no votes for your own program or comment; old ones go", async () => {
+  const k = await named("Self_Voter"), f = await named("Self_Fan");
+  const p = (await make(k)).j.program;
+  const r = await call("/api/lab/vote", { id: p.id, on: true }, k);
+  assert.strictEqual(r.code, 403);
+  assert.strictEqual(r.j.own, true);
+  assert.strictEqual((await call("/api/lab/vote", { id: p.id, on: true }, f)).j.votes, 1, "someone else can");
+  const cm = (await call("/api/lab/comment", { id: p.id, text: "mine" }, k)).j.comment;
+  assert.strictEqual((await call("/api/lab/comment/vote", { id: p.id, cid: cm.id, v: 1 }, k)).code, 403);
+  assert.strictEqual((await call("/api/lab/comment/vote", { id: p.id, cid: cm.id, v: 1 }, f)).j.score, 1);
+  // a self-vote from before this change goes when the votes are read again
+  S.LAB.votes()[p.id][p.author.id] = Date.now();
+  S.LAB.flush();
+  const again = L.open({ dir: LAB_DIR, now: Date.now });
+  assert.ok(!again.votes()[p.id][p.author.id]);
+  assert.strictEqual(again.index().programs[p.id].votes, 1);
+});
+
+test("a ProcessingJS program's canvas: 400, 500 or 600 wide and high, kept by spin-offs", async () => {
+  const k = await named("Canvas_Maker");
+  const p = (await make(k, { canvas: { w: 400, h: 600 } })).j.program;
+  assert.deepStrictEqual(p.canvas, { w: 400, h: 600 });
+  assert.strictEqual((await make(k, { canvas: { w: 450, h: 600 } })).code, 400);
+  const s2 = await save(k, { id: p.id, v: p.v, canvas: { w: 600, h: 600 } });
+  assert.strictEqual(s2.code, 200, JSON.stringify(s2.j));
+  assert.deepStrictEqual(s2.j.program.canvas, { w: 600, h: 600 });
+  assert.strictEqual(s2.j.program.v, 2, "a new canvas is a change");
+  const sp = (await call("/api/lab/spinoff", { id: p.id }, await named("Canvas_Fan"))).j.program;
+  assert.deepStrictEqual(sp.canvas, { w: 600, h: 600 });
+  const back = await save(k, { id: p.id, v: 2, canvas: { w: 400, h: 400 } });
+  assert.strictEqual(back.j.program.canvas, undefined, "400 x 400 is the usual: nothing kept");
+  const p5 = (await make(k, { format: "p5", files: { js: "" }, canvas: { w: 600, h: 600 } })).j.program;
+  assert.strictEqual(p5.canvas, undefined, "p5.js and HTML make their own canvas");
+});
+
+test("thumbnails: a JPEG of up to 250 x 250 with a save, served as an image", async () => {
+  const k = await named("Thumb_Maker");
+  const p = (await make(k, { thumb: dataUrl(jpeg(250, 250)) })).j.program;
+  assert.ok(p.thumb > 0);
+  const r = await fetch(base + "/api/lab/thumb?id=" + p.id + "&v=" + p.thumb);
+  assert.strictEqual(r.status, 200);
+  assert.strictEqual(r.headers.get("content-type"), "image/jpeg");
+  assert.strictEqual(r.headers.get("x-content-type-options"), "nosniff");
+  assert.deepStrictEqual(Buffer.from(await r.arrayBuffer()), jpeg(250, 250));
+  // on the list card too
+  S.LAB.relist();
+  assert.ok((await call("/api/lab/by?id=" + p.author.id)).j.programs.find((x) => x.id === p.id).thumb);
+  // not a JPEG, too big, too many pixels: refused
+  assert.strictEqual((await save(k, { id: p.id, v: 1, thumb: "data:image/png;base64,AAAA" })).code, 400);
+  assert.strictEqual((await save(k, { id: p.id, v: 1, thumb: dataUrl(jpeg(1000, 1000)) })).code, 400);
+  assert.strictEqual((await save(k, { id: p.id, v: 1, thumb: dataUrl(jpeg(250, 250, 70000)) })).code, 400);
+  assert.strictEqual((await save(k, { id: p.id, v: 1, thumb: "data:image/jpeg;base64," + Buffer.from("<script>alert(1)</script>").toString("base64") })).code, 400);
+  // a new one with a save (even with nothing else changed), someone else's can't
+  const s2 = await save(k, { id: p.id, v: 1, thumb: dataUrl(jpeg(200, 200)) });
+  assert.strictEqual(s2.code, 200);
+  assert.ok(s2.j.program.thumb >= p.thumb);
+  assert.strictEqual((await save(await named("Thumb_Other"), { id: p.id, v: 2, thumb: dataUrl(jpeg(10, 10)) })).code, 403);
+  // gone with the program
+  await call("/api/lab/delete", { id: p.id }, k);
+  assert.ok(!fs.existsSync(S.LAB.thumbOf(p.id)));
+  assert.strictEqual((await fetch(base + "/api/lab/thumb?id=" + p.id)).status, 404);
+});
+
+test("profiles: display name (filtered, not someone else's), bio, two pins; names carry DEV", async () => {
+  const k = await named("Prof_User");
+  const p1 = (await make(k, { title: "Pin one" })).j.program, p2 = (await make(k, { title: "Pin two" })).j.program, p3 = (await make(k, { title: "Pin three" })).j.program;
+  const hid = (await make(k, { title: "Hidden", hidden: true })).j.program;
+  let r = await call("/api/lab/profile", { display: "Sparkle Coder", bio: "I make games.\nHi!" }, k);
+  assert.strictEqual(r.code, 200, JSON.stringify(r.j));
+  assert.strictEqual(r.j.profile.display, "Sparkle Coder");
+  for (const bad of ["Kineto", "kineto", "Digits", "Prof_Other", "admin", "x".repeat(31), "shit head"]) {
+    if (bad === "Prof_Other") await named("Prof_Other");
+    assert.strictEqual((await call("/api/lab/profile", { display: bad }, k)).code, 400, bad);
+  }
+  assert.strictEqual((await call("/api/lab/profile", { display: "Prof_User" }, k)).code, 200, "your own username is fine");
+  await call("/api/lab/profile", { display: "Sparkle Coder" }, k);
+  assert.strictEqual((await call("/api/lab/pins", { pins: [p1.id, p2.id, p3.id] }, k)).code, 400, "two at most");
+  assert.strictEqual((await call("/api/lab/pins", { pins: [hid.id] }, k)).code, 400, "not a hidden one");
+  assert.strictEqual((await call("/api/lab/pins", { pins: [p1.id] }, await named("Prof_Thief"))).code, 403);
+  assert.strictEqual((await call("/api/lab/pins", { pins: [p2.id, p1.id] }, k)).code, 200);
+  r = await call("/api/lab/profile?name=prof_user");
+  assert.strictEqual(r.code, 200);
+  assert.strictEqual(r.j.profile.name, "Prof_User");
+  assert.strictEqual(r.j.profile.display, "Sparkle Coder");
+  assert.strictEqual(r.j.profile.bio, "I make games.\nHi!");
+  assert.deepStrictEqual(r.j.profile.pins.map((x) => x.id), [p2.id, p1.id]);
+  assert.strictEqual(r.j.profile.programs, 3, "listed ones");
+  assert.strictEqual(r.j.profile.mine, undefined);
+  assert.strictEqual((await call("/api/lab/profile?name=prof_user", undefined, k)).j.profile.mine, true);
+  assert.strictEqual((await call("/api/lab/profile?name=nobody_here")).code, 404);
+  // the display name goes with programs and comments
+  assert.strictEqual((await get(p1.id)).j.program.author.display, "Sparkle Coder");
+  // Digits and Kineto: DEV, and which of them
+  const kp = (await make(await kin(), { title: "Kineto's" })).j.program;
+  assert.strictEqual(kp.author.role, "dev");
+  assert.strictEqual(kp.author.dev, "kineto");
+  // a deleted pinned program comes off the pins
+  await call("/api/lab/delete", { id: p2.id }, k);
+  assert.deepStrictEqual((await call("/api/lab/profile?name=prof_user")).j.profile.pins.map((x) => x.id), [p1.id]);
+});
+
+test("notifications: a comment on your program, a reply to your comment, a reply in your thread", async () => {
+  const owner = await named("Note_Owner"), asker = await named("Note_Asker"), helper = await named("Note_Helper");
+  const p = (await make(owner, { title: "Noted" })).j.program;
+  const q = (await call("/api/lab/comment", { id: p.id, text: "How does it work?", kind: "q" }, asker)).j.comment;
+  let n = await call("/api/lab/notes", undefined, owner);
+  assert.strictEqual(n.j.unseen, 1);
+  assert.strictEqual(n.j.notes[0].kind, "comment");
+  assert.strictEqual(n.j.notes[0].q, true);
+  assert.strictEqual(n.j.notes[0].pid, p.id);
+  assert.strictEqual(n.j.notes[0].from.name, "Note_Asker");
+  assert.strictEqual(n.j.notes[0].text, "How does it work?");
+  // an answer: the asker hears (reply); the owner doesn't (it's a reply, not a new comment)
+  await call("/api/lab/comment", { id: p.id, text: "Like this.", re: q.id }, helper);
+  n = await call("/api/lab/notes", undefined, asker);
+  assert.strictEqual(n.j.notes[0].kind, "reply");
+  assert.strictEqual(n.j.notes[0].cid, q.id);
+  assert.strictEqual((await call("/api/lab/notes/count", undefined, owner)).j.unseen, 1);
+  // the asker answers back: the helper (who wrote in the thread) hears; the asker doesn't hear itself
+  await call("/api/lab/comment", { id: p.id, text: "Thanks!", re: q.id }, asker);
+  n = await call("/api/lab/notes", undefined, helper);
+  assert.strictEqual(n.j.notes[0].kind, "thread");
+  assert.strictEqual((await call("/api/lab/notes/count", undefined, asker)).j.unseen, 1);
+  // your own comment on your own program: nothing
+  await call("/api/lab/comment", { id: p.id, text: "Me" }, owner);
+  assert.strictEqual((await call("/api/lab/notes/count", undefined, owner)).j.unseen, 1);
+  // seen
+  assert.strictEqual((await call("/api/lab/notes/seen", {}, owner)).code, 200);
+  assert.strictEqual((await call("/api/lab/notes/count", undefined, owner)).j.unseen, 0);
+  assert.strictEqual((await call("/api/lab/notes", undefined, owner)).j.notes.length, 1, "still listed");
+  assert.strictEqual((await call("/api/lab/notes")).code, 401);
+  assert.strictEqual((await call("/api/lab/notes/count")).j.unseen, 0);
+  // kept on disk
+  S.LAB.flush();
+  assert.strictEqual(L.open({ dir: LAB_DIR, now: Date.now }).notes()[p.author.id].list.length, 1);
+});
+
+test("subpages: one at a time, only its owner posts, subscribers hear about each post", async () => {
+  const k = await named("Sub_Owner"), f = await named("Sub_Fan"), g = await kin(); // (no more sign-ups from this address today)
+  const ownerId = (await call("/api/lab/config", undefined, k)).j.me.id;
+  assert.strictEqual((await call("/api/lab/sub/post", { text: "hi" }, k)).code, 404, "no subpage yet");
+  let r = await call("/api/lab/sub/new", { title: "Dev log" }, k);
+  assert.strictEqual(r.code, 200, JSON.stringify(r.j));
+  assert.strictEqual(r.j.sub.title, "Dev log");
+  assert.strictEqual((await call("/api/lab/sub/subscribe", { id: ownerId, on: true }, k)).code, 400, "not your own");
+  assert.strictEqual((await call("/api/lab/sub/subscribe", { id: ownerId, on: true }, f)).j.subscribed, true);
+  r = await call("/api/lab/sub/post", { text: "Version 2 is out!" }, k);
+  assert.strictEqual(r.j.sub.posts[0].text, "Version 2 is out!");
+  const n = (await call("/api/lab/notes", undefined, f)).j.notes[0];
+  assert.strictEqual(n.kind, "sub");
+  assert.strictEqual(n.owner, "Sub_Owner");
+  assert.strictEqual(n.sub, "Dev log");
+  assert.ok((await call("/api/lab/notes", undefined, g)).j.notes.every((x) => x.kind !== "sub"), "not subscribed: nothing");
+  // only the owner posts (anyone else's /sub/post is on their own, missing, subpage)
+  assert.strictEqual((await call("/api/lab/sub/post", { text: "me too" }, g)).code, 404);
+  let pr = (await call("/api/lab/profile?id=" + ownerId, undefined, f)).j.profile;
+  assert.strictEqual(pr.sub.subscribed, true);
+  assert.strictEqual(pr.sub.subs, 1);
+  // a new one replaces it (and its subscribers)
+  await call("/api/lab/sub/new", { title: "Second page" }, k);
+  pr = (await call("/api/lab/profile?id=" + ownerId, undefined, f)).j.profile;
+  assert.strictEqual(pr.sub.title, "Second page");
+  assert.strictEqual(pr.sub.posts.length, 0);
+  assert.strictEqual(pr.sub.subscribed, undefined);
+  assert.strictEqual((await call("/api/lab/sub/end", {}, k)).code, 200);
+  assert.strictEqual((await call("/api/lab/profile?id=" + ownerId)).j.profile.sub, undefined);
 });
