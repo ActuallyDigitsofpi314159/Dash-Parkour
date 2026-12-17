@@ -573,3 +573,65 @@ test("reporting a comment: separate from program reports; deleting it keeps it f
   assert.strictEqual((await call("/api/lab/comments?id=" + p.id)).j.comments.length, 0);
   assert.strictEqual((await call("/api/me", undefined, ak)).j.player.name, "CRep_Author", "no ban");
 });
+
+// ---------------- [2026-12-16] Tips & Thanks, Questions, replies ----------------
+test("comments: Tips & Thanks and Questions, one level of replies, replies can't be pinned", async () => {
+  const ok = await named("Kind_Owner"), ak = await named("Kind_Ann");
+  const p = (await make(ok)).j.program;
+  const tip = (await call("/api/lab/comment", { id: p.id, text: "Nice colors!" }, ak)).j.comment;
+  assert.strictEqual(tip.kind, "tip", "a comment is a tip unless it says");
+  const q = (await call("/api/lab/comment", { id: p.id, text: "How did you make it bounce?", kind: "q" }, ak)).j.comment;
+  assert.strictEqual(q.kind, "q");
+  const a = await call("/api/lab/comment", { id: p.id, text: "x += speed, and flip speed at the edges", re: q.id, kind: "tip" }, ok);
+  assert.strictEqual(a.code, 200, JSON.stringify(a.j));
+  assert.strictEqual(a.j.comment.kind, "q", "a reply is in its comment's section");
+  assert.strictEqual(a.j.comment.re, q.id);
+  assert.strictEqual((await call("/api/lab/comment", { id: p.id, text: "nested", re: a.j.comment.id }, ak)).code, 400, "no replies to replies");
+  assert.strictEqual((await call("/api/lab/comment", { id: p.id, text: "to nothing", re: "zzzzzzzzzz" }, ak)).code, 404);
+  const list = (await call("/api/lab/comments?id=" + p.id)).j.comments;
+  assert.deepStrictEqual(list.map((x) => [x.kind, x.replies.length]).sort(), [["q", 1], ["tip", 0]], "replies under their comment, not on their own");
+  assert.strictEqual((await call("/api/lab/comment/pin", { id: p.id, cid: a.j.comment.id, pin: true }, ok)).code, 400);
+  // a deleted question takes its replies out of sight with it
+  await call("/api/lab/comment/delete", { id: p.id, cid: q.id }, ak);
+  assert.deepStrictEqual((await call("/api/lab/comments?id=" + p.id)).j.comments.map((x) => x.id), [tip.id]);
+});
+
+// ---------------- [2026-12-16] contests ----------------
+test("contests: only Digits and Kineto and the helpers post them; people enter their own programs; winners", async () => {
+  const k = await kin(), pk = await named("Contest_Player"), ok2 = await named("Contest_Other");
+  // a helper
+  const hk = await named("Contest_Helper");
+  assert.strictEqual((await call("/api/admin/helper", { name: "Contest_Helper", on: true }, k)).code, 200);
+  assert.strictEqual((await call("/api/lab/contest/new", { title: "Winter jam" }, pk)).code, 403, "players can't post contests");
+  const r = await call("/api/lab/contest/new", { title: "Winter jam", description: "Make something snowy! https://digitsandkineto.com/rules", ends: Date.now() + 86400000 }, hk);
+  assert.strictEqual(r.code, 200, JSON.stringify(r.j));
+  const cid = r.j.contest.id;
+  assert.ok(r.j.contest.description.includes("https://digitsandkineto.com/rules"), "staff text isn't filtered");
+  assert.strictEqual((await call("/api/lab/contests")).j.contests.find((x) => x.id === cid).open, true);
+  // entering: your own program, not hidden; again swaps it
+  const mine = (await make(pk, { title: "Snow" })).j.program, mine2 = (await make(pk, { title: "Snow 2" })).j.program;
+  const hid = (await make(pk, { title: "Secret snow", hidden: true })).j.program;
+  const theirs = (await make(ok2, { title: "Not yours" })).j.program;
+  assert.strictEqual((await call("/api/lab/contest/enter", { id: cid, pid: theirs.id }, pk)).code, 403);
+  assert.strictEqual((await call("/api/lab/contest/enter", { id: cid, pid: hid.id }, pk)).code, 400);
+  assert.strictEqual((await call("/api/lab/contest/enter", { id: cid, pid: mine.id }, pk)).j.contest.mine, mine.id);
+  const swap = await call("/api/lab/contest/enter", { id: cid, pid: mine2.id }, pk);
+  assert.deepStrictEqual(swap.j.contest.programs.map((x) => x.id), [mine2.id], "one entry per account");
+  await call("/api/lab/contest/enter", { id: cid, pid: theirs.id }, ok2);
+  // winners: staff only, entries only, in order
+  assert.strictEqual((await call("/api/lab/contest/winners", { id: cid, winners: [theirs.id] }, pk)).code, 403);
+  const w = await call("/api/lab/contest/winners", { id: cid, winners: [theirs.id, mine.id, mine2.id] }, k);
+  assert.deepStrictEqual(w.j.contest.winners, [theirs.id, mine2.id], "not an entry: left out");
+  assert.deepStrictEqual(w.j.contest.programs.map((x) => [x.id, x.winner]), [[theirs.id, 1], [mine2.id, 2]]);
+  // closed: no more entries
+  assert.strictEqual((await call("/api/lab/contest/edit", { id: cid, closed: true }, hk)).j.contest.open, false);
+  assert.strictEqual((await call("/api/lab/contest/enter", { id: cid, out: true }, pk)).code, 403);
+  // an entry that's deleted drops out
+  await call("/api/lab/delete", { id: theirs.id }, ok2);
+  assert.deepStrictEqual((await call("/api/lab/contest?id=" + cid)).j.contest.programs.map((x) => x.id), [mine2.id]);
+  // kept on disk
+  assert.ok(L.open({ dir: LAB_DIR }).contests()[cid]);
+  assert.strictEqual((await call("/api/lab/contest/delete", { id: cid }, pk)).code, 403);
+  assert.strictEqual((await call("/api/lab/contest/delete", { id: cid }, hk)).code, 200);
+  assert.strictEqual((await call("/api/lab/contest?id=" + cid)).code, 404);
+});

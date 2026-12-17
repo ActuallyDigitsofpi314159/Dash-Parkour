@@ -28,6 +28,8 @@
 //                    when it was reported (what the reporter saw, even if it changes after)
 //   creports.json.gz reports on comments (apart from the program reports and from reports.json,
 //                    the chat reports)
+//   contests.json.gz contests (Digits and Kineto and the helpers post them; people enter their
+//                    programs), written when one changes
 // The backups (dk-backup) copy all of DATA_DIR, so this too. A crash loses at most the last
 // 15 seconds of votes and list order (never a program or a comment).
 //
@@ -58,8 +60,9 @@ const ACCOUNT_MAX = 50 * 1024 * 1024; // each account's programs together, as st
 const LIMITS = {
   createHour: 10, createDay: 30, saveHour: 60, hideHour: 60, deleteHour: 30, voteHour: 120,
   comment10: 10, commentDay: 100, commentEditHour: 30, commentVoteHour: 120, pinHour: 60,
-  reportHour: 5, reportHourStaff: 20
+  reportHour: 5, reportHourStaff: 20, contestDay: 20, contestHour: 30
 };
+const CONTEST_TITLE_MAX = 100, CONTEST_DESC_MAX = 5000;
 // [2026-12-16] What a program can be reported for. The full list waits for the project
 // guidelines: change it here (the website asks for it, /api/lab/config).
 const REPORT_REASONS = { ai: "AI-generated", inappropriate: "Inappropriate", stolen: "Stolen or plagiarized" };
@@ -273,6 +276,37 @@ function open(opts) {
   reportsPrune();
   setInterval(reportsPrune, 3600000).unref();
 
+  // ---- contests: { id: { id, title, desc, by, name, at, ends, closed, entries: [{ pid, by,
+  // at }], winners: [pid] } }: ends 0 for no end; one entry per account (entering again swaps it)
+  const CONTESTS_FILE = path.join(DIR, "contests.json.gz");
+  const K = readGz(CONTESTS_FILE, {});
+  const saveK = () => writeGz(CONTESTS_FILE, K);
+  const contestOpen = (k) => !k.closed && (!k.ends || now() < k.ends);
+  function contestView(k, me, nameOf, full) {
+    const live = k.entries.filter((e) => { const m = I.programs[e.pid]; return m && listed(m, nameOf); });
+    const mine = me && k.entries.find((e) => e.by === me.id);
+    const out = { id: k.id, title: k.title, description: k.desc, by: { id: k.by, name: nameOf(k.by) || k.name }, at: k.at, ends: k.ends || 0, open: contestOpen(k), ...(k.closed ? { closed: true } : {}), entries: live.length, ...(mine ? { mine: mine.pid } : {}) };
+    if (full) {
+      const win = (k.winners || []).filter((pid) => live.some((e) => e.pid === pid));
+      const place = (pid) => (win.indexOf(pid) < 0 ? 1e9 : win.indexOf(pid));
+      out.winners = win;
+      out.programs = live.slice().sort((a, z) => place(a.pid) - place(z.pid) || a.at - z.at).map((e) => ({ ...card(I.programs[e.pid], nameOf), entered: e.at, ...(win.indexOf(e.pid) >= 0 ? { winner: win.indexOf(e.pid) + 1 } : {}) }));
+    }
+    return out;
+  }
+  // a contest's title, rules and end from a request (Digits and Kineto and the helpers only:
+  // not filtered, links and all)
+  function contestIn(b, k) {
+    const title = b.title === undefined && k ? k.title : oneLine(b.title);
+    const desc = b.description === undefined && k ? k.desc : manyLines(b.description);
+    if (!title) return { error: "Give the contest a title." };
+    if (chars(title) > CONTEST_TITLE_MAX) return { error: "A contest's title is up to " + CONTEST_TITLE_MAX + " characters." };
+    if (chars(desc) > CONTEST_DESC_MAX) return { error: "A contest's rules are up to " + CONTEST_DESC_MAX + " characters." };
+    const ends = b.ends === undefined && k ? k.ends : b.ends ? (typeof b.ends === "number" ? b.ends : Date.parse(String(b.ends))) : 0;
+    if (ends && !(ends > 0)) return { error: "That end date couldn't be read." };
+    return { title, desc, ends: Math.floor(ends || 0) };
+  }
+
   function writeFile(meta, zfiles) { writeWhole(fileOf(meta.id), pack(meta, zfiles)); }
   async function readFiles(id) {
     const { zfiles } = unpack(await fs.promises.readFile(fileOf(id)));
@@ -417,7 +451,7 @@ function open(opts) {
   const saveC = (id, C) => { writeGz(cfileOf(id), C); ccache.set(id, C); };
   function cview(c, me, owner, nameOf) {
     return {
-      id: c.id, author: { id: c.by, name: nameOf(c.by) || c.name }, text: c.x, at: c.at,
+      id: c.id, kind: c.k || "tip", ...(c.re ? { re: c.re } : {}), author: { id: c.by, name: nameOf(c.by) || c.name }, text: c.x, at: c.at,
       ...(c.up ? { edited: c.up } : {}), ...(c.pin ? { pin: true } : {}), score: c.s || 0,
       ...(me && c.v && c.v[me.id] ? { myVote: c.v[me.id] } : {}), ...(me && me.id === c.by ? { mine: true } : {}), ...(c.by === owner ? { owner: true } : {})
     };
@@ -480,12 +514,26 @@ function open(opts) {
         const arr = visibleKids(id, nameOf).sort((a, b) => (b.votes || 0) - (a.votes || 0) || b.at - a.at);
         return ok(page(arr, url, nameOf));
       }
+      // ---- contests: all of them (open ones first, newest first); one with its entries ----
+      const isStaff = ctx.role === "dev" || ctx.role === "helper";
+      if (c === "/contests") return ok({ contests: Object.values(K).sort((a, z) => (contestOpen(z) ? 1 : 0) - (contestOpen(a) ? 1 : 0) || z.at - a.at).slice(0, 200).map((k) => contestView(k, me, nameOf, false)), ...(isStaff ? { staff: true } : {}) });
+      if (c === "/contest") {
+        const k = K[id];
+        if (!k) return fail(404, "There's no contest at that link (it may have been deleted).", { gone: true });
+        return ok({ contest: contestView(k, me, nameOf, true), ...(isStaff ? { staff: true } : {}) });
+      }
       // ---- a program's comments ----
       if (c === "/comments") {
         const m = ID_RE.test(id) && I.programs[id];
         if (!m) return fail(404, GONE, { gone: true });
         const C = cfOf(id);
-        return ok({ comments: shownComments(C, nameOf).slice(0, 500).map((x) => cview(x, me, m.by, nameOf)), ...(C.lock ? { locked: true } : {}), ...(me && me.id === m.by ? { mine: true } : {}) });
+        // (Tips & Thanks and Questions, each comment with its replies, oldest first)
+        const shown = shownComments(C, nameOf);
+        const top = shown.filter((x) => !x.re).slice(0, 500);
+        const tops = new Set(top.map((x) => x.id));
+        const replies = shown.filter((x) => x.re && tops.has(x.re)).sort((a, z) => a.at - z.at);
+        const comments = top.map((x) => ({ ...cview(x, me, m.by, nameOf), replies: replies.filter((r) => r.re === x.id).map((r) => cview(r, me, m.by, nameOf)) }));
+        return ok({ comments, ...(C.lock ? { locked: true } : {}), ...(me && me.id === m.by ? { mine: true } : {}) });
       }
       return fail(404, "Not found.");
     }
@@ -545,6 +593,65 @@ function open(opts) {
       return ok({ program: view(meta, files, me, nameOf) });
     }
 
+    // ---- contests ----
+    if (c.startsWith("/contest/")) {
+      const k = K[String(b.id || "")];
+      // enter one of your programs: { id, pid }, or take your entry out: { id, out: true }
+      if (c === "/contest/enter") {
+        if (!k) return fail(404, "That contest is gone.", { gone: true });
+        if (!contestOpen(k)) return fail(403, "This contest is closed.", { closed: true });
+        if (over("labcontest", pkey, LIMITS.contestHour, 3600000)) return fail(429, "Too fast. Wait a few minutes.");
+        const entries = k.entries.filter((e) => e.by !== me.id);
+        if (!b.out) {
+          const m = ID_RE.test(String(b.pid || "")) && I.programs[String(b.pid)];
+          if (!m) return fail(404, GONE, { gone: true });
+          if (m.by !== me.id) return fail(403, "You can only enter your own programs.");
+          if (m.hidden || m.mod) return fail(400, "That program is hidden: show it in the lists first, so everyone can see your entry.");
+          entries.push({ pid: m.id, by: me.id, at: now() });
+        }
+        K[k.id] = { ...k, entries };
+        saveK();
+        return ok({ contest: contestView(K[k.id], me, nameOf, true) });
+      }
+      // the rest: Digits and Kineto and the helpers
+      if (!staff) return fail(403, "Only Digits and Kineto and the helpers can post contests.");
+      if (c === "/contest/new") {
+        if (over("labcnew", pkey, LIMITS.contestDay, 86400000)) return fail(429, "That's a lot of contests for one day.");
+        const t = contestIn(b, null);
+        if (t.error) return fail(400, t.error);
+        const cid = newId((x) => !!K[x], 10);
+        K[cid] = { id: cid, title: t.title, desc: t.desc, by: me.id, name: me.name, at: now(), ends: t.ends, closed: false, entries: [], winners: [] };
+        saveK();
+        log("CODE LAB: contest", cid, "(" + t.title + ") by", me.name);
+        return ok({ contest: contestView(K[cid], me, nameOf, true) });
+      }
+      if (!k) return fail(404, "That contest is gone.", { gone: true });
+      // change it: { id, title, description, ends, closed }
+      if (c === "/contest/edit") {
+        const t = contestIn(b, k);
+        if (t.error) return fail(400, t.error);
+        K[k.id] = { ...k, title: t.title, desc: t.desc, ends: t.ends, closed: b.closed === undefined ? k.closed : !!b.closed };
+        saveK();
+        return ok({ contest: contestView(K[k.id], me, nameOf, true) });
+      }
+      // the winners, in order: { id, winners: [programId...] } (entries only)
+      if (c === "/contest/winners") {
+        const want = Array.isArray(b.winners) ? b.winners.map(String) : [];
+        const winners = want.filter((pid, i) => want.indexOf(pid) === i && k.entries.some((e) => e.pid === pid)).slice(0, 20);
+        K[k.id] = { ...k, winners };
+        saveK();
+        log("CODE LAB: contest", k.id, "winners", winners.join(","), "by", me.name);
+        return ok({ contest: contestView(K[k.id], me, nameOf, true) });
+      }
+      if (c === "/contest/delete") {
+        delete K[k.id];
+        saveK();
+        log("CODE LAB: contest", k.id, "(" + k.title + ") deleted by", me.name);
+        return ok({ ok: true });
+      }
+      return fail(404, "Not found.");
+    }
+
     // the rest: a program
     const id = String(b.id || "");
     const m = ID_RE.test(id) && I.programs[id];
@@ -563,7 +670,8 @@ function open(opts) {
       return ok({ votes: m.votes || 0, voted: on });
     }
 
-    // ---- comments: write one { id, text } ----
+    // ---- comments: write one { id, text, kind } (kind: "tip", Tips & Thanks, or "q", a
+    // Question), or a reply to one { id, text, re } (one level: a reply has no replies) ----
     if (c === "/comment") {
       const C = cfOf(id);
       if (C.lock) return fail(403, "Comments on this program are locked.", { locked: true });
@@ -571,7 +679,15 @@ function open(opts) {
       const ci = commentIn(b.text);
       if (ci.error) return fail(400, ci.error);
       if (C.list.length >= COMMENTS_MAX) return fail(403, "This program has all the comments it can hold.");
-      const x = { id: newId((k) => C.list.some((y) => y.id === k), 10), by: me.id, name: me.name, x: ci.x, ...(ci.raw ? { raw: ci.raw } : {}), at: now(), s: 0 };
+      let kind = b.kind === "q" ? "q" : "tip", re = null;
+      if (b.re !== undefined && b.re !== null && b.re !== "") {
+        const to = C.list.find((y) => y.id === String(b.re) && !y.del);
+        if (!to) return fail(404, "The comment you're replying to is gone.", { gone: true });
+        if (to.re) return fail(400, "Reply to the comment itself, not to a reply.");
+        re = to.id;
+        kind = to.k || "tip";
+      }
+      const x = { id: newId((k) => C.list.some((y) => y.id === k), 10), by: me.id, name: me.name, k: kind, ...(re ? { re } : {}), x: ci.x, ...(ci.raw ? { raw: ci.raw } : {}), at: now(), s: 0 };
       saveC(id, { ...C, list: C.list.concat(x) });
       return ok({ comment: cview(x, me, m.by, nameOf) });
     }
@@ -720,6 +836,7 @@ function open(opts) {
       }
       const x = commentOf(C);
       if (!x) return fail(404, NO_COMMENT, { gone: true });
+      if (x.re) return fail(400, "A reply can't be pinned: pin the comment it answers.");
       const y = { ...x };
       if (b.pin) y.pin = true; else delete y.pin;
       saveC(id, { ...C, list: C.list.map((z) => (z === x ? y : z)) });
@@ -807,7 +924,7 @@ function open(opts) {
     return [404, { error: "Not found." }];
   }
 
-  return { handle, admin, flush, load, relist: () => { lists.at = 0; }, index: () => I, votes: () => V, reports: () => R, fileOf, used: (pid) => usedBy.get(pid) || 0 };
+  return { handle, admin, flush, load, relist: () => { lists.at = 0; }, contests: () => K, index: () => I, votes: () => V, reports: () => R, fileOf, used: (pid) => usedBy.get(pid) || 0 };
 }
 
 module.exports = { open, FORMATS, SRC_MAX, BODY_MAX, LIMITS, ACCOUNT_MAX, REPORT_REASONS, HOT_GRAVITY, HOT_OFFSET, header, stripHeader, unpack };
