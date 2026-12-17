@@ -40141,7 +40141,7 @@ function program() {
         // Fallback to base (Skin 0 / Default)
         this.drawBase(this.visualW, this.visualH, __p.color(255, 0, 0), faceX, faceY, faceYMove);
         if (currentSkin === 0) {
-          holDashHat(this, faceX); // [HOLIDAY 2026] (the plain red Dash wears a Santa hat)
+          holDashHat(this, faceX, faceY); // [HOLIDAY 2026] (the plain red Dash wears a Santa hat)
         }
         break;
     }
@@ -48577,6 +48577,7 @@ function program() {
     if (st.hta === undefined) { st.hta = aT; }
     var a = __p.constrain(holSpring(st, "hta", aT, 0.09, 0.2), -25, 95);
     // the pom-pom jiggles a little behind the end of it
+    if (st.hpj === undefined) { st.hpj = a; }
     var pj = holSpring(st, "hpj", a, 0.16, 0.16) - a;
     var sq = holSpring(st, "hsq", __p.constrain(-vy * 0.04, -0.12, 0.12), 0.15, 0.2); // (squash on landing)
 
@@ -49017,10 +49018,13 @@ function program() {
     __p.noStroke();
     for (var j = 0; j < holFlk.length; j++) {
       var f = holFlk[j];
-      var yy = (f.y * 660 + holSnowT * f.v * (0.5 + f.s * 0.3)) % 660 - 30;
-      var xx = ((f.x * W - cam.x * 0.06 * f.s + __p.sin(holSnowT * 1.3 + f.ph) * 10) % W + W) % W - widePad - 20;
-      __p.fill(120, 160, 210, 55);
-      __p.ellipse(xx + 0.6, yy + 0.8, f.s * 2.4, f.s * 2.4);
+      // (the flakes move with the camera a little, nearer ones more, both ways: when he
+      // jumped they used to stay put on the screen while the whole level moved under them)
+      var depth = 0.1 + f.s * 0.07;
+      var yy = ((f.y * 660 + holSnowT * f.v * (0.5 + f.s * 0.3) - cam.y * depth) % 660 + 660) % 660 - 30;
+      var xx = ((f.x * W - cam.x * depth + __p.sin(holSnowT * 1.3 + f.ph) * 10) % W + W) % W - widePad - 20;
+      __p.fill(90, 130, 190, 120); // (a soft blue edge, so the flakes show on the pale sky too)
+      __p.ellipse(xx + 0.5, yy + 0.7, f.s * 2.5, f.s * 2.5);
       __p.fill(255, 255, 255, 215);
       __p.ellipse(xx, yy, f.s * 2, f.s * 2);
     }
@@ -49274,18 +49278,27 @@ function program() {
     __p.ellipse(bx - 4.5 * u, by - 0.5 * u, 10 * u, 5.5 * u);
     __p.ellipse(bx + 4.5 * u, by - 0.5 * u, 10 * u, 5.5 * u);
     if (!noHat && !skinNoProp) {
-      var hatLagY = -__p.constrain((pl.vy || 0) * 0.5, -8, 12);
-      santaHat(pl.santaSt || (pl.santaSt = {}), fX * 0.3, -h + 5 * u + hatLagY, __p.lerp(pl.w, w, 0.3), fX * 0.4, pl.vx, pl.vy, (pl.vx || 0) < -0.3 ? -1 : (pl.vx || 0) > 0.3 ? 1 : undefined);
+      var hatLagY = -__p.constrain((pl.vy || 0) * 0.5, -8, 3);
+      var lk = holHatLook(pl, fX, fY, h);
+      santaHat(pl.santaSt || (pl.santaSt = {}), fX * 0.3, -h + 5 * u + hatLagY + lk.dy, __p.lerp(pl.w, w, 0.3), fX * 0.4 + lk.tilt, pl.vx, pl.vy, (pl.vx || 0) < -0.3 ? -1 : (pl.vx || 0) > 0.3 ? 1 : undefined);
     }
   };
+  var holTitleHat = {};
+  // looking up (jumping, or looking round when idle): the hat rises with his face and tips back
+  var holHatLook = function holHatLook(pl, fX, fY, h) {
+    var up = __p.min(0, fY + h * 0.65); // (how far his face has gone up)
+    var face = (pl.vx || 0) < -0.3 ? -1 : (pl.vx || 0) > 0.3 ? 1 : pl.santaSt && pl.santaSt.face || 1;
+    return { dy: up * 1.1, tilt: up / pl.h * 50 * face };
+  };
   // the plain red Dash's hat (the default skin, while the event is on)
-  var holDashHat = function holDashHat(pl, faceX) {
+  var holDashHat = function holDashHat(pl, faceX, faceY) {
     if (!holOn() || skinNoProp) {
       return;
     }
-    var hatLagY = -__p.constrain((pl.vy || 0) * 0.5, -8, 12);
+    var hatLagY = -__p.constrain((pl.vy || 0) * 0.5, -8, 3);
+    var lk = holHatLook(pl, faceX, faceY === undefined ? -pl.visualH * 0.65 : faceY, pl.visualH);
     __p.pushStyle();
-    santaHat(pl.santaSt || (pl.santaSt = {}), faceX * 0.3, -pl.visualH + 5 * (pl.w / 40) + hatLagY, __p.lerp(pl.w, pl.visualW, 0.3), faceX * 0.4, pl.vx, pl.vy, (pl.vx || 0) < -0.3 ? -1 : (pl.vx || 0) > 0.3 ? 1 : undefined);
+    santaHat(pl.santaSt || (pl.santaSt = {}), faceX * 0.3, -pl.visualH + 5 * (pl.w / 40) + hatLagY + lk.dy, __p.lerp(pl.w, pl.visualW, 0.3), faceX * 0.4 + lk.tilt, pl.vx, pl.vy, (pl.vx || 0) < -0.3 ? -1 : (pl.vx || 0) > 0.3 ? 1 : undefined);
     __p.popStyle();
   };
   // his spawn: a present drops in, shakes, its lid pops off and he springs out of it (t 0 .. 1)
@@ -50632,6 +50645,7 @@ function program() {
             titleFrames += DT;
             dashLogo(100, 35, 250, titleFrames);
             var titlePlayer = new Player(0, 0, currentSkin);
+            titlePlayer.santaSt = holTitleHat; // [HOLIDAY 2026] (one hat, so it keeps moving)
             titlePlayer.mouth = "open";
             titlePlayer.vx = 8;
             __p.pushMatrix();
@@ -60239,6 +60253,10 @@ function program() {
     return AREA_TRACKS[world] || "area1";
   };
   var dashMusicTick = function dashMusicTick() {
+    // [HOLIDAY 2026] the songs' Christmas versions (sleigh bells, celesta, chimes) during the event
+    if (window.DashAudio) {
+      window.DashAudio.holiday = holOn();
+    }
     window.dashMusic(dashMusicTrack());
     // what the dynamic songs follow
     var st = {};
