@@ -66,8 +66,10 @@ const now = () => Date.now();
 fs.mkdirSync(DATA_DIR, { recursive: true });
 const FILES = { players: path.join(DATA_DIR, "players.json"), boards: path.join(DATA_DIR, "boards.json"), denied: path.join(DATA_DIR, "denied.json"), play: path.join(DATA_DIR, "play.json"), review: path.join(DATA_DIR, "review.json"), saves: path.join(DATA_DIR, "saves.json"), resets: path.join(DATA_DIR, "resets.json"), banned: path.join(DATA_DIR, "banned.json"), reports: path.join(DATA_DIR, "reports.json"), bugs: path.join(DATA_DIR, "bugs.json"), daily: path.join(DATA_DIR, "daily.json"), deleted: path.join(DATA_DIR, "deleted.json"), aero: path.join(DATA_DIR, "aero.json") };
 const RECS_DIR = path.join(DATA_DIR, "recs");
-// [2026-12-16] DK Code Lab's programs (scores-lab.js): their own files in DATA_DIR/lab, not here
-const LAB = require("./scores-lab").open({ dir: path.join(DATA_DIR, "lab"), log, now: () => Date.now() });
+// [2026-12-16] DK Code Lab's programs (scores-lab.js): their own files in DATA_DIR/lab, not here.
+// (Its reports' phone notices open the admin page at CODELAB_ADMIN: Code Lab is on the test
+// site for now. The function is wrapped: notifySend comes further down.)
+const LAB = require("./scores-lab").open({ dir: path.join(DATA_DIR, "lab"), log, now: () => Date.now(), notify: (...a) => notifySend(...a), adminUrl: SITE.replace(/\/$/, "") + (process.env.CODELAB_ADMIN || "/test/admin/") });
 function readJson(f, fallback) { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch (e) { return fallback; } }
 function writeJson(f, data) {
   const tmp = f + ".tmp";
@@ -1158,7 +1160,7 @@ async function handle(req, res) {
   }
   // [2026-12-16] DK Code Lab (scores-lab.js): it reads its own requests (a program is up to 1 MB,
   // and one that's too big gets a 413 that says so)
-  if (p0.startsWith("/api/lab/")) return LAB.handle(req, res, url, p0, { me, ip, ok, fail, over, nameOf: (id) => (DB.players.list[id] || {}).name || "" });
+  if (p0.startsWith("/api/lab/")) return LAB.handle(req, res, url, p0, { me, role: roleOf(me), ip, ok, fail, over, nameOf: (id) => (DB.players.list[id] || {}).name || "" });
   if (req.method !== "POST") return fail(404, "Not found.");
   const b = await body(req, p0 === "/api/maze/done" ? 1600000 : p0 === "/api/dash/rec" ? REC_MAX * 1.4 + 4096 : p0 === "/api/save" ? SAVE_MAX + 4096 : 4096); // (a level's steps can be long)
 
@@ -1696,6 +1698,13 @@ async function handle(req, res) {
   if (p0.startsWith("/api/admin/")) {
     const c = p0.slice(10); // "/me", "/pending"...
     if (c === "/me") return ok({ player: pub(me), role });
+    // [2026-12-16] Code Lab's reports (scores-lab.js): Digits and Kineto
+    if (c.startsWith("/lab/")) {
+      const no = staffCheck("dev");
+      if (no !== null) return no;
+      const [code, obj] = await LAB.admin(c.slice(4), b, me, (id) => (DB.players.list[id] || {}).name || "");
+      return code === 200 ? ok(obj) : fail(code, obj.error || "That didn't work.", obj);
+    }
     const forHelpers = c === "/pending" || c === "/run" || c === "/review" || c === "/stats"; // ([2026-12-09] /stats: only numbers)
     const no = staffCheck(forHelpers ? "" : "dev");
     if (no !== null) return no;

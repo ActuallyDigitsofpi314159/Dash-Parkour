@@ -15,16 +15,27 @@ process.env.DATA_DIR = path.join(DIR, "data");
 process.env.ADMINS_FILE = path.join(DIR, "admins.json");
 process.env.QUIET = "1";
 process.env.PARTY_ADMIN = ""; // (no party server to kick from)
+// phone notices go to a stand-in for ntfy, to see what Digits and Kineto would get
+const http = require("http");
+const NOTES = [];
+const NOTE_PORT = 20000 + ((process.pid + 7) % 20000);
+fs.writeFileSync(path.join(DIR, "notify.json"), JSON.stringify({ topic: "dk-test-notices", server: "http://127.0.0.1:" + NOTE_PORT }));
+const noteServer = http.createServer((req, res) => {
+  let s = "";
+  req.on("data", (c) => (s += c));
+  req.on("end", () => { NOTES.push({ title: req.headers.title, click: req.headers.click, body: s }); res.end("{}"); });
+});
 const S = require("./scores-server");
 const L = require("./scores-lab");
 const LAB_DIR = path.join(process.env.DATA_DIR, "lab");
 
 let base;
 test.before(async () => {
+  await new Promise((ok) => noteServer.listen(NOTE_PORT, "127.0.0.1", ok));
   await new Promise((ok) => S.server.listen(0, "127.0.0.1", ok));
   base = "http://127.0.0.1:" + S.server.address().port + "/scores";
 });
-test.after(() => { S.server.close(); S.admin.close(); fs.unwatchFile(process.env.ADMINS_FILE); });
+test.after(() => { S.server.close(); S.admin.close(); noteServer.close(); fs.unwatchFile(process.env.ADMINS_FILE); });
 
 // a request as DKScores.call sends it; raw: a body sent as it is (not as JSON)
 async function call(p, body, key, raw) {
@@ -301,4 +312,264 @@ test("the index is rebuilt from the program files: lost, or behind after a crash
   assert.strictEqual(again.index().programs[h.id].title, "Hidden one");
   assert.strictEqual(again.index().programs[h.id].hidden, true, "still hidden");
   assert.strictEqual(again.used(h.author.id), S.LAB.used(h.author.id));
+});
+
+// ---------------- Phase 2: the lists and search ----------------
+// every page of a list
+async function whole(p) {
+  let out = [], pg = 0, r;
+  do { r = await call(p + (p.includes("?") ? "&" : "?") + "page=" + pg++); assert.strictEqual(r.code, 200, JSON.stringify(r.j)); out = out.concat(r.j.programs); } while (r.j.more);
+  return out;
+}
+const ids = (list, want) => list.map((x) => x.id).filter((x) => want.includes(x));
+test("Recent, Votes and Hot: hidden programs and banned creators' programs aren't in them", async () => {
+  const k = await named("List_Maker"), fans = [];
+  for (let i = 0; i < 3; i++) fans.push(await named("List_Fan" + i));
+  const a = (await make(k, { title: "List A" })).j.program, b = (await make(k, { title: "List B" })).j.program, c = (await make(k, { title: "List C" })).j.program;
+  const h = (await make(k, { title: "List hidden", hidden: true })).j.program;
+  // A: 3 votes, made 3 days ago; B: 1 vote, made just now; C: none
+  for (const f of fans) assert.strictEqual((await call("/api/lab/vote", { id: a.id, on: true }, f)).code, 200);
+  await call("/api/lab/vote", { id: b.id, on: true }, fans[0]);
+  await call("/api/lab/vote", { id: h.id, on: true }, fans[0]);
+  S.LAB.index().programs[a.id].at -= 3 * 86400000;
+  S.LAB.relist();
+  const want = [a.id, b.id, c.id, h.id];
+  assert.deepStrictEqual(ids(await whole("/api/lab/list?sort=recent"), want), [c.id, b.id, a.id], "newest first, no hidden one");
+  assert.deepStrictEqual(ids(await whole("/api/lab/list?sort=votes"), want), [a.id, b.id, c.id], "most votes first");
+  // Hot: A's 3 votes / (72 + 2)^1.8 is less than B's 1 vote / (0 + 2)^1.8
+  assert.deepStrictEqual(ids(await whole("/api/lab/list?sort=hot"), want), [b.id, a.id, c.id], "new votes count more");
+  assert.strictEqual((await call("/api/lab/list?sort=oldest")).code, 400);
+  // a banned creator: out of the lists (the programs stay, hidden)
+  const bk = await named("List_Banned");
+  const bp = (await make(bk, { title: "List banned one" })).j.program;
+  S.LAB.relist();
+  assert.ok(ids(await whole("/api/lab/list?sort=recent"), [bp.id]).length === 1);
+  assert.strictEqual((await call("/api/ban", { name: "List_Banned" }, await kin())).code, 200);
+  S.LAB.relist();
+  assert.strictEqual(ids(await whole("/api/lab/list?sort=recent"), [bp.id]).length, 0);
+  assert.strictEqual((await get(bp.id)).code, 200, "still opens by its link");
+});
+
+test("search: title matches first (whole, start, a word, anywhere), then creators' names; each by votes", async () => {
+  const k = await named("Zorbo_Maker"), f = await named("Zorbo_Fan");
+  const p = async (title) => (await make(k, { title })).j.program.id;
+  const anywhere = await p("Megazorbonia"), word = await p("The zorbo game"), start = await p("Zorbo racer"), whole2 = await p("zorbo"), start2 = await p("Zorbo blaster");
+  await call("/api/lab/vote", { id: start2, on: true }, f);
+  const other = (await make(await named("Other_Q"), { title: "Nothing alike" })).j.program.id;
+  const r = await call("/api/lab/search?q=Zorbo");
+  assert.strictEqual(r.code, 200);
+  const got = r.j.programs.map((x) => x.id);
+  assert.deepStrictEqual(got.slice(0, 5), [whole2, start2, start, word, anywhere]);
+  assert.ok(!got.includes(other));
+  // a creator's name: after the title matches
+  const byName = (await call("/api/lab/search?q=zorbo_mak")).j.programs.map((x) => x.id);
+  assert.ok(byName.includes(whole2) && byName.length === 5);
+  assert.strictEqual((await call("/api/lab/search?q=")).j.programs.length, 0);
+});
+
+test("a creator's programs: hidden ones too; a moderator's hide only for the creator", async () => {
+  const k = await named("By_Maker");
+  const a = (await make(k, { title: "By one" })).j.program, h = (await make(k, { title: "By two", hidden: true })).j.program, m = (await make(k, { title: "By three" })).j.program;
+  S.LAB.index().programs[m.id].mod = { by: "Kineto", at: Date.now() };
+  const r = await call("/api/lab/by?id=" + a.author.id);
+  assert.strictEqual(r.code, 200);
+  assert.strictEqual(r.j.author.name, "By_Maker");
+  assert.deepStrictEqual(r.j.programs.map((x) => x.id).sort(), [a.id, h.id].sort());
+  assert.ok(r.j.programs.find((x) => x.id === h.id).hidden);
+  assert.strictEqual((await call("/api/lab/by?id=" + a.author.id, undefined, k)).j.programs.length, 3, "the creator sees all three");
+  assert.strictEqual((await call("/api/lab/by?id=999999")).code, 404);
+  delete S.LAB.index().programs[m.id].mod;
+});
+
+// ---------------- Phase 3: votes ----------------
+test("votes: one per account (the server counts), taken back, gone with the program", async () => {
+  const k = await named("Vote_Maker"), f = await named("Vote_Fan"), g = await named("Vote_Fan2");
+  const p = (await make(k)).j.program;
+  assert.strictEqual(p.votes, 0);
+  for (let i = 0; i < 3; i++) assert.deepStrictEqual((await call("/api/lab/vote", { id: p.id, on: true }, f)).j, { votes: 1, voted: true }, "the same account again: still 1");
+  assert.strictEqual((await call("/api/lab/vote", { id: p.id, on: true, votes: 500 }, g)).j.votes, 2, "a count from the browser means nothing");
+  assert.strictEqual((await get(p.id, f)).j.program.voted, true);
+  assert.strictEqual((await get(p.id)).j.program.votes, 2);
+  assert.deepStrictEqual((await call("/api/lab/vote", { id: p.id, on: false }, f)).j, { votes: 1, voted: false });
+  assert.strictEqual((await call("/api/lab/vote", { id: p.id, on: true })).code, 401);
+  // kept on disk, and a restart counts them again from there
+  S.LAB.flush();
+  const again = L.open({ dir: LAB_DIR });
+  assert.deepStrictEqual(Object.keys(again.votes()[p.id]), Object.keys(S.LAB.votes()[p.id]), "Vote_Fan2's vote");
+  assert.strictEqual(again.index().programs[p.id].votes, 1);
+  await call("/api/lab/delete", { id: p.id }, k);
+  assert.ok(!S.LAB.votes()[p.id], "the votes went with it");
+});
+
+// ---------------- Phase 4: spin-offs ----------------
+test("spin-offs: a new program with its own id, author and code; the credit; the parent's list; a deleted parent", async () => {
+  const ak = await named("Spin_Alice"), bk = await named("Spin_Bob"), ck = await named("Spin_Carol");
+  const a = (await make(ak, { title: "Alice game", files: { js: "fill(255, 0, 0);\n" } })).j.program;
+  // Bob spins it off with his own changes (the code as his editor has it: Alice's header on it)
+  const aHdr = a.files.js.slice(0, a.files.js.indexOf("fill("));
+  const b = await call("/api/lab/spinoff", { id: a.id, title: "Bob game", files: { js: aHdr + "fill(0, 0, 255);\n" } }, bk);
+  assert.strictEqual(b.code, 200, JSON.stringify(b.j));
+  const bp = b.j.program;
+  assert.notStrictEqual(bp.id, a.id);
+  assert.strictEqual(bp.author.name, "Spin_Bob");
+  assert.deepStrictEqual(bp.parent, { id: a.id, title: "Alice game", name: "Spin_Alice" });
+  assert.strictEqual(bp.origin, null, "its parent is the original");
+  const y = new Date().getFullYear();
+  assert.strictEqual(bp.files.js, "/*\n * Copyright (c) " + y + " Spin_Alice\n * Copyright (c) " + y + " Spin_Bob\n * Released under the MIT license: https://opensource.org/licenses/MIT\n */\nfill(0, 0, 255);\n", "both copyright lines, Alice's header not doubled");
+  // Alice's program is untouched, and changing it doesn't change Bob's
+  assert.strictEqual((await save(ak, { id: a.id, v: 1, files: { js: "fill(0);\n" } })).code, 200);
+  assert.ok((await get(bp.id)).j.program.files.js.endsWith("fill(0, 0, 255);\n"));
+  // Carol spins off Bob's saved code, and hides hers
+  const cp = (await call("/api/lab/spinoff", { id: bp.id, hidden: true }, ck)).j.program;
+  assert.strictEqual(cp.title, "Bob game");
+  assert.ok(cp.files.js.endsWith("fill(0, 0, 255);\n"));
+  assert.deepStrictEqual(cp.origin, { id: a.id, title: "Alice game", name: "Spin_Alice" }, "the original at the top");
+  // the parent's direct spin-offs: Bob's only on Alice's; Carol's is hidden
+  assert.deepStrictEqual((await call("/api/lab/spinoffs?id=" + a.id)).j.programs.map((x) => x.id), [bp.id]);
+  assert.strictEqual((await call("/api/lab/spinoffs?id=" + bp.id)).j.programs.length, 0);
+  assert.strictEqual((await get(a.id)).j.program.spinoffs, 1);
+  // a spin-off of a hidden program is fine
+  assert.strictEqual((await call("/api/lab/spinoff", { id: cp.id }, ak)).code, 200);
+  // Alice renames hers, then deletes it: Bob's keeps its credit
+  await save(ak, { id: a.id, v: 2, title: "Alice game 2" });
+  assert.strictEqual((await get(bp.id)).j.program.parent.title, "Alice game 2");
+  assert.strictEqual((await call("/api/lab/delete", { id: a.id }, ak)).code, 200);
+  const after = (await get(bp.id)).j.program;
+  assert.deepStrictEqual(after.parent, { id: a.id, title: "Alice game 2", name: "Spin_Alice", gone: true });
+  assert.strictEqual((await get(cp.id)).j.program.origin, null, "the chain stops at the deleted one");
+  assert.strictEqual((await call("/api/lab/spinoff", { id: a.id }, bk)).code, 404);
+  // the index lost: the credit still comes from Bob's own record
+  S.LAB.flush();
+  const again = L.open({ dir: LAB_DIR });
+  assert.strictEqual(again.index().gone[a.id].title, "Alice game 2");
+});
+
+// ---------------- Phase 5: comments ----------------
+test("comments: filtered (as typed kept), edited, deleted (kept, not shown), voted, pinned, locked", async () => {
+  const ok = await named("Com_Owner"), ak = await named("Com_Ann"), bk = await named("Com_Ben");
+  const p = (await make(ok)).j.program;
+  const c1 = await call("/api/lab/comment", { id: p.id, text: "how does the sh1t on line 3 work? add me on discord" }, ak);
+  assert.strictEqual(c1.code, 200, JSON.stringify(c1.j));
+  assert.strictEqual(c1.j.comment.text, "how does the #### on line 3 work? add me on #######");
+  const cid = c1.j.comment.id;
+  const kept = () => S.LAB.handle && require("zlib").gunzipSync(fs.readFileSync(path.join(LAB_DIR, "c", p.id.slice(0, 2), p.id + ".json.gz")));
+  assert.ok(JSON.parse(kept()).list[0].raw.includes("sh1t"), "the original, for moderators");
+  assert.ok(!JSON.stringify((await call("/api/lab/comments?id=" + p.id)).j).includes("sh1t"), "never sent");
+  const c2 = (await call("/api/lab/comment", { id: p.id, text: "Cool program!" }, bk)).j.comment;
+  assert.strictEqual((await call("/api/lab/comment", { id: p.id, text: "   " }, bk)).code, 400);
+  assert.strictEqual((await call("/api/lab/comment", { id: p.id, text: "x".repeat(1001) }, bk)).code, 400);
+  // votes: one per account
+  for (let i = 0; i < 2; i++) assert.strictEqual((await call("/api/lab/comment/vote", { id: p.id, cid: c2.id, v: 1 }, ak)).j.score, 1);
+  assert.strictEqual((await call("/api/lab/comment/vote", { id: p.id, cid: c2.id, v: -1 }, ok)).j.score, 0);
+  assert.strictEqual((await call("/api/lab/comment/vote", { id: p.id, cid: c2.id, v: 1 }, ok)).j.score, 2);
+  let list = (await call("/api/lab/comments?id=" + p.id, undefined, ak)).j.comments;
+  assert.deepStrictEqual(list.map((x) => x.id), [c2.id, cid], "most votes first");
+  assert.strictEqual(list[0].myVote, 1);
+  // pin: the program's owner only
+  assert.strictEqual((await call("/api/lab/comment/pin", { id: p.id, cid, pin: true }, ak)).code, 403);
+  assert.strictEqual((await call("/api/lab/comment/pin", { id: p.id, cid, pin: true }, ok)).code, 200);
+  assert.deepStrictEqual((await call("/api/lab/comments?id=" + p.id)).j.comments.map((x) => x.id), [cid, c2.id], "pinned first");
+  // edit: the author only; the earlier text kept for moderators
+  assert.strictEqual((await call("/api/lab/comment/edit", { id: p.id, cid, text: "changed" }, bk)).code, 403);
+  const e = await call("/api/lab/comment/edit", { id: p.id, cid, text: "How does line 3 work?" }, ak);
+  assert.strictEqual(e.j.comment.text, "How does line 3 work?");
+  assert.ok(e.j.comment.edited);
+  assert.ok(JSON.parse(kept()).list[0].hist[0].includes("sh1t"));
+  // delete: gone from the list, kept in the file
+  assert.strictEqual((await call("/api/lab/comment/delete", { id: p.id, cid: c2.id }, ak)).code, 403);
+  assert.strictEqual((await call("/api/lab/comment/delete", { id: p.id, cid: c2.id }, bk)).code, 200);
+  list = (await call("/api/lab/comments?id=" + p.id)).j.comments;
+  assert.deepStrictEqual(list.map((x) => x.id), [cid], "no placeholder");
+  assert.ok(JSON.parse(kept()).list.find((x) => x.id === c2.id).del);
+  assert.strictEqual((await get(p.id)).j.program.comments, 1);
+  // lock: the owner only; no new comments, the old ones stay
+  assert.strictEqual((await call("/api/lab/comments/lock", { id: p.id, lock: true }, ak)).code, 403);
+  assert.strictEqual((await call("/api/lab/comments/lock", { id: p.id, lock: true }, ok)).code, 200);
+  const locked = await call("/api/lab/comment", { id: p.id, text: "hello?" }, bk);
+  assert.strictEqual(locked.code, 403);
+  assert.strictEqual(locked.j.locked, true);
+  assert.strictEqual((await call("/api/lab/comments?id=" + p.id)).j.locked, true);
+  await call("/api/lab/comments/lock", { id: p.id, lock: false }, ok);
+  assert.strictEqual((await call("/api/lab/comment", { id: p.id, text: "hello!" }, bk)).code, 200);
+  // the program deleted: its comments too
+  await call("/api/lab/delete", { id: p.id }, ok);
+  assert.ok(!fs.existsSync(path.join(LAB_DIR, "c", p.id.slice(0, 2), p.id + ".json.gz")));
+  assert.strictEqual((await call("/api/lab/comments?id=" + p.id)).code, 404);
+});
+
+test("comments: 10 in 10 minutes per account", async () => {
+  const k = await named("Com_Lots");
+  const p = (await make(k)).j.program;
+  for (let i = 0; i < L.LIMITS.comment10; i++) assert.strictEqual((await call("/api/lab/comment", { id: p.id, text: "n" + i }, k)).code, 200);
+  assert.strictEqual((await call("/api/lab/comment", { id: p.id, text: "one more" }, k)).code, 429);
+});
+
+// ---------------- Phase 6: reports and the admin page ----------------
+test("reporting a program: a reason from the list, a copy of the code as it was, a phone notice; never a ban", async () => {
+  const ak = await named("Rep_Author"), rk = await named("Rep_Reporter");
+  const p = (await make(ak, { title: "Reported one", files: { js: "text('original', 10, 10);\n" } })).j.program;
+  assert.strictEqual((await call("/api/lab/report", { id: p.id, reason: "spam" }, rk)).code, 400, "a reason from the list");
+  assert.strictEqual((await call("/api/lab/report", { id: p.id, reason: "ai" }, ak)).code, 400, "not your own");
+  assert.strictEqual((await call("/api/lab/report", { id: p.id, reason: "ai" })).code, 401);
+  NOTES.length = 0;
+  const r = await call("/api/lab/report", { id: p.id, reason: "stolen", note: "copied from my KA program" }, rk);
+  assert.strictEqual(r.code, 200, JSON.stringify(r.j));
+  assert.match((await call("/api/lab/report", { id: p.id, reason: "ai" }, rk)).j.text, /already/, "once while it's open");
+  await new Promise((done) => setTimeout(done, 150));
+  const n = NOTES.find((x) => /Code Lab report/.test(x.title));
+  assert.ok(n && /Rep_Reporter/.test(n.body) && /Stolen or plagiarized/.test(n.body));
+  assert.match(n.click, /\/test\/admin\/\?labreport=[a-z0-9]{10}$/);
+  // the author changes it after: the report keeps what was reported
+  await save(ak, { id: p.id, v: 1, files: { js: "text('changed', 10, 10);\n" } });
+  // only Digits and Kineto see the reports
+  assert.strictEqual((await call("/api/admin/lab/reports", {}, rk)).code, 403);
+  const list = await call("/api/admin/lab/reports", {}, await kin());
+  assert.strictEqual(list.code, 200, JSON.stringify(list.j));
+  const e = list.j.programs.find((x) => x.pid === p.id);
+  assert.strictEqual(e.state, "open");
+  assert.strictEqual(e.reasonText, "Stolen or plagiarized");
+  assert.strictEqual(e.note, "copied from my KA program");
+  const snap = await call("/api/admin/lab/snapshot", { id: e.id }, await kin());
+  assert.ok(snap.j.files.js.endsWith("text('original', 10, 10);\n"), "the code as it was reported");
+  // a second report on it, then: hide
+  await call("/api/lab/report", { id: p.id, reason: "ai" }, await named("Rep_Second"));
+  const d = await call("/api/admin/lab/report", { id: e.id, action: "hide" }, await kin());
+  assert.strictEqual(d.code, 200, JSON.stringify(d.j));
+  const after = (await call("/api/admin/lab/reports", {}, await kin())).j.programs.filter((x) => x.pid === p.id);
+  assert.ok(after.every((x) => x.state === "hidden" && x.decidedBy === "Kineto"), "both reports decided");
+  assert.strictEqual((await get(p.id)).j.program.modHidden, true);
+  assert.strictEqual((await call("/api/lab/hide", { id: p.id, hidden: false }, ak)).code, 403, "the owner can't show it");
+  assert.strictEqual((await call("/api/admin/lab/report", { id: e.id, action: "delete" }, await kin())).code, 409, "already decided");
+  assert.strictEqual((await call("/api/me", undefined, ak)).j.player.name, "Rep_Author", "no ban");
+  // a moderator shows it again
+  assert.strictEqual((await call("/api/admin/lab/unhide", { id: p.id }, await kin())).code, 200);
+  assert.ok(!(await get(p.id)).j.program.hidden);
+  // a report decided by deleting the program
+  await call("/api/lab/report", { id: p.id, reason: "inappropriate" }, rk);
+  const e2 = (await call("/api/admin/lab/reports", {}, await kin())).j.programs.find((x) => x.pid === p.id && x.state === "open");
+  assert.strictEqual((await call("/api/admin/lab/report", { id: e2.id, action: "delete" }, await kin())).code, 200);
+  assert.strictEqual((await get(p.id)).code, 404);
+  assert.ok((await call("/api/admin/lab/snapshot", { id: e2.id }, await kin())).j.files, "the copy outlives the program");
+  assert.strictEqual((await call("/api/me", undefined, ak)).j.player.name, "Rep_Author", "still no ban");
+});
+
+test("reporting a comment: separate from program reports; deleting it keeps it for moderation", async () => {
+  const ok = await named("CRep_Owner"), ak = await named("CRep_Author"), rk = await named("CRep_Reporter");
+  const p = (await make(ok)).j.program;
+  const cid = (await call("/api/lab/comment", { id: p.id, text: "you are dumb" }, ak)).j.comment.id;
+  assert.strictEqual((await call("/api/lab/comment/report", { id: p.id, cid }, ak)).code, 400, "not your own");
+  NOTES.length = 0;
+  assert.strictEqual((await call("/api/lab/comment/report", { id: p.id, cid, note: "mean" }, rk)).code, 200);
+  await new Promise((done) => setTimeout(done, 150));
+  assert.ok(NOTES.some((x) => /Comment report: CRep_Author/.test(x.title) && /labcreport=/.test(x.click)));
+  const l = (await call("/api/admin/lab/reports", {}, await kin())).j;
+  const e = l.comments.find((x) => x.cid === cid);
+  assert.strictEqual(e.text, "you are dumb");
+  assert.ok(!l.programs.some((x) => x.cid), "not with the program reports");
+  // the author edits it after the report: the report keeps what it said
+  await call("/api/lab/comment/edit", { id: p.id, cid, text: "sorry" }, ak);
+  assert.strictEqual((await call("/api/admin/lab/reports", {}, await kin())).j.comments.find((x) => x.id === e.id).text, "you are dumb");
+  assert.strictEqual((await call("/api/admin/lab/creport", { id: e.id, action: "delete" }, await kin())).code, 200);
+  assert.strictEqual((await call("/api/lab/comments?id=" + p.id)).j.comments.length, 0);
+  assert.strictEqual((await call("/api/me", undefined, ak)).j.player.name, "CRep_Author", "no ban");
 });
