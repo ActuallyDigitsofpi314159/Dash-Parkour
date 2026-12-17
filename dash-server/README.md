@@ -642,3 +642,9 @@ The places come from a free city database read on the Pi, so no address is ever 
 
 `dash-party update` installs `scores-geo.js`, `dk-geoip` and the newest `dash-party` and `dk-scores` commands. The watchdog installs every `scores-*.js` from GitHub, but on purpose never the commands it runs as root, so run `dash-party update` once after they change.
 
+
+## DK Code Lab (being built)
+
+People's programs (ProcessingJS, p5.js, HTML) for DK Code Lab, under their D&K accounts: `scores-lab.js`, at `https://party.YOURSITE/scores/api/lab/...`. The plan and the decisions are in `docs/code-lab` (DECISIONS.md is the reference). Nothing on the website uses it yet.
+
+Each program is its own compressed file, `/var/lib/dk-scores/lab/p/xx/ID.lab`, written only when that program changes; `lab/index.json.gz` lists them all for the lists and is rebuilt from the program files if it's lost or behind. A program's code is at most 1 MB as typed; each account's programs at most 50 MB as stored; 10 new programs an hour and 30 a day. Titles and descriptions go through the chat filter (`scores-filter.js`, a copy of the website's), the code never does. `dk-backup` copies it all with the rest of `/var/lib/dk-scores`.

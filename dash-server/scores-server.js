@@ -66,6 +66,8 @@ const now = () => Date.now();
 fs.mkdirSync(DATA_DIR, { recursive: true });
 const FILES = { players: path.join(DATA_DIR, "players.json"), boards: path.join(DATA_DIR, "boards.json"), denied: path.join(DATA_DIR, "denied.json"), play: path.join(DATA_DIR, "play.json"), review: path.join(DATA_DIR, "review.json"), saves: path.join(DATA_DIR, "saves.json"), resets: path.join(DATA_DIR, "resets.json"), banned: path.join(DATA_DIR, "banned.json"), reports: path.join(DATA_DIR, "reports.json"), bugs: path.join(DATA_DIR, "bugs.json"), daily: path.join(DATA_DIR, "daily.json"), deleted: path.join(DATA_DIR, "deleted.json"), aero: path.join(DATA_DIR, "aero.json") };
 const RECS_DIR = path.join(DATA_DIR, "recs");
+// [2026-12-16] DK Code Lab's programs (scores-lab.js): their own files in DATA_DIR/lab, not here
+const LAB = require("./scores-lab").open({ dir: path.join(DATA_DIR, "lab"), log, now: () => Date.now() });
 function readJson(f, fallback) { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch (e) { return fallback; } }
 function writeJson(f, data) {
   const tmp = f + ".tmp";
@@ -110,7 +112,7 @@ function flush() {
   dirty.clear();
 }
 setInterval(flush, 2000).unref();
-for (const sig of ["SIGTERM", "SIGINT"]) process.on(sig, () => { flush(); saveRuns(); process.exit(0); });
+for (const sig of ["SIGTERM", "SIGINT"]) process.on(sig, () => { flush(); saveRuns(); LAB.flush(); process.exit(0); });
 
 const byKey = new Map(); // key hash -> player id
 const byName = new Map(); // lower-case name -> player id
@@ -1123,8 +1125,9 @@ async function handle(req, res) {
     const k = String(req.headers["x-dk-key"] || ""), blc = k.length >= 20 && byBannedKey.get(sha(k)), be = blc && DB.banned.names[blc];
     return ok({ player: null, ...(be ? { ban: banView(be.name, 0, be.msgs) } : {}) });
   }
-  // [2026-12-12] a temp-banned account: only looking (the boards, search) and signing out
-  if (me && lockLeft(me) && !(req.method === "GET" && (p0.startsWith("/api/board/") || p0 === "/api/find")) && p0 !== "/api/signout" && p0 !== "/api/oops" && p0 !== "/api/delete") return fail(403, lockText(me), { locked: me.lock.until, ban: banView(me.name, me.lock.until, me.lock.msgs) }); // ([2026-12-14] deleting too)
+  // [2026-12-12] a temp-banned account: only looking (the boards, search, [2026-12-16] Code Lab's
+  // programs) and signing out
+  if (me && lockLeft(me) && !(req.method === "GET" && (p0.startsWith("/api/board/") || p0 === "/api/find" || p0.startsWith("/api/lab/"))) && p0 !== "/api/signout" && p0 !== "/api/oops" && p0 !== "/api/delete") return fail(403, lockText(me), { locked: me.lock.until, ban: banView(me.name, me.lock.until, me.lock.msgs) }); // ([2026-12-14] deleting too)
 
   if (req.method === "GET" && p0.startsWith("/api/board/")) {
     const board = p0.slice(11);
@@ -1153,6 +1156,9 @@ async function handle(req, res) {
     if (!e || !e.pid) return fail(404, "That run has been dealt with already (or is too old).", { gone: true });
     return ok(reviewView(e));
   }
+  // [2026-12-16] DK Code Lab (scores-lab.js): it reads its own requests (a program is up to 1 MB,
+  // and one that's too big gets a 413 that says so)
+  if (p0.startsWith("/api/lab/")) return LAB.handle(req, res, url, p0, { me, ip, ok, fail, over, nameOf: (id) => (DB.players.list[id] || {}).name || "" });
   if (req.method !== "POST") return fail(404, "Not found.");
   const b = await body(req, p0 === "/api/maze/done" ? 1600000 : p0 === "/api/dash/rec" ? REC_MAX * 1.4 + 4096 : p0 === "/api/save" ? SAVE_MAX + 4096 : 4096); // (a level's steps can be long)
 
@@ -2341,4 +2347,4 @@ if (require.main === module) {
   server.listen(PORT, HOST, () => log("D&K scores on http://" + HOST + ":" + PORT + PREFIX));
   admin.listen(ADMIN_PORT, "127.0.0.1", () => log("admin on 127.0.0.1:" + ADMIN_PORT));
 }
-module.exports = { aeroSweep, deletedPrune, ipsPrune, nerfOldDash, DASH_CLOCK_LIVE, server, admin, flush, DB, runs, mazeRuns, timedRuns, saveRuns, loadRuns, sweepRuns, dayKey, BOARDS, dashTime, dashMs, retimeReviews, reviewNotice, dropReview };
+module.exports = { LAB, aeroSweep, deletedPrune, ipsPrune, nerfOldDash, DASH_CLOCK_LIVE, server, admin, flush, DB, runs, mazeRuns, timedRuns, saveRuns, loadRuns, sweepRuns, dayKey, BOARDS, dashTime, dashMs, retimeReviews, reviewNotice, dropReview };
