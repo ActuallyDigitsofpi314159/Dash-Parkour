@@ -1,0 +1,164 @@
+"use strict";
+// [2026-12-16] The chat filter on the server, for DK Code Lab's titles, descriptions and
+// (later) comments: the browser's filter (DigitsAndKineto assets/dk-multiplayer.js, "CHAT AND
+// NAME FILTER" and hidePrivate) runs only in the browser, so anyone can get around it. Bad
+// words, links and personal info come back as ###, as in chat; nothing is rejected.
+// Never run on program source.
+// This is a copy of dk-multiplayer.js's built-in list and its matching (txtBuiltin) and of
+// hidePrivate, kept the same so chat and Code Lab hide the same things: change both together.
+// (Code Lab Phase 5 adds the "obscenity" library's English word list here too, copied in: no
+// packages on the Pi.)
+
+// The built-in list, in ROT13 (every letter moved 13 places) so the words don't show up as
+// plain text. A "*" before or after a word lets it be part of a longer word on that side;
+// without it only the whole word counts. Look-alike letters (0 for o, $ for s...), repeated
+// letters, dots or dashes inside a word and spaced-out letters are all caught.
+const TXT_LIST = "*shpx*,shx*,shd*,cuhpx*,cuhx*,spx*,sphx*,sxvat,sxa,sxva,sx,spxvat,rssvat,zbgures*,zbsb,fgsh," +
+  "tgsb,jgs,yzsnb,bzst,szy,*fuvg*,fug,fuvgr,ohyyfuvg*,*ovgpu*,ovngpu*,ovpu,ovgpurf,phag*," +
+  "*gjng*,*jnax*,*wvmm*,*qvyqb*,*cbea*,*avttre*,*avttn*,*snttbg*,*juber*,*fyhg*,nff,nmm,nefr," +
+  "qhzonff*,wnpxnff*,sngnff*,fznegnff*,onqnff*,nffubyr*,nefrubyr*,nffung*,nffjvcr*,nffpybja*," +
+  "xvffnff,qnza,qnzarq,qnzzvg,qnzavg,tbqqnza*,tbqqnz,uryy,uryyn,penc,penccl,cvff*,obyybpxf,ohttre," +
+  "cevpx,cevpxf,qvpx,qvpxf,qvpxurnq*,qvpxsnpr*,qvpxjnq*,pbpx,pbpxf,pbpxfhpx*,onfgneq*,qbhpur*," +
+  "wrexbss,wrex bss,wnpx bss,chffl,chffvrf,obbo,obbof,obbovrf,obbol,gvg,gvgf,gvggl,gvggvrf,avccyr*," +
+  "cravf*,intvan*,nahf,nany,pyvg,pyvgbevf,phz,phzf,phzzvat,phzfubg*,pernzcvr*,betnfz*,rerpgvba," +
+  "obare,obaref,frzra,ubeal,uragnv,zvys,gubg,gubgf,ubr,ubrf,fxnax*,fynt,fyntf,oybjwbo*,unaqwbo*," +
+  "evzwbo*,qrrcguebng*,ohggcyht*,ohggubyr*,znfgheong*,snc,snccvat,kkk,afsj,baylsnaf,cbeauho,ahqr," +
+  "ahqrf,frkl,frk,frkgvat,frkg,encr,encrf,encrq,encvat,encvfg*,zbyrfg*,crqb,crqbf,crqbcuvyr*,cnrqb," +
+  "cnrqbcuvyr*,vaprfg,avt,avtf,avttnu,arteb,puvax,puvaxf,tbbx,tbbxf,fcvp,fcvpf,jrgonpx*,xvxr,xvxrf," +
+  "ornare*,pbba,pbbaf,gbjryurnq*,enturnq*,cnxv,cnxvf,snt,sntf,sntbg*,snttl,qlxr,qlxrf,genaal," +
+  "genaavrf,ubzb,ubzbf,yrfob,yrfobf,furznyr*,ergneq*,gneq,gneqf,fcnm,fcnfgvp,zbat,anmv,anmvf,urvy," +
+  "fvrt urvy,uvgyre,xxx,juvgr cbjre,xlf,xvyy lbhefrys,xvyy hefrys,xvyy he frys,xvyylbhefrys," +
+  "arpx lbhefrys";
+const TXT_LOOK = { a: "a4@", b: "b8", e: "e3", g: "g9", i: "i1!l|", l: "l1i|!", o: "o0", s: "s5$z", t: "t7+", z: "z2s" };
+const TXT_HOMO = { "а": "a", "е": "e", "о": "o", "р": "p", "с": "c", "х": "x", "у": "y", "і": "i", "к": "k", "м": "m", "т": "t", "в": "b", "н": "h", "ѕ": "s", "ј": "j", "ο": "o", "α": "a", "ι": "i", "κ": "k", "ν": "v", "ρ": "p", "τ": "t", "ß": "ss" };
+const rot13 = (s) => s.replace(/[a-z]/g, (c) => String.fromCharCode(((c.charCodeAt(0) - 97 + 13) % 26) + 97));
+// each word as a pattern over the simplified text (TXT_RX), and its bare form for words split
+// by spaces (TXT_RXS)
+const TXT_RX = [], TXT_RXS = [];
+for (let word of rot13(TXT_LIST).split(",")) {
+  const pre = word.charAt(0) === "*", post = word.charAt(word.length - 1) === "*";
+  word = word.replace(/\*/g, "");
+  if (!word) continue;
+  let core = "";
+  const letters = word.replace(/ /g, "").length;
+  for (let i = 0; i < word.length; i++) {
+    const c = word.charAt(i);
+    if (c === " ") { core += " *"; continue; }
+    const cls = (TXT_LOOK[c] || c).replace(/[\\\]\[^$.|?*+()\-]/g, "\\$&");
+    // (a doubled letter ("ass") must stay doubled in short words, so "as" is fine)
+    if (word.charAt(i + 1) === c) { core += "[" + cls + "]" + (letters <= 4 ? "{2,}" : "+"); i++; }
+    else core += "[" + cls + "]+";
+  }
+  TXT_RX.push(new RegExp((pre ? "()" : "(^| )") + "(" + (pre ? "[^ ]*?" : "") + core + (post ? "[^ ]*" : "") + ")" + (post ? "" : "(?= |$)"), "g"));
+  TXT_RXS.push(letters >= 4 ? { rx: new RegExp(core, "g"), pre, post } : null);
+}
+// a simplified copy of the text: lower case, look-alike letters undone, separators inside
+// words dropped; map[] points back into the original
+function plainOf(s) {
+  let plain = "";
+  const map = [];
+  for (let i = 0; i < s.length; i++) {
+    let ch = s.charAt(i).toLowerCase();
+    if (TXT_HOMO[ch]) ch = TXT_HOMO[ch].charAt(0);
+    else if (ch > "\u007f") ch = ch.normalize("NFD").charAt(0); // (e with an accent -> e)
+    const last = plain.charAt(plain.length - 1);
+    if (/[a-z0-9@$!|+]/.test(ch)) { plain += ch; map.push(i); }
+    else if (/[.\-_*,'"`~^=:;]/.test(ch) && last && last !== " ") continue; // ("f.u.c.k")
+    else if (last !== " ") { plain += " "; map.push(i); }
+  }
+  return { s: plain, map };
+}
+// "f u c k": runs of 3+ single letters are joined into one word
+function joinedOf(P) {
+  const parts = P.s.split(" "), map = [];
+  let s = "", at = 0;
+  for (let k = 0; k < parts.length; k++) {
+    const single = parts[k].length === 1;
+    const run = single && ((k + 2 < parts.length && parts[k + 1].length === 1 && parts[k + 2].length === 1) || (k > 0 && parts[k - 1].length === 1 && ((k + 1 < parts.length && parts[k + 1].length === 1) || (k > 1 && parts[k - 2].length === 1))));
+    const nextRun = k + 1 < parts.length && parts[k + 1].length === 1 && single && run;
+    for (let q = 0; q < parts[k].length; q++) { s += parts[k].charAt(q); map.push(P.map[at + q]); }
+    at += parts[k].length;
+    if (k < parts.length - 1) {
+      if (!nextRun) { s += " "; map.push(P.map[at]); }
+      at++;
+    }
+  }
+  return { s, map };
+}
+// the bad words as ### (txtBuiltin in dk-multiplayer.js)
+function words(s) {
+  s = String(s == null ? "" : s);
+  const out = s.split("");
+  const P = plainOf(s);
+  for (const V of [P, joinedOf(P)]) {
+    for (const rx of TXT_RX) {
+      rx.lastIndex = 0;
+      let m;
+      while ((m = rx.exec(V.s)) !== null) {
+        const start = m.index + m[1].length, end = start + m[2].length - 1;
+        if (m[2].length === 0) { rx.lastIndex++; continue; }
+        for (let j = V.map[start]; j <= V.map[end]; j++) if (/\S/.test(out[j])) out[j] = "#";
+        if (rx.lastIndex <= m.index) rx.lastIndex = m.index + 1;
+      }
+    }
+  }
+  // a word split up by spaces ("fu ck"): the text with the spaces taken out. It only counts
+  // when the word starts where a typed word starts and runs across a space ("this hit" is fine).
+  let Q = "";
+  const qmap = [], qstart = [];
+  for (let c = 0; c < P.s.length; c++) {
+    if (P.s.charAt(c) === " ") continue;
+    qstart.push(c === 0 || P.s.charAt(c - 1) === " ");
+    Q += P.s.charAt(c);
+    qmap.push(P.map[c]);
+  }
+  for (const S of TXT_RXS) {
+    if (!S) continue;
+    S.rx.lastIndex = 0;
+    let m;
+    while ((m = S.rx.exec(Q)) !== null) {
+      const a = m.index, b = a + m[0].length - 1;
+      let spans = false;
+      for (let q = a + 1; q <= b; q++) if (qstart[q]) spans = true;
+      const endsOk = S.post || b + 1 >= Q.length || qstart[b + 1];
+      if (spans && qstart[a] && endsOk) for (let j = qmap[a]; j <= qmap[b]; j++) if (/\S/.test(out[j])) out[j] = "#";
+      S.rx.lastIndex = a + 1;
+    }
+  }
+  return out.join("");
+}
+
+// links and personal info as ### (hidePrivate in dk-multiplayer.js): web addresses and
+// "something dot com", emails, phone numbers, @handles, street addresses, and the names of
+// apps people use to move a chat somewhere else
+const PRIVATE = [
+  /\b(?:https?:\/\/|www\.)\S+/gi,
+  /\b[\w.+-]+\s*(?:@|\(at\)|\[at\]|\s+at\s+)\s*[\w-]+\s*(?:\.|\(dot\)|\[dot\]|\s+dot\s+)\s*[a-z]{2,}\b/gi,
+  /\b[a-z0-9-]{2,}(?:\.|\s*\(dot\)\s*|\s*\[dot\]\s*|\s+dot\s+)(?:com|net|org|gg|io|co|me|tv|app|xyz|ly|us|uk|ca|link|site|online|info|be|gl|to|live|fun)\b(?:\/\S*)?/gi,
+  /(?:\+?\d[\s().-]*){10,}/g,
+  /\(?\b\d{3}\)?[\s.-]+\d{3}[\s.-]+\d{4}\b/g,
+  /\b\d{3}[\s.-]\d{4}\b/g,
+  /(^|\s)@[a-z0-9_.]{3,}/gi,
+  /\b\d{1,6}\s+(?:[a-z]+\s+){1,2}(?:street|avenue|ave|road|rd|drive|lane|ln|court|boulevard|blvd|circle|parkway|pkwy|highway|hwy|terrace)\b\.?/gi,
+  /\b(?:discord|snapchat|snap chat|instagram|tiktok|tik tok|whatsapp|whats app|telegram|kik|facebook|messenger)\b/gi
+];
+function hidePrivate(text) {
+  let out = String(text == null ? "" : text);
+  for (const rx of PRIVATE) {
+    out = out.replace(rx, (m, lead) => {
+      const keep = typeof lead === "string" && /^\s*$/.test(lead) ? lead : "";
+      return keep + m.slice(keep.length).replace(/\S/g, "#");
+    });
+  }
+  return out;
+}
+
+// what everyone sees: bad words, links and personal info as ### (the same length as typed)
+function clean(s) {
+  let r = String(s == null ? "" : s);
+  try { r = words(r); } catch (e) {}
+  try { r = hidePrivate(r); } catch (e) {}
+  return r;
+}
+
+module.exports = { clean, words, hidePrivate };
