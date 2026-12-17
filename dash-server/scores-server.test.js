@@ -1779,6 +1779,20 @@ test("[2026-12-15] /report sends the whole chat; the lines marked when banning g
   await adm("/unban", { name: "Rep2_Target" });
   assert.ok(!(await call("/api/me", undefined, tk)).j.ban, "unbanned: no box");
 });
+// [2026-12-16] (todo: found while planning Code Lab, not fixed: the route is live) DASH sends up
+// to 60 chat lines of up to 200 characters, but /api/report reads at most 4096 bytes: past about
+// 18 long lines body() closes the connection, nothing is kept, and the game says it can't reach
+// the scores server. This test shows it; it passes once the route reads a full 60-line chat.
+test("/report: a full 60-line chat is kept", { todo: "the route's 4 KB body limit drops it (Code Lab planning, 2026-12-16)" }, async () => {
+  const rk = await named("Rep3_Reporter");
+  await named("Rep3_Target");
+  const chat = Array.from({ length: 60 }, (_, i) => ({ n: i % 2 ? "Rep3_Target" : "Rep3_Reporter", x: "y".repeat(200) }));
+  let r;
+  try { r = await call("/api/report", { name: "Rep3_Target", lines: chat, party: "P3" }, rk); } catch (e) { r = { code: 0, j: { error: "no answer: " + ((e.cause && e.cause.message) || e.message) } }; }
+  assert.strictEqual(r.code, 200, JSON.stringify(r.j));
+  const e = (await call("/api/admin/reports", {}, await kin())).j.reports.find((x) => x.name === "Rep3_Target");
+  assert.ok(e && e.lines.length === 60, "all 60 lines kept");
+});
 
 test("IP addresses: each account's last few (90 days), where they are, and who shares one: Digits and Kineto only", async () => {
   const k1 = await named("Ip_One", undefined), k2 = await named("Ip_Two");
