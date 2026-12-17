@@ -69,7 +69,7 @@ const RECS_DIR = path.join(DATA_DIR, "recs");
 // [2026-12-16] DK Code Lab's programs (scores-lab.js): their own files in DATA_DIR/lab, not here.
 // (Its reports' phone notices open the admin page at CODELAB_ADMIN: Code Lab is on the test
 // site for now. The function is wrapped: notifySend comes further down.)
-const LAB = require("./scores-lab").open({ dir: path.join(DATA_DIR, "lab"), log, now: () => Date.now(), notify: (...a) => notifySend(...a), adminUrl: SITE.replace(/\/$/, "") + (process.env.CODELAB_ADMIN || "/test/admin/") });
+const LAB = require("./scores-lab").open({ dir: path.join(DATA_DIR, "lab"), log, now: () => Date.now(), notify: (...a) => notifySend(...a), adminUrl: SITE.replace(/\/$/, "") + (process.env.CODELAB_ADMIN || "/admin/") });
 function readJson(f, fallback) { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch (e) { return fallback; } }
 function writeJson(f, data) {
   const tmp = f + ".tmp";
