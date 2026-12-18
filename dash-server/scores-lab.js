@@ -398,6 +398,9 @@ function open(opts) {
     const mine = me && k.entries.find((e) => e.by === me.id);
     const out = { id: k.id, title: k.title, description: k.desc, by: who(k.by, nameOf, k.name), at: k.at, ends: k.ends || 0, open: contestOpen(k), ...(k.closed ? { closed: true } : {}), entries: live.length, ...(mine ? { mine: mine.pid } : {}) };
     if (full) {
+      // the attached program (a starter or example), as a card, only while it's still listed
+      const ap = k.program && I.programs[k.program];
+      if (ap && listed(ap, nameOf)) out.program = card(ap, nameOf);
       const win = (k.winners || []).filter((pid) => live.some((e) => e.pid === pid));
       const place = (pid) => (win.indexOf(pid) < 0 ? 1e9 : win.indexOf(pid));
       out.winners = win;
@@ -407,7 +410,7 @@ function open(opts) {
   }
   // a contest's title, rules and end from a request (Digits and Kineto and the helpers only:
   // not filtered, links and all)
-  function contestIn(b, k) {
+  function contestIn(b, k, nameOf) {
     const title = b.title === undefined && k ? k.title : oneLine(b.title);
     const desc = b.description === undefined && k ? k.desc : manyLines(b.description);
     if (!title) return { error: "Give the contest a title." };
@@ -415,7 +418,16 @@ function open(opts) {
     if (chars(desc) > CONTEST_DESC_MAX) return { error: "A contest's rules are up to " + CONTEST_DESC_MAX + " characters." };
     const ends = b.ends === undefined && k ? k.ends : b.ends ? (typeof b.ends === "number" ? b.ends : Date.parse(String(b.ends))) : 0;
     if (ends && !(ends > 0)) return { error: "That end date couldn't be read." };
-    return { title, desc, ends: Math.floor(ends || 0) };
+    // an optional program to start from: it must exist and be in the lists (not hidden by its
+    // owner or a moderator); "" or null takes it off; left out keeps what was there
+    let program = k ? k.program || "" : "";
+    if (b.program !== undefined && b.program !== null && b.program !== "") {
+      const pid = String(b.program);
+      const m = ID_RE.test(pid) && I.programs[pid];
+      if (!m || !listed(m, nameOf)) return { error: "That program isn't there, or it's hidden: pick one that's in the lists." };
+      program = pid;
+    } else if (b.program === null || b.program === "") program = "";
+    return { title, desc, ends: Math.floor(ends || 0), program };
   }
 
   function writeFile(meta, zfiles) { writeWhole(fileOf(meta.id), pack(meta, zfiles)); }
@@ -935,20 +947,23 @@ function open(opts) {
       if (!staff) return fail(403, "Only Digits and Kineto and the helpers can post contests.");
       if (c === "/contest/new") {
         if (over("labcnew", pkey, LIMITS.contestDay, 86400000)) return fail(429, "That's a lot of contests for one day.");
-        const t = contestIn(b, null);
+        const t = contestIn(b, null, nameOf);
         if (t.error) return fail(400, t.error);
         const cid = newId((x) => !!K[x], 10);
-        K[cid] = { id: cid, title: t.title, desc: t.desc, by: me.id, name: me.name, at: now(), ends: t.ends, closed: false, entries: [], winners: [] };
+        K[cid] = { id: cid, title: t.title, desc: t.desc, by: me.id, name: me.name, at: now(), ends: t.ends, closed: false, entries: [], winners: [], ...(t.program ? { program: t.program } : {}) };
         saveK();
         log("CODE LAB: contest", cid, "(" + t.title + ") by", me.name);
         return ok({ contest: contestView(K[cid], me, nameOf, true) });
       }
       if (!k) return fail(404, "That contest is gone.", { gone: true });
-      // change it: { id, title, description, ends, closed }
+      // change it: { id, title, description, ends, closed, program }
       if (c === "/contest/edit") {
-        const t = contestIn(b, k);
+        const t = contestIn(b, k, nameOf);
         if (t.error) return fail(400, t.error);
-        K[k.id] = { ...k, title: t.title, desc: t.desc, ends: t.ends, closed: b.closed === undefined ? k.closed : !!b.closed };
+        // (only staff reach here, and the contest's own poster is staff: the attached program is theirs or staff's to set)
+        const next = { ...k, title: t.title, desc: t.desc, ends: t.ends, closed: b.closed === undefined ? k.closed : !!b.closed };
+        if (t.program) next.program = t.program; else delete next.program;
+        K[k.id] = next;
         saveK();
         return ok({ contest: contestView(K[k.id], me, nameOf, true) });
       }

@@ -605,6 +605,30 @@ test("comments: Tips & Thanks and Questions, one level of replies, replies can't
   assert.deepStrictEqual((await call("/api/lab/comments?id=" + p.id)).j.comments.map((x) => x.id), [tip.id]);
 });
 
+// ---------------- [2026-12-18] a contest's program ----------------
+test("contests: an attached starter program (checked on the server, shown as a card, gone when hidden)", async () => {
+  const k = await kin(), pk = await named("CProg_Player"), hk = await named("CProg_Helper");
+  assert.strictEqual((await call("/api/admin/helper", { name: "CProg_Helper", on: true }, k)).code, 200);
+  const st = (await make(hk, { title: "Starter" })).j.program, hid = (await make(hk, { title: "Secret starter", hidden: true })).j.program;
+  assert.strictEqual((await call("/api/lab/contest/new", { title: "Bad", program: st.id }, pk)).code, 403, "players can't");
+  assert.strictEqual((await call("/api/lab/contest/new", { title: "Bad", program: "nopenopenope" }, hk)).code, 400, "must exist");
+  assert.strictEqual((await call("/api/lab/contest/new", { title: "Bad", program: hid.id }, hk)).code, 400, "must be listed");
+  const r = await call("/api/lab/contest/new", { title: "With starter", program: st.id }, hk);
+  assert.strictEqual(r.code, 200, JSON.stringify(r.j));
+  const cid = r.j.contest.id;
+  assert.strictEqual(r.j.contest.program.id, st.id);
+  assert.strictEqual((await call("/api/lab/contest?id=" + cid)).j.contest.program.title, "Starter");
+  assert.strictEqual((await call("/api/lab/contest/edit", { id: cid, program: st.id }, pk)).code, 403);
+  assert.strictEqual((await call("/api/lab/contest/edit", { id: cid, program: hid.id }, hk)).code, 400);
+  assert.strictEqual((await call("/api/lab/contest/edit", { id: cid, title: "Renamed" }, hk)).j.contest.program.id, st.id, "kept when left out");
+  // hidden later: the card goes
+  assert.strictEqual((await call("/api/lab/hide", { id: st.id, hidden: true }, hk)).code, 200);
+  assert.strictEqual((await call("/api/lab/contest?id=" + cid)).j.contest.program, undefined);
+  assert.strictEqual((await call("/api/lab/hide", { id: st.id, hidden: false }, hk)).code, 200);
+  assert.strictEqual((await call("/api/lab/contest/edit", { id: cid, program: "" }, hk)).j.contest.program, undefined, "taken off");
+  await call("/api/lab/contest/delete", { id: cid }, hk);
+});
+
 // ---------------- [2026-12-16] contests ----------------
 test("contests: only Digits and Kineto and the helpers post them; people enter their own programs; winners", async () => {
   const k = await kin(), pk = await named("Contest_Player"), ok2 = await named("Contest_Other");
