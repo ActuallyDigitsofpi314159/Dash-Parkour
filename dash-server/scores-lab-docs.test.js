@@ -1,0 +1,179 @@
+"use strict";
+// Tests for DK Code Lab on the scores server (scores-lab-docs.js): node --test scores-lab-docs.test.js
+// (Their own file: a server of their own, with its own data folder.)
+const test = require("node:test");
+const assert = require("node:assert");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const crypto = require("crypto");
+
+const DIR = fs.mkdtempSync(path.join(os.tmpdir(), "dk-labdocs-test-"));
+const ADMIN_KEY = "kineto-test-key-123";
+fs.writeFileSync(path.join(DIR, "admins.json"), JSON.stringify([{ name: "kineto", hash: crypto.createHash("sha256").update(ADMIN_KEY).digest("hex") }]));
+process.env.DATA_DIR = path.join(DIR, "data");
+process.env.ADMINS_FILE = path.join(DIR, "admins.json");
+process.env.QUIET = "1";
+process.env.PARTY_ADMIN = ""; // (no party server to kick from)
+// phone notices go to a stand-in for ntfy, to see what Digits and Kineto would get
+const http = require("http");
+const NOTES = [];
+const NOTE_PORT = 20000 + ((process.pid + 7) % 20000);
+fs.writeFileSync(path.join(DIR, "notify.json"), JSON.stringify({ topic: "dk-test-notices", server: "http://127.0.0.1:" + NOTE_PORT }));
+const noteServer = http.createServer((req, res) => {
+  let s = "";
+  req.on("data", (c) => (s += c));
+  req.on("end", () => { NOTES.push({ title: req.headers.title, click: req.headers.click, body: s }); res.end("{}"); });
+});
+const S = require("./scores-server");
+const L = require("./scores-lab");
+const LAB_DIR = path.join(process.env.DATA_DIR, "lab");
+
+let base;
+test.before(async () => {
+  await new Promise((ok) => noteServer.listen(NOTE_PORT, "127.0.0.1", ok));
+  await new Promise((ok) => S.server.listen(0, "127.0.0.1", ok));
+  base = "http://127.0.0.1:" + S.server.address().port + "/scores";
+});
+test.after(() => { S.server.close(); S.admin.close(); noteServer.close(); fs.unwatchFile(process.env.ADMINS_FILE); });
+
+// a request as DKScores.call sends it; raw: a body sent as it is (not as JSON). [2026-12-17]
+// Each account comes from an address of its own (as separate people do: Code Lab's limits are
+// per address too), unless ip says which.
+const ipOfKey = (key) => "10.9." + (crypto.createHash("sha256").update(key).digest()[0]) + "." + (crypto.createHash("sha256").update(key).digest()[1]);
+async function call(p, body, key, raw, ip) {
+  if (p === "/api/name" && body && !("email" in body)) body = { ...body, email: "tester@example.com", age: true };
+  const h = { "Content-Type": "application/json", Origin: "https://digitsandkineto.com" };
+  if (key) h["X-DK-Key"] = key;
+  if (ip || key) h["CF-Connecting-IP"] = ip || ipOfKey(key);
+  const r = await fetch(base + p, body === undefined && raw === undefined ? { headers: h } : { method: "POST", headers: h, body: raw !== undefined ? raw : JSON.stringify(body) });
+  const t = await r.text();
+  let j;
+  try { j = JSON.parse(t); } catch (e) { j = { notJson: t }; }
+  return { code: r.status, j };
+}
+const PW = "test-pass-1234";
+// (an account past its first week, unless fresh: a new one gets less room, see NEW_DAYS)
+const named = async (name, fresh) => {
+  const key = (await call("/api/name", { name, pass: PW }, undefined, undefined, "10.8." + crypto.randomInt(256) + "." + crypto.randomInt(256))).j.key;
+  if (!fresh) { const p = Object.values(S.DB.players.list).find((x) => x.lc === name.toLowerCase()); p.at = Date.now() - 30 * 86400000; }
+  return key;
+};
+let kinKey = null;
+const kin = async () => kinKey || (kinKey = (await call("/api/name", { name: "Kineto", pass: ADMIN_KEY })).j.key);
+const make = (key, extra) => call("/api/lab/create", { format: "pjs", title: "My program", description: "", files: { js: "rect(10, 10, 50, 50);\n" }, ...extra }, key);
+const get = (id, key) => call("/api/lab/program?id=" + id, undefined, key);
+const save = (key, body) => call("/api/lab/save", body, key);
+const fileOf = (id) => path.join(LAB_DIR, "p", id.slice(0, 2), id + ".lab");
+const stamp = (f) => { const s = fs.statSync(f); return s.mtimeMs + ":" + crypto.createHash("sha256").update(fs.readFileSync(f)).digest("hex"); };
+const programFiles = () => fs.readdirSync(path.join(LAB_DIR, "p")).flatMap((d) => fs.readdirSync(path.join(LAB_DIR, "p", d)));
+const docs = () => call("/api/lab/docs");
+const entry = (id, key) => call("/api/lab/docs/entry?id=" + encodeURIComponent(id), undefined, key);
+const submit = (key, e, pid) => call("/api/lab/docs/submit", { entry: e, pid }, key);
+const decide = (key, sid, approve, note) => call("/api/lab/docs/decide", { sid, approve, note }, key);
+
+test("docs: the entries come from the seed, blank until a program is approved", async () => {
+  const r = await docs();
+  assert.strictEqual(r.code, 200);
+  const e = r.j.entries.find((x) => x.id === "pjs/ellipse");
+  assert.ok(e && e.lib === "pjs" && !e.doc, "ellipse is there, blank");
+  assert.ok(r.j.entries.some((x) => x.id === "pjs/pvector"), "PVector is there");
+  assert.deepStrictEqual((await call("/api/lab/docs?lib=p5")).j.entries.filter((x) => x.lib !== "p5"), []);
+  assert.strictEqual((await entry("pjs/nope")).code, 404);
+});
+
+test("docs: a submission waits for staff; approving makes it the entry's docs, with a note to its author", async () => {
+  const k = await kin(), pk = await named("Docs_Writer"), other = await named("Docs_Other"), hk = await named("Docs_Helper");
+  assert.strictEqual((await call("/api/admin/helper", { name: "Docs_Helper", on: true }, k)).code, 200);
+  const mine = (await make(pk, { title: "Documentation: ellipse", description: "ellipse(x, y, w, h)" })).j.program;
+  const theirs = (await make(other, { title: "Theirs" })).j.program;
+  const hid = (await make(pk, { title: "Secret", hidden: true })).j.program;
+  const p5p = (await make(pk, { format: "p5", title: "A p5 one" })).j.program;
+  assert.strictEqual((await submit(undefined, "pjs/ellipse", mine.id)).code, 401, "signed in");
+  assert.strictEqual((await submit(pk, "pjs/nope", mine.id)).code, 404);
+  assert.strictEqual((await submit(pk, "pjs/ellipse", theirs.id)).code, 403, "your own only");
+  assert.strictEqual((await submit(pk, "pjs/ellipse", hid.id)).code, 400, "not hidden");
+  assert.strictEqual((await submit(pk, "pjs/ellipse", p5p.id)).code, 400, "same library");
+  const r = await submit(pk, "pjs/ellipse", mine.id);
+  assert.strictEqual(r.code, 200, JSON.stringify(r.j));
+  assert.strictEqual(r.j.state, "pending");
+  assert.ok(!(await entry("pjs/ellipse")).j.entry.doc, "still blank");
+  const sid = r.j.entry.mine[0].id;
+  assert.strictEqual((await decide(pk, sid, true)).code, 403, "players can't approve");
+  assert.strictEqual((await call("/api/lab/docs/pending", undefined, pk)).code, 403);
+  assert.strictEqual((await call("/api/lab/docs/pending", undefined, hk)).j.pending[0].entryName, "ellipse");
+  assert.strictEqual((await entry("pjs/ellipse", hk)).j.entry.queue.length, 1, "staff see the queue");
+  assert.strictEqual((await entry("pjs/ellipse", pk)).j.entry.queue, undefined, "players don't");
+  const d = await decide(hk, sid, true, "Nice");
+  assert.strictEqual(d.code, 200, JSON.stringify(d.j));
+  assert.strictEqual(d.j.entry.doc.id, mine.id);
+  assert.strictEqual((await entry("pjs/ellipse")).j.entry.doc.title, "Documentation: ellipse");
+  assert.strictEqual((await decide(hk, sid, true)).code, 404, "once");
+  const notes = (await call("/api/lab/notes", undefined, pk)).j.notes;
+  assert.ok(notes.some((n) => n.kind === "docs" && n.pid === mine.id && /ellipse/.test(n.text)), "told");
+  // hidden later: blank again
+  assert.strictEqual((await call("/api/lab/hide", { id: mine.id, hidden: true }, pk)).code, 200);
+  assert.ok(!(await entry("pjs/ellipse")).j.entry.doc);
+  assert.strictEqual((await call("/api/lab/hide", { id: mine.id, hidden: false }, pk)).code, 200);
+  assert.ok((await entry("pjs/ellipse")).j.entry.doc);
+});
+
+test("docs: turned down, withdrawn, swapped, replaced; staff's own for a blank entry shows at once", async () => {
+  const k = await kin(), pk = await named("Docs_Writer2"), hk = await named("Docs_Helper2");
+  assert.strictEqual((await call("/api/admin/helper", { name: "Docs_Helper2", on: true }, k)).code, 200);
+  const a = (await make(pk, { title: "A" })).j.program, b = (await make(pk, { title: "B" })).j.program;
+  let r = await submit(pk, "pjs/rect", a.id);
+  assert.strictEqual((await decide(hk, r.j.entry.mine[0].id, false, "Add parameters")).j.entry.doc, undefined);
+  assert.strictEqual((await entry("pjs/rect", pk)).j.entry.mine[0].state, "rejected");
+  r = await submit(pk, "pjs/rect", a.id);
+  r = await submit(pk, "pjs/rect", b.id);
+  assert.strictEqual((await entry("pjs/rect", hk)).j.entry.queue.length, 1, "sending again swaps the waiting one");
+  const sid = (await entry("pjs/rect", hk)).j.entry.queue[0].id;
+  assert.strictEqual((await call("/api/lab/docs/withdraw", { sid }, await named("Docs_Stranger"))).code, 404);
+  assert.strictEqual((await call("/api/lab/docs/withdraw", { sid }, pk)).code, 200);
+  assert.strictEqual((await entry("pjs/rect", hk)).j.entry.queue.length, 0);
+  // a moderator's own, on a blank entry
+  const hp = (await make(hk, { title: "Helper's line docs" })).j.program;
+  r = await submit(hk, "pjs/line", hp.id);
+  assert.strictEqual(r.j.state, "approved");
+  assert.strictEqual(r.j.entry.doc.id, hp.id);
+  // on one that has docs, it waits, and another staff member approves it
+  const hp2 = (await make(hk, { title: "Better line docs" })).j.program;
+  assert.strictEqual((await submit(hk, "pjs/line", hp2.id)).j.state, "pending");
+  const q = (await entry("pjs/line", hk)).j.entry.queue[0].id;
+  assert.strictEqual((await decide(hk, q, true)).code, 403, "not your own");
+  assert.strictEqual((await decide(k, q, true)).j.entry.doc.id, hp2.id);
+  assert.strictEqual((await call("/api/lab/docs/clear", { entry: "pjs/line" }, pk)).code, 403);
+  assert.ok(!(await call("/api/lab/docs/clear", { entry: "pjs/line" }, hk)).j.entry.doc, "cleared");
+});
+
+test("docs: staff add, rename and remove entries; players can't; banned accounts can't submit", async () => {
+  const k = await kin(), pk = await named("Docs_Player3"), hk = await named("Docs_Helper3"), bk = await named("Docs_Banned");
+  assert.strictEqual((await call("/api/admin/helper", { name: "Docs_Helper3", on: true }, k)).code, 200);
+  assert.strictEqual((await call("/api/lab/docs/entry/new", { lib: "pjs", cat: "Math", name: "Cool thing" }, pk)).code, 403);
+  assert.strictEqual((await call("/api/lab/docs/entry/new", { lib: "ruby", cat: "Math", name: "x" }, hk)).code, 400);
+  assert.strictEqual((await call("/api/lab/docs/entry/new", { lib: "pjs", cat: "Math", name: "  " }, hk)).code, 400);
+  const r = await call("/api/lab/docs/entry/new", { lib: "html", cat: "CSS", name: "border-radius", about: "Round corners" }, hk);
+  assert.strictEqual(r.code, 200, JSON.stringify(r.j));
+  assert.strictEqual(r.j.entry.id, "html/border-radius");
+  assert.strictEqual((await call("/api/lab/docs/entry/new", { lib: "html", cat: "CSS", name: "Border radius" }, hk)).code, 400, "the same slug counts as the same entry");
+  assert.strictEqual((await call("/api/lab/docs/entry/new", { lib: "html", cat: "CSS", name: "border-radius" }, hk)).code, 400, "no twice");
+  assert.strictEqual((await call("/api/lab/docs/entry/edit", { id: "html/border-radius", about: "Rounder" }, hk)).j.entry.about, "Rounder");
+  assert.strictEqual((await call("/api/lab/docs/entry/edit", { id: "html/border-radius", about: "x" }, pk)).code, 403);
+  // a banned account: stopped before it gets here
+  const bp = (await make(bk, { title: "Mine" })).j.program;
+  assert.strictEqual((await call("/api/ban", { name: "Docs_Banned" }, k)).code, 200);
+  const s = await submit(bk, "pjs/arc", bp.id);
+  assert.ok(s.code === 403 || s.code === 401, "banned: " + s.code);
+  assert.strictEqual((await call("/api/lab/docs/entry/delete", { id: "html/border-radius" }, pk)).code, 403);
+  assert.strictEqual((await call("/api/lab/docs/entry/delete", { id: "html/border-radius" }, hk)).code, 200);
+  assert.strictEqual((await entry("html/border-radius")).code, 404);
+});
+
+test("docs: kept across a restart, and a program's code stays in its own file", async () => {
+  const f = path.join(LAB_DIR, "docs.json.gz");
+  assert.ok(fs.existsSync(f));
+  const saved = JSON.parse(require("zlib").gunzipSync(fs.readFileSync(f)));
+  assert.ok(saved.entries["pjs/ellipse"].pid, "ellipse's docs program is kept");
+  assert.ok(!JSON.stringify(saved).includes("rect(10"), "no source in docs.json.gz");
+});

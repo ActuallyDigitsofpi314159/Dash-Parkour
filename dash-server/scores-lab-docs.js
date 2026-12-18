@@ -1,0 +1,255 @@
+"use strict";
+// [2026-12-18] DK Code Lab: documentation. A list of entries (a function or an idea in
+// ProcessingJS, p5.js or HTML/CSS: ellipse, PVector, masking...), blank until someone writes a
+// Code Lab program that explains it and a moderator approves it as that entry's docs.
+//
+// Who: the account from the X-DK-Key header (playerFor, in scores-server.js), as everywhere in
+// Code Lab; banned accounts never get this far. Staff (role dev or helper) add and take away
+// entries and decide on submissions; everything is checked here, the website only asks.
+//
+// It sits in its own file so scores-lab.js stays about programs. It needs a few things from it
+// (the programs, who is who, notifications): scores-lab.js hands them in when it opens this.
+//
+// Storage (DATA_DIR/lab/docs.json.gz, small, written when something changes):
+//   { entries: { "pjs/ellipse": { id, lib, cat, name, about, pid?, appr?: { by, at, sid? }, prev?: [pid] } },
+//     subs: { sid: { id, entry, pid, by, name, at, state: "pending"|"approved"|"rejected"|"withdrawn",
+//                    decided?: { by, name, at }, note? } } }
+// A program's source is never copied here: an entry only knows the program's id (its code stays
+// in its own file, as every program's does). The first time (no file yet), the entries are read
+// from lab-docs-seed.json: [{ lib, cat, name, about, pid? }] (made from the website's docs.txt).
+const fs = require("fs");
+const path = require("path");
+const zlib = require("zlib");
+const crypto = require("crypto");
+
+const LIBS = { pjs: "ProcessingJS", p5: "p5.js", html: "HTML and CSS" };
+const NAME_MAX = 40, CAT_MAX = 40, ABOUT_MAX = 120, NOTE_MAX = 300;
+const ENTRIES_MAX = 2000, PENDING_PER_ENTRY = 25, PENDING_PER_ACCOUNT = 10, SUBS_KEPT = 3000;
+const SUB_HOUR = 10, ENTRY_HOUR = 60;
+
+function open(o) {
+  const { dir, now, log, I, listed, card, who, noteTo } = o;
+  const FILE = path.join(dir, "docs.json.gz");
+  const save = () => {
+    const buf = zlib.gzipSync(Buffer.from(JSON.stringify(D)));
+    fs.writeFileSync(FILE + ".tmp", buf);
+    fs.renameSync(FILE + ".tmp", FILE);
+  };
+  const slug = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  const newId = (taken) => { for (;;) { const s = crypto.randomBytes(5).toString("hex"); if (!taken(s)) return s; } };
+  const cut = (s, n) => Array.from(s).slice(0, n).join("");
+
+  let D = null;
+  try { D = JSON.parse(zlib.gunzipSync(fs.readFileSync(FILE))); } catch (e) { D = null; }
+  if (!D || !D.entries) {
+    D = { entries: {}, subs: {} };
+    try {
+      const seed = JSON.parse(fs.readFileSync(path.join(__dirname, "lab-docs-seed.json"), "utf8"));
+      for (const s of seed) {
+        if (!LIBS[s.lib]) continue;
+        const id = s.lib + "/" + slug(s.name);
+        if (!slug(s.name) || D.entries[id]) continue;
+        D.entries[id] = { id, lib: s.lib, cat: cut(String(s.cat || ""), CAT_MAX), name: cut(String(s.name), NAME_MAX), about: cut(String(s.about || ""), ABOUT_MAX), ...(/^[a-z0-9]{12}$/.test(s.pid || "") ? { pid: s.pid, appr: { by: 0, at: now() } } : {}) };
+      }
+      save();
+      log("CODE LAB: documentation: " + Object.keys(D.entries).length + " entries made from the seed");
+    } catch (e) { log("CODE LAB: documentation: no seed (" + e.message + ")"); }
+  }
+
+  // the program an entry shows: its approved one, while that one is still in the lists
+  const docOf = (e, nameOf) => {
+    const m = e.pid && I().programs[e.pid];
+    return m && listed(m, nameOf) ? { ...card(m, nameOf), approved: e.appr ? e.appr.at : 0 } : null;
+  };
+  const subsOf = (eid) => Object.values(D.subs).filter((s) => s.entry === eid);
+  const pendingOf = (eid) => subsOf(eid).filter((s) => s.state === "pending");
+  function subView(s, nameOf) {
+    const m = I().programs[s.pid];
+    return { id: s.id, entry: s.entry, state: s.state, at: s.at, author: who(s.by, nameOf, s.name), program: m && listed(m, nameOf) ? card(m, nameOf) : null, ...(s.note ? { note: s.note } : {}), ...(s.decided ? { decidedBy: s.decided.name, decidedAt: s.decided.at } : {}) };
+  }
+  function entryView(e, ctx, full) {
+    const { me, nameOf, staff } = ctx;
+    const doc = docOf(e, nameOf);
+    const out = { id: e.id, lib: e.lib, cat: e.cat, name: e.name, about: e.about, ...(doc ? { doc } : {}) };
+    if (staff) out.pending = pendingOf(e.id).length;
+    if (me) {
+      const mine = subsOf(e.id).filter((s) => s.by === me.id).sort((a, z) => z.at - a.at);
+      if (mine.length) out.mine = full ? mine.slice(0, 10).map((s) => subView(s, nameOf)) : mine[0].state;
+    }
+    if (full && staff) out.queue = pendingOf(e.id).sort((a, z) => a.at - z.at).map((s) => subView(s, nameOf));
+    return out;
+  }
+  function prune() {
+    const ids = Object.keys(D.subs);
+    if (ids.length <= SUBS_KEPT) return;
+    // (decided ones go first, oldest first; a pending one stays, and so does the one an entry shows)
+    const shown = new Set(Object.values(D.entries).map((e) => e.appr && e.appr.sid));
+    const old = Object.values(D.subs).filter((s) => s.state !== "pending" && !shown.has(s.id)).sort((a, z) => a.at - z.at);
+    for (const s of old.slice(0, ids.length - SUBS_KEPT)) delete D.subs[s.id];
+  }
+  // an approval: this program is the entry's docs now (the one it had goes into prev)
+  function approve(e, s, by) {
+    const prev = (e.prev || []).filter((x) => x !== s.pid);
+    if (e.pid && e.pid !== s.pid) prev.unshift(e.pid);
+    e.pid = s.pid;
+    e.appr = { by: by.id, at: now(), sid: s.id };
+    if (prev.length) e.prev = prev.slice(0, 5); else delete e.prev;
+    s.state = "approved";
+    s.decided = { by: by.id, name: by.name, at: now() };
+    // (any other waiting submission of the same program is done too)
+    for (const x of pendingOf(e.id)) if (x.pid === s.pid && x !== s) { x.state = "withdrawn"; }
+  }
+
+  const entryIn = (b, e) => {
+    const name = b.name === undefined && e ? e.name : String(b.name == null ? "" : b.name).replace(/\s+/g, " ").trim();
+    const cat = b.cat === undefined && e ? e.cat : String(b.cat == null ? "" : b.cat).replace(/\s+/g, " ").trim();
+    const about = b.about === undefined && e ? e.about : String(b.about == null ? "" : b.about).replace(/\s+/g, " ").trim();
+    if (!name || !slug(name)) return { error: "Give the entry a name (a function or an idea)." };
+    if (Array.from(name).length > NAME_MAX) return { error: "A name is up to " + NAME_MAX + " characters." };
+    if (!cat) return { error: "Pick a category for it." };
+    if (Array.from(cat).length > CAT_MAX) return { error: "A category is up to " + CAT_MAX + " characters." };
+    if (Array.from(about).length > ABOUT_MAX) return { error: "The short line is up to " + ABOUT_MAX + " characters." };
+    return { name, cat, about };
+  };
+
+  // GET /api/lab/docs (every entry), /docs/entry?id=, /docs/pending (staff)
+  function get(c, url, ctx) {
+    const { ok, fail, nameOf } = ctx;
+    const staff = ctx.role === "dev" || ctx.role === "helper";
+    const c2 = { ...ctx, staff };
+    if (c === "/docs") {
+      const lib = String(url.searchParams.get("lib") || "");
+      const list = Object.values(D.entries).filter((e) => !lib || e.lib === lib);
+      return ok({ libs: LIBS, entries: list.map((e) => entryView(e, c2, false)), ...(staff ? { staff: true, pending: Object.values(D.subs).filter((s) => s.state === "pending").length } : {}) });
+    }
+    if (c === "/docs/entry") {
+      const e = D.entries[String(url.searchParams.get("id") || "")];
+      if (!e) return fail(404, "There's no documentation entry like that.", { gone: true });
+      return ok({ entry: entryView(e, c2, true), ...(staff ? { staff: true } : {}) });
+    }
+    if (c === "/docs/pending") {
+      if (!staff) return fail(403, "Only Digits and Kineto and the helpers can see what's waiting.");
+      const list = Object.values(D.subs).filter((s) => s.state === "pending").sort((a, z) => a.at - z.at).slice(0, 200);
+      return ok({ pending: list.map((s) => ({ ...subView(s, nameOf), entryName: (D.entries[s.entry] || {}).name || s.entry, lib: (D.entries[s.entry] || {}).lib })), staff: true });
+    }
+    return fail(404, "Not found.");
+  }
+
+  // POST /api/lab/docs/...: me is signed in (checked before), and not banned
+  function post(c, b, ctx) {
+    const { me, ok, fail, over, nameOf } = ctx;
+    const staff = ctx.role === "dev" || ctx.role === "helper";
+    const c2 = { ...ctx, staff };
+    const pkey = "p" + me.id;
+    const E = D.entries[String(b.entry || b.id || "")];
+
+    // send a program of yours as an entry's docs: { entry, pid }
+    if (c === "/docs/submit") {
+      if (!E) return fail(404, "There's no documentation entry like that.", { gone: true });
+      if (over("labdocsub", pkey, SUB_HOUR, 3600000)) return fail(429, "That's a lot of submissions. Wait a while.");
+      const m = /^[a-z0-9]{12}$/.test(String(b.pid || "")) && I().programs[String(b.pid)];
+      if (!m) return fail(404, "There's no program at that link (it may have been deleted).", { gone: true });
+      if (m.by !== me.id) return fail(403, "You can only send your own programs.");
+      if (m.hidden || m.mod) return fail(400, "That program is hidden: show it in the lists first, so everyone can read it.");
+      if (m.format !== E.lib) return fail(400, "That's a " + LIBS[m.format] + " program, and this entry is for " + LIBS[E.lib] + ".");
+      if (E.pid === m.id) return fail(400, "That program is already this entry's documentation.");
+      const mine = Object.values(D.subs).filter((s) => s.by === me.id && s.state === "pending");
+      // (sending again swaps your waiting one for this entry)
+      if (mine.filter((s) => s.entry !== E.id).length >= PENDING_PER_ACCOUNT) return fail(429, "You already have " + PENDING_PER_ACCOUNT + " waiting for a check. Wait for those first.");
+      if (pendingOf(E.id).length >= PENDING_PER_ENTRY) return fail(429, "This entry has a lot waiting for a check already. Try again later.");
+      for (const s of mine) if (s.entry === E.id) s.state = "withdrawn";
+      const sid = newId((x) => !!D.subs[x]);
+      const s = { id: sid, entry: E.id, pid: m.id, by: me.id, name: me.name, at: now(), state: "pending" };
+      D.subs[sid] = s;
+      // (a moderator's own, for a blank entry, is the check: it shows at once)
+      if (staff && !E.pid) approve(E, s, me);
+      prune();
+      save();
+      log("CODE LAB: documentation:", E.id, "<-", m.id, "by", me.name, s.state);
+      return ok({ entry: entryView(E, c2, true), state: s.state });
+    }
+    // take your waiting submission back: { sid }
+    if (c === "/docs/withdraw") {
+      const s = D.subs[String(b.sid || "")];
+      if (!s || s.by !== me.id || s.state !== "pending") return fail(404, "That submission isn't waiting any more.", { gone: true });
+      s.state = "withdrawn";
+      save();
+      return ok({ entry: entryView(D.entries[s.entry], c2, true) });
+    }
+
+    // the rest: Digits and Kineto and the helpers
+    if (!staff) return fail(403, "Only Digits and Kineto and the helpers can do that.");
+    // approve or turn down a submission: { sid, approve, note }
+    if (c === "/docs/decide") {
+      const s = D.subs[String(b.sid || "")];
+      if (!s || s.state !== "pending") return fail(404, "That submission isn't waiting any more.", { gone: true });
+      const e = D.entries[s.entry];
+      if (!e) return fail(404, "That entry is gone.", { gone: true });
+      // (a helper's own can't be approved by that helper; a dev may)
+      if (s.by === me.id && ctx.role !== "dev") return fail(403, "Someone else has to check your own submission.");
+      const note = String(b.note == null ? "" : b.note).replace(/\s+/g, " ").trim();
+      if (Array.from(note).length > NOTE_MAX) return fail(400, "A note is up to " + NOTE_MAX + " characters.");
+      const m = I().programs[s.pid];
+      if (b.approve) {
+        if (!m || !listed(m, nameOf)) return fail(400, "That program isn't in the lists any more (hidden or deleted), so it can't be the docs.");
+        approve(e, s, me);
+        if (note) s.note = note;
+        noteTo(s.by, { k: "docs", by: me.id, name: me.name, pid: s.pid, title: m.title, x: "Your program is now the documentation for " + e.name + "." + (note ? " " + note : "") });
+      } else {
+        s.state = "rejected";
+        s.decided = { by: me.id, name: me.name, at: now() };
+        if (note) s.note = note;
+        noteTo(s.by, { k: "docs", by: me.id, name: me.name, ...(m ? { pid: s.pid, title: m.title } : {}), x: "Your documentation for " + e.name + " wasn't used this time." + (note ? " " + note : "") + " You can send another." });
+      }
+      save();
+      log("CODE LAB: documentation:", e.id, b.approve ? "approved" : "turned down", s.pid, "by", me.name);
+      return ok({ entry: entryView(e, c2, true) });
+    }
+    // empty an entry (back to blank): { entry }
+    if (c === "/docs/clear") {
+      if (!E) return fail(404, "There's no documentation entry like that.", { gone: true });
+      delete E.pid; delete E.appr;
+      save();
+      log("CODE LAB: documentation:", E.id, "cleared by", me.name);
+      return ok({ entry: entryView(E, c2, true) });
+    }
+    if (c.startsWith("/docs/entry/")) {
+      if (over("labdocentry", pkey, ENTRY_HOUR, 3600000)) return fail(429, "Too fast. Wait a few minutes.");
+      // { lib, cat, name, about }
+      if (c === "/docs/entry/new") {
+        const lib = String(b.lib || "");
+        if (!LIBS[lib]) return fail(400, "Pick ProcessingJS, p5.js or HTML and CSS.");
+        const t = entryIn(b, null);
+        if (t.error) return fail(400, t.error);
+        const id = lib + "/" + slug(t.name);
+        if (D.entries[id]) return fail(400, "There's already an entry with that name.");
+        if (Object.keys(D.entries).length >= ENTRIES_MAX) return fail(400, "That's the most entries there can be.");
+        D.entries[id] = { id, lib, ...t };
+        save();
+        log("CODE LAB: documentation: new entry", id, "by", me.name);
+        return ok({ entry: entryView(D.entries[id], c2, true) });
+      }
+      if (!E) return fail(404, "There's no documentation entry like that.", { gone: true });
+      // { id, cat, name, about } (the id stays, whatever the name becomes)
+      if (c === "/docs/entry/edit") {
+        const t = entryIn(b, E);
+        if (t.error) return fail(400, t.error);
+        Object.assign(E, t);
+        save();
+        return ok({ entry: entryView(E, c2, true) });
+      }
+      if (c === "/docs/entry/delete") {
+        delete D.entries[E.id];
+        for (const s of subsOf(E.id)) delete D.subs[s.id];
+        save();
+        log("CODE LAB: documentation: entry", E.id, "deleted by", me.name);
+        return ok({ ok: true });
+      }
+    }
+    return fail(404, "Not found.");
+  }
+
+  return { get, post, entries: () => D.entries, subs: () => D.subs };
+}
+
+module.exports = { open, LIBS };

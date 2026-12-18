@@ -601,6 +601,8 @@ function open(opts) {
   const card = (m, nameOf) => ({ id: m.id, format: m.format, title: m.title, author: who(m.by, nameOf, m.name), at: m.at, up: m.up, votes: m.votes || 0, ...(m.th ? { thumb: m.th } : {}), ...(m.parent ? { spinoff: true } : {}), ...(m.hidden || m.mod ? { hidden: true } : {}) });
   // in the lists: not hidden (by its owner or a moderator), and its account is still there
   const listed = (m, nameOf) => !m.hidden && !m.mod && !!nameOf(m.by);
+  // [2026-12-18] documentation: the entries, and the programs people send for them (scores-lab-docs.js)
+  const DOCS = require("./scores-lab-docs").open({ dir: DIR, now, log, I: () => I, listed, card, who, noteTo });
   const hot = (m, t) => (m.votes || 0) / Math.pow(Math.max(0, t - m.at) / 3600000 + HOT_OFFSET, HOT_GRAVITY);
   // the three lists, sorted again at most every 10 seconds
   const lists = { at: 0, recent: [], votes: [], hot: [] };
@@ -829,6 +831,7 @@ function open(opts) {
       }
       // ---- [2026-12-17] your notifications (and how many are new) ----
       if (c === "/notes/count") return ok({ unseen: me ? unseen(me.id) : 0 });
+      if (c === "/docs" || c.startsWith("/docs/")) return DOCS.get(c, url, ctx);
       if (c === "/notes") {
         if (!me) return fail(401, "Sign in to your D&K account to see your notifications.");
         // ([2026-12-17] 20 at a time, newest first: ?before=ID gives the ones after it. unread:
@@ -1119,6 +1122,7 @@ function open(opts) {
     }
     // ---- your notifications: all seen now ----
     // ---- [2026-12-17] a notification clicked: { id }, or all of them: { all: true } ----
+    if (c.startsWith("/docs/")) return DOCS.post(c, b, ctx);
     if (c === "/notes/read") {
       const box = NT[me.id];
       if (box) for (const n of box.list) if (b.all || n.id === String(b.id || "")) { if (!n.r) { n.r = 1; notesDirty = true; } }
