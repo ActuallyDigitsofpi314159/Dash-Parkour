@@ -944,6 +944,65 @@ test("links to Code Lab programs stay in comments, updates and bios; other links
   assert.strictEqual(c.j.cards[p.id].title, "Linked one");
 });
 
+test("collaborators: the owner lets people edit; they edit live together and save; only the owner renames or deletes", async () => {
+  const own = await named("Collab_Owner"), pal = await named("Collab_Pal"), other = await named("Collab_Other");
+  const p = (await make(own, { title: "Team game", files: { js: "var a = 1;\n" } })).j.program;
+  const palId = (await call("/api/lab/config", undefined, pal)).j.me.id;
+  // not yet: no access
+  assert.strictEqual((await call("/api/lab/live?id=" + p.id + "&join=1", undefined, pal)).code, 403);
+  assert.strictEqual((await call("/api/lab/collab/invite", { id: p.id, name: "Collab_Owner" }, pal)).code, 403, "only the owner invites");
+  assert.strictEqual((await call("/api/lab/collab/invite", { id: p.id, name: "nobody_here_x" }, own)).code, 404);
+  let r = await call("/api/lab/collab/invite", { id: p.id, name: "collab_pal" }, own);
+  assert.strictEqual(r.code, 200, JSON.stringify(r.j));
+  assert.deepStrictEqual(r.j.program.editors.map((x) => x.name), ["Collab_Pal"]);
+  assert.strictEqual((await call("/api/lab/notes", undefined, pal)).j.notes[0].kind, "collab");
+  assert.strictEqual((await get(p.id, pal)).j.program.collab, true);
+  // both come in: the same text
+  const j1 = (await call("/api/lab/live?id=" + p.id + "&join=1", undefined, own)).j;
+  const j2 = (await call("/api/lab/live?id=" + p.id + "&join=1", undefined, pal)).j;
+  assert.strictEqual(j1.files.js, j2.files.js);
+  assert.strictEqual(j2.people.length, 2);
+  const at = j1.files.js.indexOf("1;");
+  // the pal waits for news; the owner types: it comes at once (not after 25 seconds)
+  const t0 = Date.now();
+  const wait = call("/api/lab/live?id=" + p.id + "&rev=0&pv=" + j2.pv + 99, undefined, pal);
+  await new Promise((ok) => setTimeout(ok, 150));
+  r = await call("/api/lab/live/op", { id: p.id, rev: 0, cid: "a", seq: 1, ops: [{ f: "js", p: at, i: "2" }] }, own);
+  assert.strictEqual(r.j.rev, 1, JSON.stringify(r.j));
+  const w = (await wait).j;
+  assert.ok(Date.now() - t0 < 5000, "woken by the edit");
+  assert.strictEqual(w.ops[0].ops[0].i, "2");
+  // at the same time, made on version 0: the pal deletes the "1" and types "9"
+  r = await call("/api/lab/live/op", { id: p.id, rev: 0, cid: "b", seq: 1, ops: [{ f: "js", p: at, d: 1 }, { f: "js", p: at, i: "9" }] }, pal);
+  assert.strictEqual(r.j.rev, 2, JSON.stringify(r.j));
+  const now = (await call("/api/lab/live?id=" + p.id + "&join=1", undefined, other)).code;
+  assert.strictEqual(now, 403, "not for anyone else");
+  const all = (await call("/api/lab/live?id=" + p.id + "&rev=0&pv=0", undefined, own)).j;
+  assert.deepStrictEqual(all.ops.map((x) => x.rev), [1, 2]);
+  const text = require("./scores-ot").apply(j1.files, all.ops.flatMap((x) => x.ops)).js;
+  assert.ok(text.includes("var a = 29;") || text.includes("var a = 92;"), text);
+  // sent twice: once
+  assert.strictEqual((await call("/api/lab/live/op", { id: p.id, rev: 0, cid: "b", seq: 1, ops: [{ f: "js", p: 0, i: "x" }] }, pal)).j.again, true);
+  // the pal saves: the code changes, the title and author don't
+  const v = (await get(p.id, pal)).j.program.v;
+  r = await save(pal, { id: p.id, v, files: { js: text }, title: "Pal's now" });
+  assert.strictEqual(r.code, 200, JSON.stringify(r.j));
+  const after = (await get(p.id)).j.program;
+  assert.strictEqual(after.title, "Team game");
+  assert.strictEqual(after.author.name, "Collab_Owner");
+  assert.ok(after.files.js.includes("var a = "));
+  assert.strictEqual((await call("/api/lab/live?id=" + p.id + "&rev=2&pv=0", undefined, own)).j.saved.by, "Collab_Pal");
+  // the owner's only
+  assert.strictEqual((await call("/api/lab/hide", { id: p.id, hidden: true }, pal)).code, 403);
+  assert.strictEqual((await call("/api/lab/delete", { id: p.id }, pal)).code, 403);
+  assert.strictEqual((await call("/api/lab/collab/remove", { id: p.id, uid: palId }, other)).code, 403);
+  // the pal leaves: no access
+  r = await call("/api/lab/collab/remove", { id: p.id }, pal);
+  assert.strictEqual(r.code, 200);
+  assert.strictEqual((await call("/api/lab/live/op", { id: p.id, rev: 2, cid: "b", seq: 2, ops: [{ f: "js", p: 0, i: "x" }] }, pal)).code, 403);
+  assert.strictEqual((await save(pal, { id: p.id, v: after.v, files: { js: "hi" } })).code, 403);
+});
+
 test("the filter: a word split by a space must end where a typed word ends (\"who really\" is fine)", () => {
   const F = require("./scores-filter");
   assert.strictEqual(F.words("who really"), "who really");

@@ -47,6 +47,7 @@ const path = require("path");
 const zlib = require("zlib");
 const crypto = require("crypto");
 const F = require("./scores-filter");
+const OT = require("./scores-ot"); // ([2026-12-17] live editing: merging edits made at the same time)
 
 // the formats and their files
 const FORMATS = { pjs: ["js"], p5: ["js"], html: ["html", "css", "js"] };
@@ -67,8 +68,11 @@ const LIMITS = {
   createHour: 10, createDay: 30, saveHour: 60, hideHour: 60, deleteHour: 30, voteHour: 120,
   comment10: 10, commentDay: 100, commentEditHour: 30, commentVoteHour: 120, pinHour: 60,
   reportHour: 5, reportHourStaff: 20, contestDay: 20, contestHour: 30,
-  profileHour: 20, subPostHour: 30, subNewDay: 10, subscribeHour: 60, avatarDay: 6
+  profileHour: 20, subPostHour: 30, subNewDay: 10, subscribeHour: 60, avatarDay: 6,
+  inviteHour: 20, liveOpMinute: 1200, liveCursorMinute: 900
 };
+// [2026-12-17] collaborators: people a program's owner lets edit it with them, live
+const COLLAB_MAX = 5, LIVE_LOG = 400, LIVE_WAIT = 25000, LIVE_AWAY = 45000, LIVE_IDLE = 10 * 60000;
 // [2026-12-17] Against bots: one address can make many accounts (sign-ups are limited per
 // address, 60 an hour), so the limits above (per account) are also kept per address, higher,
 // as a school's or a family's people share one. Staff aren't limited by these.
@@ -444,6 +448,7 @@ function open(opts) {
   // a program goes for good, with its comments and votes (its spin-offs stay: they keep its
   // title and author)
   function removeProgram(m, by) {
+    endRoom(m.id);
     try { fs.unlinkSync(fileOf(m.id)); } catch (e) { if (e.code !== "ENOENT") throw e; }
     try { fs.unlinkSync(cfileOf(m.id)); } catch (e) {}
     try { fs.unlinkSync(thumbOf(m.id)); } catch (e) {}
@@ -501,6 +506,67 @@ function open(opts) {
     return { id: p.id, title: p.title, name: nameOf(p.by) || p.name, ...(p.parent ? { gone: true } : {}) };
   }
   const visibleKids = (id, nameOf) => [...(kids.get(id) || [])].map((k) => I.programs[k]).filter((k) => k && listed(k, nameOf));
+  // ---- [2026-12-17] live editing. While a program with collaborators is open, its editors
+  // share a room here (in memory only): the files as they are now, the latest edits, and who's
+  // there with their cursor. Each edit says which version of the text it was made on, and is
+  // merged with the ones made since (scores-ot.js). Saving is as always (anyone in the room);
+  // a room nobody's in for 10 minutes goes, with any changes nobody saved. ----
+  const rooms = new Map(), roomMaking = new Map();
+  const canEdit = (m, me) => !!me && (m.by === me.id || !!(m.collab && m.collab[me.id]));
+  async function roomOf(m) {
+    let r = rooms.get(m.id);
+    if (r) return r;
+    if (!roomMaking.has(m.id)) roomMaking.set(m.id, readFiles(m.id).then(({ files }) => {
+      const room = { id: m.id, rev: 0, files: withHeaders(files, m.copy), log: [], people: new Map(), pv: 0, waiters: new Set(), idle: now() };
+      rooms.set(m.id, room);
+      return room;
+    }).finally(() => roomMaking.delete(m.id)));
+    return roomMaking.get(m.id);
+  }
+  function wake(room) { const w = [...room.waiters]; room.waiters.clear(); for (const f of w) f(); }
+  function endRoom(id) { const r = rooms.get(id); if (r) { rooms.delete(id); r.gone = true; wake(r); } }
+  function here(room, me, cur) {
+    const was = room.people.get(me.id);
+    const p = was || { id: me.id, color: (() => { const used = new Set([...room.people.values()].map((x) => x.color)); let c = 0; while (used.has(c)) c++; return c; })() };
+    p.at = now();
+    if (cur !== undefined) p.cur = cur;
+    room.people.set(me.id, p);
+    room.idle = now();
+    if (!was || cur !== undefined) { room.pv++; wake(room); }
+  }
+  function curIn(v, m) {
+    if (!v || typeof v !== "object" || !FORMATS[m.format].includes(v.f)) return null;
+    const r = Math.floor(Number(v.r)), c = Math.floor(Number(v.c));
+    return r >= 0 && c >= 0 && r < 1e6 && c < 1e6 ? { f: v.f, r, c } : null;
+  }
+  function roomView(room, m, rev, nameOf) {
+    const people = [...room.people.values()].map((p) => ({ ...who(p.id, nameOf), color: p.color, ...(p.cur ? { cur: p.cur } : {}) }));
+    const out = { rev: room.rev, pv: room.pv, people, v: (I.programs[m.id] || m).v, ...(room.saved ? { saved: room.saved } : {}) };
+    if (rev !== undefined && rev < room.rev) out.ops = room.log.filter((e) => e.rev > rev).map((e) => ({ rev: e.rev, by: e.by, cid: e.cid, seq: e.seq, ops: e.ops }));
+    return out;
+  }
+  // (away: gone from the room; nobody for a while: the room goes)
+  setInterval(() => {
+    for (const room of rooms.values()) {
+      let left = false;
+      for (const [k, p] of room.people) if (now() - p.at > LIVE_AWAY) { room.people.delete(k); left = true; }
+      if (left) { room.pv++; wake(room); }
+      if (!room.people.size && now() - room.idle > LIVE_IDLE && !room.waiters.size) rooms.delete(room.id);
+    }
+  }, 15000).unref();
+  // an edit's steps, as sent: checked
+  function stepsIn(v, m) {
+    if (!Array.isArray(v) || !v.length || v.length > 500) return null;
+    const out = [];
+    for (const x of v) {
+      if (!x || typeof x !== "object" || !FORMATS[m.format].includes(x.f) || !Number.isInteger(x.p) || x.p < 0) return null;
+      if (typeof x.i === "string" && x.d === undefined && x.i.length) out.push({ f: x.f, p: x.p, i: x.i });
+      else if (x.i === undefined && Number.isInteger(x.d) && x.d > 0) out.push({ f: x.f, p: x.p, d: x.d });
+      else return null;
+    }
+    return out;
+  }
+
   function view(m, files, me, nameOf) {
     const C = cfOf(m.id);
     return {
@@ -513,6 +579,9 @@ function open(opts) {
       parent: parentView(m, nameOf), origin: originView(m, nameOf), spinoffs: visibleKids(m.id, nameOf).length,
       comments: C.list.filter((c) => !c.del && nameOf(c.by)).length, ...(C.lock ? { locked: true } : {}),
       ...(me && me.id === m.by ? { mine: true } : {}),
+      // ([2026-12-17] the people who edit it with its owner; collab: you're one of them)
+      ...(m.collab ? { editors: Object.keys(m.collab).map(Number).filter((x) => nameOf(x)).map((x) => who(x, nameOf)) } : {}),
+      ...(me && m.collab && m.collab[me.id] ? { collab: true } : {}),
       ...(files ? { files: withHeaders(files, m.copy) } : {})
     };
   }
@@ -631,7 +700,8 @@ function open(opts) {
     const TOO_BIG = "That program is too big: a program's code can be up to 1 MB.";
     const GONE = "There's no program at that link (it may have been deleted).";
     if (req.method === "GET") {
-      if (over("labget", ctx.ip, 600, 60000)) return fail(429, "Too many requests. Slow down a little.");
+      // ([2026-12-17] live editing has its own limit, per account: a class at one address edits together)
+      if (c !== "/live" && over("labget", ctx.ip, 600, 60000)) return fail(429, "Too many requests. Slow down a little.");
       const id = String(url.searchParams.get("id") || "");
       // ---- what the website needs to know: the formats, the limits, the report reasons ----
       if (c === "/config") return ok({ formats: FORMAT_NAMES, max: SRC_MAX, titleMax: TITLE_MAX, descMax: DESC_MAX, commentMax: COMMENT_MAX, reasons: REPORT_REASONS, ...(me ? { me: { id: me.id, name: me.name, ...(P[me.id] && P[me.id].av ? { av: P[me.id].av } : {}) } } : {}) });
@@ -641,6 +711,36 @@ function open(opts) {
         if (!m) return fail(404, GONE, { gone: true });
         const { files } = await readFiles(id);
         return ok({ program: view(m, files, me, nameOf) });
+      }
+      // ---- [2026-12-17] live editing: ?id=&join=1 to come in (the files as they are now), then
+      // ?id=&rev=&pv= again and again: it answers when there are new edits (since rev), or
+      // someone came, left or moved their cursor (pv), or after 25 seconds anyway ----
+      if (c === "/live") {
+        const m = ID_RE.test(id) && I.programs[id];
+        if (!m) return fail(404, GONE, { gone: true });
+        if (!me) return fail(401, "Sign in to your D&K account to edit with others.");
+        if (!canEdit(m, me)) return fail(403, "You can't edit this program (anymore).", { noAccess: true });
+        if (over("lablive", "p" + me.id, 1500, 60000)) return fail(429, "Too many requests. Slow down a little.");
+        const room = await roomOf(m);
+        here(room, me);
+        // (fresh: nobody has changed it since the room was made: someone who was editing before a
+        // restart puts back what they had, see /live/op restore)
+        if (url.searchParams.get("join")) return ok({ ...roomView(room, m, undefined, nameOf), files: room.files, ...(room.rev === 0 ? { fresh: true } : {}) });
+        const rev = Math.floor(Number(url.searchParams.get("rev"))), pv = Math.floor(Number(url.searchParams.get("pv")));
+        const behind = () => rev < room.rev && (room.log.length ? room.log[0].rev <= rev + 1 : false);
+        if (!(rev >= 0) || rev > room.rev || (rev < room.rev && !behind())) return ok({ reset: true, ...roomView(room, m, undefined, nameOf), files: room.files });
+        if (rev === room.rev && !(pv < room.pv)) {
+          await new Promise((done) => {
+            const t = setTimeout(fin, LIVE_WAIT);
+            function fin() { clearTimeout(t); room.waiters.delete(fin); done(); }
+            room.waiters.add(fin);
+            res.on("close", fin);
+          });
+          if (res.destroyed || res.writableEnded) return;
+          if (room.gone || !I.programs[id] || !canEdit(I.programs[id], me)) return fail(403, "You can't edit this program (anymore).", { noAccess: true });
+          here(room, me);
+        }
+        return ok(roomView(room, m, rev, nameOf));
       }
       // ---- [2026-12-17] programs' cards by id (?ids=a,b: up to 20), for program links in text.
       // A moderator-hidden or deleted program is left out ----
@@ -745,7 +845,7 @@ function open(opts) {
     if (req.method !== "POST") return fail(404, "Not found.");
     // (signed in first: a big upload from nobody isn't read at all)
     if (!me) { res.setHeader("Connection", "close"); return fail(401, "Sign in to your D&K account to use Code Lab."); }
-    const big = c === "/create" || c === "/save" || c === "/spinoff";
+    const big = c === "/create" || c === "/save" || c === "/spinoff" || c === "/live/op";
     const got = await readBody(req, big ? BODY_MAX : c === "/avatar" ? PIC_BODY_MAX : SMALL_MAX);
     if (got.tooBig) {
       if (got.cut) res.setHeader("Connection", "close");
@@ -1135,8 +1235,75 @@ function open(opts) {
       return ok({ ok: true, text: "Reported. Digits and Kineto will take a look." });
     }
 
-    // the rest: one of your own programs
-    if (m.by !== me.id) return fail(403, "That's someone else's program. Make a spin-off to change it.", { mine: false });
+    // ---- [2026-12-17] collaborators. Leave (yourself) or take someone off (the owner): { id, uid } ----
+    if (c === "/collab/remove") {
+      const uid = Math.floor(Number(b.uid)) || me.id;
+      if (uid !== me.id && m.by !== me.id) return fail(403, "Only the program's owner can do that.");
+      if (!m.collab || !m.collab[uid]) return ok({ program: view(m, null, me, nameOf) });
+      const rest = { ...m.collab };
+      delete rest[uid];
+      const next = await setMeta(m, { collab: Object.keys(rest).length ? rest : undefined });
+      if (!next) return fail(409, "This program changed meanwhile. Open it again.", { stale: true });
+      const room = rooms.get(id);
+      if (room) { room.people.delete(uid); room.pv++; wake(room); }
+      log("CODE LAB:", me.name, uid === me.id ? "left" : "took " + (nameOf(uid) || uid) + " off", id);
+      return ok({ program: view(next, null, me, nameOf) });
+    }
+    // ---- [2026-12-17] live editing: an edit { id, rev, cid, seq, ops, cur } made on version rev
+    // of the room's text (cid: that page, seq: its count of edits), or where your cursor is now
+    // { id, cur } ----
+    if (c === "/live/op" || c === "/live/cursor") {
+      if (!canEdit(m, me)) return fail(403, "You can't edit this program (anymore).", { noAccess: true });
+      const room = rooms.get(id);
+      if (!room) return fail(409, "The live session ended. Opening it again…", { reset: true });
+      const cur = curIn(b.cur, m);
+      if (c === "/live/cursor") {
+        if (over("labcur", pkey, LIMITS.liveCursorMinute, 60000)) return ok({ ok: true }); // (too fast: skipped)
+        here(room, me, cur);
+        return ok({ ok: true });
+      }
+      if (over("labop", pkey, LIMITS.liveOpMinute, 60000)) return fail(429, "That's a lot of changes at once. Wait a moment.");
+      const cid = String(b.cid || "").slice(0, 40), seq = Math.floor(Number(b.seq));
+      if (room.log.some((e) => e.cid === cid && e.seq === seq)) return ok({ rev: room.rev, again: true }); // (sent twice)
+      // ([2026-12-17] restore: the code someone had when the room went (a restart), only into a
+      // room nobody has changed yet: the first one back wins, the others take theirs)
+      if (b.restore && room.rev !== 0) return fail(409, "Someone else put the code back first.", { reset: true });
+      let steps = stepsIn(b.ops, m);
+      const base = Math.floor(Number(b.rev));
+      if (!steps || !(base >= 0) || base > room.rev) return fail(400, "That change couldn't be read.", { reset: true });
+      if (base < room.rev && !(room.log.length && room.log[0].rev <= base + 1)) return fail(409, "Out of step with the others. Opening it again…", { reset: true });
+      for (const e of room.log) if (e.rev > base) steps = OT.xf(steps, e.ops, false)[0];
+      const files = steps.length ? OT.apply(room.files, steps) : room.files;
+      if (!files) return fail(409, "Out of step with the others. Opening it again…", { reset: true });
+      let size = 0;
+      for (const k of Object.keys(files)) size += Buffer.byteLength(files[k], "utf8");
+      if (size > SRC_MAX + 4096) return fail(413, TOO_BIG, { tooBig: true, max: SRC_MAX });
+      room.files = files;
+      room.rev++;
+      room.log.push({ rev: room.rev, by: me.id, cid, seq, ops: steps });
+      if (room.log.length > LIVE_LOG) room.log.splice(0, room.log.length - LIVE_LOG);
+      here(room, me, cur || undefined);
+      wake(room);
+      return ok({ rev: room.rev });
+    }
+
+    // the rest: one of your own programs ([2026-12-17] or one you edit with its owner: saving)
+    if (m.by !== me.id && !(c === "/save" && canEdit(m, me))) return fail(403, "That's someone else's program. Make a spin-off to change it.", { mine: false });
+
+    // ---- [2026-12-17] let someone edit it with you: { id, name } (their username) ----
+    if (c === "/collab/invite") {
+      if (over("labinvite", pkey, LIMITS.inviteHour, 3600000)) return fail(429, "That's a lot of invites. Wait a while.");
+      const uid = idOfName(oneLine(b.name).toLowerCase());
+      if (!uid || !nameOf(uid)) return fail(404, "There's no D&K account with that name.");
+      if (uid === me.id) return fail(400, "It's your program already.");
+      if (m.collab && m.collab[uid]) return ok({ program: view(m, null, me, nameOf), already: true });
+      if (Object.keys(m.collab || {}).length >= COLLAB_MAX) return fail(400, "That's " + COLLAB_MAX + " people already, the most for a program.");
+      const next = await setMeta(m, { collab: { ...(m.collab || {}), [uid]: now() } });
+      if (!next) return fail(409, "This program changed meanwhile. Open it again.", { stale: true });
+      noteTo(uid, { k: "collab", by: me.id, name: me.name, pid: id, title: m.title });
+      log("CODE LAB:", me.name, "let", nameOf(uid), "edit", id);
+      return ok({ program: view(next, null, me, nameOf) });
+    }
     if (busy.has(id)) return fail(409, "Still saving the last change. Try again in a moment.", { busy: true });
 
     // ---- save: { id, v, files, title, description } (each left out stays as it is). v: the
@@ -1157,9 +1324,13 @@ function open(opts) {
       if (cv.error) return fail(400, cv.error);
       const th = thumbIn(b.thumb);
       if (th.error) return fail(400, th.error);
-      const next = { ...m, ...(t.title !== undefined ? { title: t.title } : {}), ...(t.desc !== undefined ? { desc: t.desc } : {}), name: me.name };
+      // ([2026-12-17] a collaborator saves the code (and canvas, thumbnail) only: the title,
+      // description and author stay the owner's)
+      const owner = m.by === me.id;
+      if (!owner) { delete t.title; delete t.desc; delete t.raw; }
+      const next = { ...m, ...(t.title !== undefined ? { title: t.title } : {}), ...(t.desc !== undefined ? { desc: t.desc } : {}), name: owner ? me.name : m.name };
       delete next.votes;
-      if (t.raw) next.raw = t.raw; else delete next.raw;
+      if (owner) { if (t.raw) next.raw = t.raw; else delete next.raw; }
       if (cv.canvas) next.canvas = cv.canvas; else delete next.canvas;
       const filesChange = fi && sha(fi.files) !== m.h;
       if (!filesChange && !th.buf && next.title === m.title && next.desc === m.desc && JSON.stringify(next.raw) === JSON.stringify(m.raw) && next.name === m.name && JSON.stringify(next.canvas) === JSON.stringify(m.canvas)) {
@@ -1171,7 +1342,7 @@ function open(opts) {
         let zfiles;
         if (filesChange) {
           zfiles = await squeeze(Buffer.from(JSON.stringify(fi.files)));
-          if (zfiles.length > m.zs && (usedBy.get(me.id) || 0) - m.zs + zfiles.length > spaceMax) return fail(403, SPACE_TEXT, { full: true });
+          if (zfiles.length > m.zs && (usedBy.get(m.by) || 0) - m.zs + zfiles.length > (owner ? spaceMax : ACCOUNT_MAX)) return fail(403, owner ? SPACE_TEXT : "The program's owner has used all of their Code Lab space.", { full: true });
           next.size = fi.size;
           next.h = sha(fi.files);
         } else zfiles = (await readFiles(id)).zfiles;
@@ -1184,6 +1355,9 @@ function open(opts) {
         keep(next, m.zs);
         if (next.title !== m.title) lists.at = 0;
       } finally { busy.delete(id); }
+      // ([2026-12-17] the others editing it live hear it was saved, and get the new version)
+      const room = rooms.get(id);
+      if (room) { room.saved = { v: I.programs[id].v, by: me.name, at: now() }; room.pv++; wake(room); }
       return ok({ program: view(I.programs[id], null, me, nameOf) });
     }
 
