@@ -102,6 +102,6 @@ Treat these as fixed. Don't change them without asking.
 - **Guidelines:** no politics and no preaching or pushing religion (a program about a holiday or a culture is fine); "Politics or religion" is a report reason.
 - **Profile pictures:** a 256 × 256 JPEG (at most 60 KB) the browser crops to a square; a moderator approves or rejects it in the admin page's Code Lab tab before anyone sees it (`lab/av/new/ID.jpg` waiting, `lab/av/ID.jpg` approved). The owner is told which. 6 uploads a day. No photos of real people.
 - **Pictures and sounds (getImage, getSound):** Code Lab's own, made in `codelab/media.js` (pictures drawn on a canvas, sounds made with Web Audio), so programs download nothing. Khan Academy's names give the closest of ours, and the console says which. The editor shows a picker when you click inside the quotes of getImage("...") or getSound("..."). Adding one is a line in media.js.
-- **Number sliders:** clicking a number in the editor shows a slider that changes it (and the running program) as it moves.
+- **Number scrubbing:** clicking a number in the editor puts two small arrows over it; dragging them left or right changes it (and the running program). Nothing else appears.
 - **Error Guy** doesn't warn that a variable is declared twice when both are `for (var i ...)` loops.
 - **The chat filter** reads a word split by a space as one only when it ends where a typed word ends, so "who really" is no longer "wh0re" (`scores-filter.js`, `assets/dk-multiplayer.js`).
