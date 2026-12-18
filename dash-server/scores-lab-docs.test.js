@@ -75,8 +75,8 @@ const decide = (key, sid, approve, note) => call("/api/lab/docs/decide", { sid, 
 test("docs: the entries come from the seed, blank until a program is approved", async () => {
   const r = await docs();
   assert.strictEqual(r.code, 200);
-  const e = r.j.entries.find((x) => x.id === "pjs/ellipse");
-  assert.ok(e && e.lib === "pjs" && !e.doc, "ellipse is there, blank");
+  const e = r.j.entries.find((x) => x.id === "pjs/translate");
+  assert.ok(e && e.lib === "pjs" && !e.doc, "translate is there, blank");
   assert.ok(r.j.entries.some((x) => x.id === "pjs/pvector"), "PVector is there");
   assert.deepStrictEqual((await call("/api/lab/docs?lib=p5")).j.entries.filter((x) => x.lib !== "p5"), []);
   assert.strictEqual((await entry("pjs/nope")).code, 404);
@@ -89,33 +89,33 @@ test("docs: a submission waits for staff; approving makes it the entry's docs, w
   const theirs = (await make(other, { title: "Theirs" })).j.program;
   const hid = (await make(pk, { title: "Secret", hidden: true })).j.program;
   const p5p = (await make(pk, { format: "p5", title: "A p5 one" })).j.program;
-  assert.strictEqual((await submit(undefined, "pjs/ellipse", mine.id)).code, 401, "signed in");
+  assert.strictEqual((await submit(undefined, "pjs/translate", mine.id)).code, 401, "signed in");
   assert.strictEqual((await submit(pk, "pjs/nope", mine.id)).code, 404);
-  assert.strictEqual((await submit(pk, "pjs/ellipse", theirs.id)).code, 403, "your own only");
-  assert.strictEqual((await submit(pk, "pjs/ellipse", hid.id)).code, 400, "not hidden");
-  assert.strictEqual((await submit(pk, "pjs/ellipse", p5p.id)).code, 400, "same library");
-  const r = await submit(pk, "pjs/ellipse", mine.id);
+  assert.strictEqual((await submit(pk, "pjs/translate", theirs.id)).code, 403, "your own only");
+  assert.strictEqual((await submit(pk, "pjs/translate", hid.id)).code, 400, "not hidden");
+  assert.strictEqual((await submit(pk, "pjs/translate", p5p.id)).code, 400, "same library");
+  const r = await submit(pk, "pjs/translate", mine.id);
   assert.strictEqual(r.code, 200, JSON.stringify(r.j));
   assert.strictEqual(r.j.state, "pending");
-  assert.ok(!(await entry("pjs/ellipse")).j.entry.doc, "still blank");
+  assert.ok(!(await entry("pjs/translate")).j.entry.doc, "still blank");
   const sid = r.j.entry.mine[0].id;
   assert.strictEqual((await decide(pk, sid, true)).code, 403, "players can't approve");
   assert.strictEqual((await call("/api/lab/docs/pending", undefined, pk)).code, 403);
-  assert.strictEqual((await call("/api/lab/docs/pending", undefined, hk)).j.pending[0].entryName, "ellipse");
-  assert.strictEqual((await entry("pjs/ellipse", hk)).j.entry.queue.length, 1, "staff see the queue");
-  assert.strictEqual((await entry("pjs/ellipse", pk)).j.entry.queue, undefined, "players don't");
+  assert.strictEqual((await call("/api/lab/docs/pending", undefined, hk)).j.pending[0].entryName, "translate");
+  assert.strictEqual((await entry("pjs/translate", hk)).j.entry.queue.length, 1, "staff see the queue");
+  assert.strictEqual((await entry("pjs/translate", pk)).j.entry.queue, undefined, "players don't");
   const d = await decide(hk, sid, true, "Nice");
   assert.strictEqual(d.code, 200, JSON.stringify(d.j));
   assert.strictEqual(d.j.entry.doc.id, mine.id);
-  assert.strictEqual((await entry("pjs/ellipse")).j.entry.doc.title, "Documentation: ellipse");
+  assert.strictEqual((await entry("pjs/translate")).j.entry.doc.title, "Documentation: ellipse");
   assert.strictEqual((await decide(hk, sid, true)).code, 404, "once");
   const notes = (await call("/api/lab/notes", undefined, pk)).j.notes;
-  assert.ok(notes.some((n) => n.kind === "docs" && n.pid === mine.id && /ellipse/.test(n.text)), "told");
+  assert.ok(notes.some((n) => n.kind === "docs" && n.pid === mine.id && /translate/.test(n.text)), "told");
   // hidden later: blank again
   assert.strictEqual((await call("/api/lab/hide", { id: mine.id, hidden: true }, pk)).code, 200);
-  assert.ok(!(await entry("pjs/ellipse")).j.entry.doc);
+  assert.ok(!(await entry("pjs/translate")).j.entry.doc);
   assert.strictEqual((await call("/api/lab/hide", { id: mine.id, hidden: false }, pk)).code, 200);
-  assert.ok((await entry("pjs/ellipse")).j.entry.doc);
+  assert.ok((await entry("pjs/translate")).j.entry.doc);
 });
 
 test("docs: turned down, withdrawn, swapped, replaced; staff's own for a blank entry shows at once", async () => {
@@ -134,17 +134,17 @@ test("docs: turned down, withdrawn, swapped, replaced; staff's own for a blank e
   assert.strictEqual((await entry("pjs/rect", hk)).j.entry.queue.length, 0);
   // a moderator's own, on a blank entry
   const hp = (await make(hk, { title: "Helper's line docs" })).j.program;
-  r = await submit(hk, "pjs/line", hp.id);
+  r = await submit(hk, "pjs/scale", hp.id);
   assert.strictEqual(r.j.state, "approved");
   assert.strictEqual(r.j.entry.doc.id, hp.id);
   // on one that has docs, it waits, and another staff member approves it
   const hp2 = (await make(hk, { title: "Better line docs" })).j.program;
-  assert.strictEqual((await submit(hk, "pjs/line", hp2.id)).j.state, "pending");
-  const q = (await entry("pjs/line", hk)).j.entry.queue[0].id;
+  assert.strictEqual((await submit(hk, "pjs/scale", hp2.id)).j.state, "pending");
+  const q = (await entry("pjs/scale", hk)).j.entry.queue[0].id;
   assert.strictEqual((await decide(hk, q, true)).code, 403, "not your own");
   assert.strictEqual((await decide(k, q, true)).j.entry.doc.id, hp2.id);
-  assert.strictEqual((await call("/api/lab/docs/clear", { entry: "pjs/line" }, pk)).code, 403);
-  assert.ok(!(await call("/api/lab/docs/clear", { entry: "pjs/line" }, hk)).j.entry.doc, "cleared");
+  assert.strictEqual((await call("/api/lab/docs/clear", { entry: "pjs/scale" }, pk)).code, 403);
+  assert.ok(!(await call("/api/lab/docs/clear", { entry: "pjs/scale" }, hk)).j.entry.doc, "cleared");
 });
 
 test("docs: staff add, rename and remove entries; players can't; banned accounts can't submit", async () => {
@@ -174,6 +174,6 @@ test("docs: kept across a restart, and a program's code stays in its own file", 
   const f = path.join(LAB_DIR, "docs.json.gz");
   assert.ok(fs.existsSync(f));
   const saved = JSON.parse(require("zlib").gunzipSync(fs.readFileSync(f)));
-  assert.ok(saved.entries["pjs/ellipse"].pid, "ellipse's docs program is kept");
+  assert.ok(saved.entries["pjs/translate"].pid, "ellipse's docs program is kept");
   assert.ok(!JSON.stringify(saved).includes("rect(10"), "no source in docs.json.gz");
 });

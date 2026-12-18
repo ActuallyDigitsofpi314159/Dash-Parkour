@@ -3,43 +3,50 @@
   "lib": "pjs",
   "cat": "Drawing shapes",
   "name": "rect",
-  "about": "Rectangles and squares"
+  "about": "Rectangles and squares",
+  "pid": "ewf83j65fjcz"
  },
  {
   "lib": "pjs",
   "cat": "Drawing shapes",
   "name": "ellipse",
-  "about": "Circles and ovals"
+  "about": "Circles and ovals",
+  "pid": "pgm6z7vcz0z1"
  },
  {
   "lib": "pjs",
   "cat": "Drawing shapes",
   "name": "line",
-  "about": "A straight line"
+  "about": "A straight line",
+  "pid": "2vh3vvr1m2na"
  },
  {
   "lib": "pjs",
   "cat": "Drawing shapes",
   "name": "point",
-  "about": "One dot"
+  "about": "One dot",
+  "pid": "88a4u9vgd6gh"
  },
  {
   "lib": "pjs",
   "cat": "Drawing shapes",
   "name": "triangle",
-  "about": "Three corners"
+  "about": "Three corners",
+  "pid": "ej4a8roivdcs"
  },
  {
   "lib": "pjs",
   "cat": "Drawing shapes",
   "name": "quad",
-  "about": "Four corners"
+  "about": "Four corners",
+  "pid": "mhalr837i1co"
  },
  {
   "lib": "pjs",
   "cat": "Drawing shapes",
   "name": "arc",
-  "about": "Part of a circle"
+  "about": "Part of a circle",
+  "pid": "1jef6r82g77k"
  },
  {
   "lib": "pjs",
@@ -57,13 +64,15 @@
   "lib": "pjs",
   "cat": "Drawing shapes",
   "name": "rectMode",
-  "about": "Where a rectangle starts from"
+  "about": "Where a rectangle starts from",
+  "pid": "435967v41mpe"
  },
  {
   "lib": "pjs",
   "cat": "Drawing shapes",
   "name": "ellipseMode",
-  "about": "Where an ellipse starts from"
+  "about": "Where an ellipse starts from",
+  "pid": "7ipsdmg45mvl"
  },
  {
   "lib": "pjs",
