@@ -69,6 +69,8 @@ const RECS_DIR = path.join(DATA_DIR, "recs");
 // [2026-12-16] DK Code Lab's programs (scores-lab.js): their own files in DATA_DIR/lab, not here.
 // (Its reports' phone notices open the admin page at CODELAB_ADMIN: Code Lab is on the test
 // site for now. The function is wrapped: notifySend comes further down.)
+// [2026-12-18] the admins' chat (Digits and Kineto only): scores-admin-chat.js
+const ACHAT = require("./scores-admin-chat").open({ dir: DATA_DIR, now: () => Date.now() });
 const LAB = require("./scores-lab").open({ dir: path.join(DATA_DIR, "lab"), log, now: () => Date.now(), notify: (...a) => notifySend(...a), adminUrl: SITE.replace(/\/$/, "") + (process.env.CODELAB_ADMIN || "/admin/"),
   // ([2026-12-17] for names on Code Lab: DEV and HELPER, and the devs' own looks; profiles by username)
   infoOf: (id) => { const p = DB.players.list[id]; return p ? { role: roleOf(p) || undefined, dev: p.dev || undefined } : null; },
@@ -1701,6 +1703,17 @@ async function handle(req, res) {
   if (p0.startsWith("/api/admin/")) {
     const c = p0.slice(10); // "/me", "/pending"...
     if (c === "/me") return ok({ player: pub(me), role });
+    // [2026-12-18] the admins' chat: Digits and Kineto only (role dev), checked here
+    if (c === "/chat/send" || c === "/chat/poll") {
+      const no = staffCheck("dev");
+      if (no !== null) return no;
+      if (c === "/chat/send") {
+        if (over("adminchat", "p" + me.id, 30, 10000)) return fail(429, "Slow down a little.");
+        const [code, obj] = ACHAT.send(me, b.text);
+        return code === 200 ? ok(obj) : fail(code, obj.error);
+      }
+      return ok(await ACHAT.poll(me, b.after, Number(b.wait) || 0));
+    }
     // [2026-12-16] Code Lab's reports (scores-lab.js): Digits and Kineto
     if (c.startsWith("/lab/")) {
       const no = staffCheck("dev");
