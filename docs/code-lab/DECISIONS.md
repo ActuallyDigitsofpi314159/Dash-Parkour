@@ -105,3 +105,7 @@ Treat these as fixed. Don't change them without asking.
 - **Number scrubbing:** clicking a number in the editor puts two small arrows over it; dragging them left or right changes it (and the running program). Nothing else appears.
 - **Error Guy** doesn't warn that a variable is declared twice when both are `for (var i ...)` loops.
 - **The chat filter** reads a word split by a space as one only when it ends where a typed word ends, so "who really" is no longer "wh0re" (`scores-filter.js`, `assets/dk-multiplayer.js`).
+- **Links in text (2026-12-17):** comments, subpage updates and bios keep links to Code Lab programs (`digitsandkineto.com/codelab/?p=ID`, written any common way; stored as one form), and the website shows each as the program's card (picture, title, maker: `/api/lab/cards`). Every other link is still ### (the chat filter). At most 10 a post.
+- **Notifications** are a dropdown under the bell, 20 at a time, the next ones loading as you scroll. Opening it clears the count; each one stays darker with a dot until it's clicked (or "Mark all as read"). The newest 300 are kept per account. `?notes=1` still shows them on a page.
+- **Profile pictures:** dev and helper accounts' own pictures show at once (no check). Everyone else's says it's waiting, in the edit box and under the picture on their profile.
+- **Save** works with no changes too: it takes a new thumbnail of the program as it is now. **HTML programs' thumbnails** are the page itself (its top-left corner, drawn through an SVG image of it) unless a canvas fills a good part of it.

@@ -57,6 +57,7 @@ const SRC_MAX = 1024 * 1024; // the source as typed (bytes)
 const BODY_MAX = 3 * 1024 * 1024;
 const BODY_CUT = 16 * 1024 * 1024; // (past this an upload isn't read to the end: cut off)
 const SMALL_MAX = 8192; // (every other Code Lab request)
+const PIC_BODY_MAX = 128 * 1024; // ([2026-12-17] a profile picture: up to 60 KB, as base64 in JSON)
 const TITLE_MAX = 80, DESC_MAX = 2000, COMMENT_MAX = 1000, NOTE_MAX = 500;
 const COMMENTS_MAX = 2000; // (on one program)
 const ACCOUNT_MAX = 50 * 1024 * 1024; // each account's programs together, as stored (compressed)
@@ -82,7 +83,7 @@ const LAB_MAX = Number(process.env.LAB_MAX) || 8 * 1024 * 1024 * 1024;
 const DISK_FREE_MIN = Number(process.env.LAB_DISK_FREE_MIN) || 1024 * 1024 * 1024;
 const FULL_TEXT = "Code Lab is out of room right now. Digits and Kineto have been told: try again later.";
 // [2026-12-17] profiles, subpages, notifications, canvas sizes, thumbnails
-const DISPLAY_MAX = 30, BIO_MAX = 500, SUB_TITLE_MAX = 80, SUB_POST_MAX = 2000, SUB_POSTS_MAX = 300, NOTES_MAX = 60, PINS_MAX = 2;
+const DISPLAY_MAX = 30, BIO_MAX = 500, SUB_TITLE_MAX = 80, SUB_POST_MAX = 2000, SUB_POSTS_MAX = 300, NOTES_MAX = 300, NOTES_PAGE = 20, PINS_MAX = 2;
 const CANVAS_SIZES = [400, 500, 600]; // (a ProcessingJS program's width and height, each)
 const THUMB_MAX = 60 * 1024, THUMB_SIDE = 256;
 // display names nobody can take (besides another account's username): they'd pass for staff
@@ -107,6 +108,9 @@ const MIT = "Released under the MIT license: https://opensource.org/licenses/MIT
 // ids: 12 lower-case letters and numbers for programs (unguessable: a hidden program opens
 // only by its link, and the same on any file system), 10 for comments and reports
 const ID_RE = /^[a-z0-9]{12}$/, SUB_RE = /^[a-z0-9]{10}$/;
+// [2026-12-17] a link to a Code Lab program (in comments, updates and bios: see cleanKeep)
+const PROG_LINK = /(?:https?:\/\/)?(?:www\.)?digitsandkineto\.com\/(?:test\/)?codelab\/?(?:full\.html)?\?(?:[^\s#?]*&)?p=([a-z0-9]{12})(?![a-z0-9])(?:[&#][^\s]*)?/gi;
+const PROG_URL = "https://digitsandkineto.com/codelab/?p=", PROG_LINKS_MAX = 10;
 const ID_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789";
 function newId(taken, n = 12) {
   for (;;) {
@@ -599,8 +603,24 @@ function open(opts) {
     const raw = manyLines(v);
     if (!raw) return { error: "Write something first." };
     if (chars(raw) > COMMENT_MAX) return { error: "A comment is up to " + COMMENT_MAX + " characters." };
-    const x = F.clean(raw);
+    const x = cleanKeep(raw);
     return { x, raw: x !== raw ? raw : undefined };
+  }
+  // [2026-12-17] F.clean, except that links to Code Lab programs stay (as the one address
+  // https://digitsandkineto.com/codelab/?p=ID, which the website shows as the program's card).
+  // Every other link is ### as before. The text between them is cleaned piece by piece.
+  function cleanKeep(raw) {
+    let out = "", last = 0, n = 0, m;
+    PROG_LINK.lastIndex = 0;
+    while ((m = PROG_LINK.exec(raw)) && n < PROG_LINKS_MAX) {
+      out += F.clean(raw.slice(last, m.index)) + PROG_URL + m[1].toLowerCase();
+      // (a full stop or a bracket right after the link is the sentence's, not the link's)
+      const tail = /[.,!?;:)\]'"]+$/.exec(m[0]);
+      last = m.index + m[0].length - (tail ? tail[0].length : 0);
+      PROG_LINK.lastIndex = last;
+      n++;
+    }
+    return out + F.clean(raw.slice(last));
   }
 
   // ---- the routes: /api/lab/... (scores-server.js sends them here) ----
@@ -621,6 +641,14 @@ function open(opts) {
         if (!m) return fail(404, GONE, { gone: true });
         const { files } = await readFiles(id);
         return ok({ program: view(m, files, me, nameOf) });
+      }
+      // ---- [2026-12-17] programs' cards by id (?ids=a,b: up to 20), for program links in text.
+      // A moderator-hidden or deleted program is left out ----
+      if (c === "/cards") {
+        const ids = String(url.searchParams.get("ids") || "").split(",").filter((k) => ID_RE.test(k)).slice(0, 20);
+        const cards = {};
+        for (const k of ids) { const m = I.programs[k]; if (m && !m.mod) cards[k] = card(m, nameOf); }
+        return ok({ cards });
       }
       // ---- the lists: Recent, Votes, Hot (?page=) ----
       if (c === "/list") {
@@ -691,8 +719,13 @@ function open(opts) {
       if (c === "/notes/count") return ok({ unseen: me ? unseen(me.id) : 0 });
       if (c === "/notes") {
         if (!me) return fail(401, "Sign in to your D&K account to see your notifications.");
+        // ([2026-12-17] 20 at a time, newest first: ?before=ID gives the ones after it. unread:
+        // not clicked yet. fresh: newer than when the list was last opened, for the count)
         const box = NT[me.id] || { seen: 0, list: [] };
-        return ok({ unseen: unseen(me.id), notes: box.list.map((n) => ({ id: n.id, at: n.at, kind: n.k, ...(n.q ? { q: true } : {}), from: who(n.by, nameOf, n.name), ...(n.pid ? { pid: n.pid, title: (I.programs[n.pid] || {}).title || n.title } : {}), ...(n.cid ? { cid: n.cid } : {}), ...(n.sub ? { sub: n.sub, owner: nameOf(n.owner) || "" } : {}), text: n.x, ...(n.at > box.seen ? { fresh: true } : {}) })) });
+        const before = String(url.searchParams.get("before") || "");
+        const from = before ? box.list.findIndex((n) => n.id === before) + 1 : 0;
+        const list = from > 0 || !before ? box.list.slice(from, from + NOTES_PAGE) : [];
+        return ok({ unseen: unseen(me.id), unread: box.list.filter((n) => !n.r).length, more: from + NOTES_PAGE < box.list.length && list.length > 0, notes: list.map((n) => ({ id: n.id, at: n.at, kind: n.k, ...(n.q ? { q: true } : {}), from: who(n.by, nameOf, n.name), ...(n.pid ? { pid: n.pid, title: (I.programs[n.pid] || {}).title || n.title } : {}), ...(n.cid ? { cid: n.cid } : {}), ...(n.sub ? { sub: n.sub, owner: nameOf(n.owner) || "" } : {}), text: n.x, ...(n.at > box.seen ? { fresh: true } : {}), ...(n.r ? {} : { unread: true }) })) });
       }
       // ---- a program's comments ----
       if (c === "/comments") {
@@ -713,10 +746,10 @@ function open(opts) {
     // (signed in first: a big upload from nobody isn't read at all)
     if (!me) { res.setHeader("Connection", "close"); return fail(401, "Sign in to your D&K account to use Code Lab."); }
     const big = c === "/create" || c === "/save" || c === "/spinoff";
-    const got = await readBody(req, big ? BODY_MAX : SMALL_MAX);
+    const got = await readBody(req, big ? BODY_MAX : c === "/avatar" ? PIC_BODY_MAX : SMALL_MAX);
     if (got.tooBig) {
       if (got.cut) res.setHeader("Connection", "close");
-      return fail(413, big ? TOO_BIG : "That request is too big.", { tooBig: true, max: SRC_MAX });
+      return fail(413, big ? TOO_BIG : c === "/avatar" ? "That picture is too big." : "That request is too big.", { tooBig: true, max: SRC_MAX });
     }
     if (got.gone) return;
     if (got.bad) return fail(400, "That request couldn't be read.");
@@ -853,12 +886,21 @@ function open(opts) {
       const im = thumbIn(b.image);
       if (im.error) return fail(400, im.error.replace("thumbnail", "picture").replace("250 x 250", "256 x 256"));
       if (!roomLeft()) return fail(507, FULL_TEXT, { noRoom: true });
+      // ([2026-12-17] staff's own: shown at once, no check)
+      if (staff) {
+        writeWhole(avOf(me.id), im.buf);
+        try { fs.unlinkSync(avOf(me.id, true)); } catch (e) {}
+        pr.av = now();
+        delete pr.avNew;
+        profilesDirty = true;
+        return ok({ av: pr.av, text: "Your new picture shows now." });
+      }
       writeWhole(avOf(me.id, true), im.buf);
       pr.avNew = now();
       profilesDirty = true;
       log("CODE LAB:", me.name, "sent a profile picture to check");
       notify("Code Lab: a profile picture to check", me.name + " sent a new profile picture.", ADMIN_URL + "?labavatars=1", "frame_with_picture");
-      return ok({ pending: true, text: "Sent! A moderator checks every picture first: it shows once it's approved." });
+      return ok({ pending: true, text: "Sent! Your picture is waiting for a moderator to check it: it shows once it's approved, and you'll get a notification." });
     }
     // ---- [2026-12-17] your profile: { display, bio } (each left out stays as it is) ----
     if (c === "/profile") {
@@ -876,7 +918,7 @@ function open(opts) {
       if (b.bio !== undefined) {
         const raw = manyLines(b.bio);
         if (chars(raw) > BIO_MAX) return fail(400, "A bio is up to " + BIO_MAX + " characters.");
-        const x = F.clean(raw);
+        const x = cleanKeep(raw);
         if (x) pr.bio = x; else delete pr.bio;
         if (x !== raw) pr.rawBio = raw; else delete pr.rawBio;
       }
@@ -961,6 +1003,12 @@ function open(opts) {
       return fail(404, "Not found.");
     }
     // ---- your notifications: all seen now ----
+    // ---- [2026-12-17] a notification clicked: { id }, or all of them: { all: true } ----
+    if (c === "/notes/read") {
+      const box = NT[me.id];
+      if (box) for (const n of box.list) if (b.all || n.id === String(b.id || "")) { if (!n.r) { n.r = 1; notesDirty = true; } }
+      return ok({ unread: box ? box.list.filter((n) => !n.r).length : 0 });
+    }
     if (c === "/notes/seen") {
       if (NT[me.id]) { NT[me.id].seen = now(); notesDirty = true; }
       return ok({ unseen: 0 });

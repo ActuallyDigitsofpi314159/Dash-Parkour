@@ -783,11 +783,29 @@ test("notifications: a comment on your program, a reply to your comment, a reply
   assert.strictEqual((await call("/api/lab/notes/seen", {}, owner)).code, 200);
   assert.strictEqual((await call("/api/lab/notes/count", undefined, owner)).j.unseen, 0);
   assert.strictEqual((await call("/api/lab/notes", undefined, owner)).j.notes.length, 1, "still listed");
+  // unread until clicked (seen isn't read), then read
+  let nl = (await call("/api/lab/notes", undefined, owner)).j;
+  assert.strictEqual(nl.notes[0].unread, true);
+  assert.strictEqual(nl.unread, 1);
+  assert.strictEqual((await call("/api/lab/notes/read", { id: nl.notes[0].id }, owner)).j.unread, 0);
+  assert.strictEqual((await call("/api/lab/notes", undefined, owner)).j.notes[0].unread, undefined);
+  // pages of 20: ?before= the last one
+  const staff = await kin(); // (three people: one may write 10 comments in 10 minutes)
+  for (let i = 0; i < 24; i++) { const r = await call("/api/lab/comment", { id: p.id, text: "More " + i }, [staff, helper, asker][i % 3]); assert.strictEqual(r.code, 200, i + " " + JSON.stringify(r.j)); }
+  const p1 = (await call("/api/lab/notes", undefined, owner)).j;
+  assert.strictEqual(p1.notes.length, 20);
+  assert.strictEqual(p1.more, true);
+  assert.strictEqual(p1.notes[0].text, "More 23");
+  const p2 = (await call("/api/lab/notes?before=" + p1.notes[19].id, undefined, owner)).j;
+  assert.strictEqual(p2.notes[0].text, "More 3");
+  assert.strictEqual(p2.more, false);
+  assert.strictEqual((await call("/api/lab/notes/read", { all: true }, owner)).j.unread, 0);
+  assert.deepStrictEqual((await call("/api/lab/notes?before=nothere", undefined, owner)).j.notes, []);
   assert.strictEqual((await call("/api/lab/notes")).code, 401);
   assert.strictEqual((await call("/api/lab/notes/count")).j.unseen, 0);
   // kept on disk
   S.LAB.flush();
-  assert.strictEqual(L.open({ dir: LAB_DIR, now: Date.now }).notes()[p.author.id].list.length, 1);
+  assert.strictEqual(L.open({ dir: LAB_DIR, now: Date.now }).notes()[p.author.id].list.length, 25);
 });
 
 test("subpages: one at a time, only its owner posts, subscribers hear about each post", async () => {
@@ -882,6 +900,17 @@ test("profile pictures wait for a moderator: nobody sees one until it's approved
   assert.strictEqual((await call("/api/admin/lab/avatar", { id: ownerId, action: "approve" }, g)).code, 404, "decided already");
   await call("/api/lab/avatar", { remove: true }, k);
   assert.strictEqual((await call("/api/lab/avatar?id=" + ownerId)).code, 404);
+  // a real-sized one (55 KB: it used to be refused as a request over 8 KB)
+  r = await call("/api/lab/avatar", { image: dataUrl(jpeg(256, 256, 55 * 1024)) }, k);
+  assert.strictEqual(r.code, 200, JSON.stringify(r.j));
+  assert.strictEqual(r.j.pending, true);
+  assert.strictEqual((await call("/api/lab/avatar", { image: dataUrl(jpeg(256, 256, 61 * 1024)) }, k)).code, 400, "over 60 KB");
+  // staff's own: shown at once
+  r = await call("/api/lab/avatar", { image: dataUrl(jpeg(200, 200)) }, g);
+  assert.strictEqual(r.code, 200, JSON.stringify(r.j));
+  assert.ok(r.j.av > 0);
+  const gid = (await call("/api/lab/config", undefined, g)).j.me.id;
+  assert.strictEqual((await call("/api/lab/avatar?id=" + gid)).code, 200);
 });
 
 test("search by creator (in=author): their username or display name, not titles", async () => {
@@ -896,6 +925,23 @@ test("search by creator (in=author): their username or display name, not titles"
   assert.deepStrictEqual(r.j.programs.map((x) => x.title), ["Stripes"]);
   r = await call("/api/lab/search?q=zebra");
   assert.ok(r.j.programs.some((x) => x.title === "Zebra drawing"), "titles too without in=author");
+});
+
+test("links to Code Lab programs stay in comments, updates and bios; other links are ###", async () => {
+  const k = await named("Link_Poster");
+  const p = (await make(k, { title: "Linked one" })).j.program;
+  const text = "See digitsandkineto.com/codelab/?p=" + p.id.toUpperCase() + " and https://www.digitsandkineto.com/test/codelab/?p=" + p.id + "#x, not example.com/bad or digitsandkineto.com/admin";
+  const r = await call("/api/lab/comment", { id: p.id, text }, k);
+  assert.strictEqual(r.code, 200, JSON.stringify(r.j));
+  const got = (await call("/api/lab/comments?id=" + p.id)).j.comments[0].text;
+  const u = "https://digitsandkineto.com/codelab/?p=" + p.id;
+  assert.strictEqual(got, "See " + u + " and " + u + ", not " + require("./scores-filter").clean("example.com/bad or digitsandkineto.com/admin"));
+  await call("/api/lab/profile", { bio: "My best: " + u }, k);
+  assert.strictEqual((await call("/api/lab/profile?name=Link_Poster")).j.profile.bio, "My best: " + u);
+  // the cards for them
+  const c = await call("/api/lab/cards?ids=" + p.id + ",zzzzzzzzzzzz,bad");
+  assert.deepStrictEqual(Object.keys(c.j.cards), [p.id]);
+  assert.strictEqual(c.j.cards[p.id].title, "Linked one");
 });
 
 test("the filter: a word split by a space must end where a typed word ends (\"who really\" is fine)", () => {
