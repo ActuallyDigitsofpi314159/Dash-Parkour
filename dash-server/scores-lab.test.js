@@ -821,6 +821,57 @@ test("subpages: one at a time, only its owner posts, subscribers hear about each
   assert.strictEqual((await call("/api/lab/profile?id=" + ownerId)).j.profile.sub, undefined);
 });
 
+test("subpages are programs: pick one of yours, the updates and subscribers come along, notes point at it", async () => {
+  const k = await named("Subprog_Owner"), f = await named("Subprog_Fan"), other = await named("Subprog_Other");
+  const ownerId = (await call("/api/lab/config", undefined, k)).j.me.id;
+  const a = (await make(k, { title: "My news" })).j.program, b = (await make(k, { title: "My game" })).j.program;
+  const theirs = (await make(other)).j.program;
+  assert.strictEqual((await call("/api/lab/sub/new", { pid: theirs.id }, k)).code, 404, "only your own programs");
+  let r = await call("/api/lab/sub/new", { pid: a.id }, k);
+  assert.strictEqual(r.code, 200, JSON.stringify(r.j));
+  assert.strictEqual(r.j.sub.pid, a.id);
+  assert.strictEqual(r.j.sub.title, "My news");
+  assert.strictEqual(r.j.sub.program.id, a.id);
+  await call("/api/lab/sub/subscribe", { id: ownerId, on: true }, f);
+  await call("/api/lab/sub/post", { text: "Out now" }, k);
+  const n = (await call("/api/lab/notes", undefined, f)).j.notes[0];
+  assert.strictEqual(n.kind, "sub");
+  assert.strictEqual(n.pid, a.id, "the note opens the program");
+  // another program instead: the subscribers and updates move to it
+  r = await call("/api/lab/sub/new", { pid: b.id }, k);
+  assert.strictEqual(r.j.sub.title, "My game");
+  assert.strictEqual(r.j.sub.subs, 1);
+  assert.strictEqual(r.j.sub.posts.length, 1);
+  // its program deleted: the subpage has no program (its owner picks another)
+  await call("/api/lab/delete", { id: b.id }, k);
+  const pr = (await call("/api/lab/profile?id=" + ownerId, undefined, f)).j.profile;
+  assert.strictEqual(pr.sub.program, null);
+});
+
+test("search by creator (in=author): their username or display name, not titles", async () => {
+  const k = await named("Zebra_Maker");
+  await make(k, { title: "Stripes" });
+  await call("/api/lab/profile", { display: "Stripy Person" }, k);
+  const other = await named("Someone_Else");
+  await make(other, { title: "Zebra drawing" });
+  let r = await call("/api/lab/search?q=zebra&in=author");
+  assert.deepStrictEqual(r.j.programs.map((x) => x.title), ["Stripes"]);
+  r = await call("/api/lab/search?q=stripy&in=author");
+  assert.deepStrictEqual(r.j.programs.map((x) => x.title), ["Stripes"]);
+  r = await call("/api/lab/search?q=zebra");
+  assert.ok(r.j.programs.some((x) => x.title === "Zebra drawing"), "titles too without in=author");
+});
+
+test("the filter: a word split by a space must end where a typed word ends (\"who really\" is fine)", () => {
+  const F = require("./scores-filter");
+  assert.strictEqual(F.words("who really"), "who really");
+  assert.strictEqual(F.words("who reads this"), "who reads this");
+  assert.notStrictEqual(F.words("wh ore"), "wh ore");
+  assert.notStrictEqual(F.words("fu ck"), "fu ck");
+  assert.ok(F.words("fu cking").startsWith("## ##"), "a short ending still counts");
+  assert.strictEqual(F.words("this hit"), "this hit");
+});
+
 test("against bots: a new account makes 10 programs a day with 5 MB; one address shares higher limits; nothing grows when Code Lab is out of room", async () => {
   // a new account (its first week)
   const k = await named("Fresh_One", true);

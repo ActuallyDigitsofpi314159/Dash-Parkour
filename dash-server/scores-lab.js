@@ -90,7 +90,8 @@ const RESERVED = ["digitsofpi", "digits", "kineto", "admin", "administrator", "m
 const CONTEST_TITLE_MAX = 100, CONTEST_DESC_MAX = 5000;
 // [2026-12-16] What a program can be reported for. The full list waits for the project
 // guidelines: change it here (the website asks for it, /api/lab/config).
-const REPORT_REASONS = { ai: "AI-generated", inappropriate: "Inappropriate", stolen: "Stolen or plagiarized" };
+// ([2026-12-17] controversial: politics, religion pushed on people, and the like, against the guidelines)
+const REPORT_REASONS = { ai: "AI-generated", inappropriate: "Inappropriate", controversial: "Politics or religion", stolen: "Stolen or plagiarized" };
 const REPORT_DAYS = 30; // (reports go after 30 days, as the chat reports do)
 // [2026-12-16] Hot: votes, less and less as a program gets older:
 //   hot = votes / (hours since it was made + HOT_OFFSET) ^ HOT_GRAVITY
@@ -469,8 +470,13 @@ function open(opts) {
   }
   const unseen = (id) => { const box = NT[id]; return box ? box.list.filter((n) => n.at > box.seen).length : 0; };
   // ---- subpages ----
+  // [2026-12-17] a subpage is one of its owner's programs (pid), with a little more: people
+  // subscribe to it, and its owner posts updates on it that reach them as notifications. (One
+  // from before, with no program: its posts only, until its owner picks one.)
   function subView(owner, sub, me, nameOf) {
-    return { id: sub.id, title: sub.title, at: sub.at, owner: who(owner, nameOf), posts: sub.posts.slice(-100).reverse().map((x) => ({ id: x.id, text: x.x, at: x.at })), subs: Object.keys(sub.subs || {}).length, ...(me && sub.subs && sub.subs[me.id] ? { subscribed: true } : {}), ...(me && me.id === owner ? { mine: true } : {}) };
+    const m = sub.pid ? I.programs[sub.pid] : null;
+    const prog = m && m.by === owner && (!m.mod || (me && me.id === owner)) ? m : null;
+    return { id: sub.id, title: prog ? prog.title : sub.title, ...(sub.pid ? { pid: sub.pid, program: prog ? card(prog, nameOf) : null } : {}), at: sub.at, owner: who(owner, nameOf), posts: sub.posts.slice(-100).reverse().map((x) => ({ id: x.id, text: x.x, at: x.at })), subs: Object.keys(sub.subs || {}).length, ...(me && sub.subs && sub.subs[me.id] ? { subscribed: true } : {}), ...(me && me.id === owner ? { mine: true } : {}) };
   }
   // a spin-off's parent, as it is now (or as it was, once it's deleted)
   function parentView(m, nameOf) {
@@ -527,12 +533,19 @@ function open(opts) {
     return { programs: arr.slice(pg * PAGE, pg * PAGE + PAGE).map((m) => card(m, nameOf)), page: pg, more: arr.length > pg * PAGE + PAGE };
   };
   // search: titles that match first (the whole title, then titles starting with it, then a
-  // word starting with it, then anywhere in it), then creators whose name matches; each by votes
-  function search(q, nameOf) {
+  // word starting with it, then anywhere in it), then creators whose name matches; each by votes.
+  // [2026-12-17] by: only creators (their username or display name), the closest first
+  function search(q, nameOf, by) {
     const qq = q.toLowerCase();
     const tiers = [[], [], [], [], []];
     for (const m of Object.values(I.programs)) {
       if (!listed(m, nameOf)) continue;
+      if (by) {
+        const n = (nameOf(m.by) || "").toLowerCase(), d = String((P[m.by] && P[m.by].display) || "").toLowerCase();
+        const k2 = n === qq || d === qq ? 0 : n.startsWith(qq) || d.startsWith(qq) ? 1 : n.includes(qq) || d.includes(qq) ? 2 : -1;
+        if (k2 >= 0) tiers[k2].push(m);
+        continue;
+      }
       const t = m.title.toLowerCase();
       const k = t === qq ? 0 : t.startsWith(qq) ? 1 : (" " + t).includes(" " + qq) ? 2 : t.includes(qq) ? 3 : (nameOf(m.by) || "").toLowerCase().includes(qq) ? 4 : -1;
       if (k >= 0) tiers[k].push(m);
@@ -617,7 +630,7 @@ function open(opts) {
         if (over("labfind", ctx.ip, 40, 10000)) return fail(429, "Too many searches. Slow down a little.");
         const q = oneLine(url.searchParams.get("q")).slice(0, 60);
         if (!q) return ok({ q, programs: [], page: 0, more: false });
-        return ok({ q, ...page(search(q, nameOf), url, nameOf) });
+        return ok({ q, ...page(search(q, nameOf, url.searchParams.get("in") === "author"), url, nameOf) });
       }
       // ---- a creator's programs, hidden ones too (?id= their account number). A moderator's
       // hide: only the creator sees those. An account that's gone: nothing. ----
@@ -865,6 +878,18 @@ function open(opts) {
         profilesDirty = true;
         return ok({ subscribed: !!b.on, subs: Object.keys(sub.subs).length });
       }
+      // [2026-12-17] { pid }: that program of yours becomes your subpage (an older subpage moves
+      // onto it, keeping its subscribers and updates)
+      if (c === "/sub/new" && b.pid !== undefined) {
+        const m = I.programs[String(b.pid || "")];
+        if (!m || m.by !== me.id) return fail(404, "Pick one of your own programs.");
+        if (m.mod) return fail(400, "A moderator hid that program: pick another one.");
+        if (!pr.sub && over("labsubnew", pkey, LIMITS.subNewDay, 86400000)) return fail(429, "That's a lot of subpages for one day.");
+        pr.sub = pr.sub ? { ...pr.sub, pid: m.id, title: m.title } : { id: newId(() => false, 10), pid: m.id, title: m.title, at: now(), posts: [], subs: {} };
+        P[me.id] = pr;
+        profilesDirty = true;
+        return ok({ sub: subView(me.id, pr.sub, me, nameOf) });
+      }
       if (c === "/sub/new") {
         const title = oneLine(b.title);
         if (!title) return fail(400, "Give your subpage a title.");
@@ -884,7 +909,7 @@ function open(opts) {
         if (!roomLeft()) return fail(507, FULL_TEXT, { noRoom: true });
         const x = { id: newId((k) => pr.sub.posts.some((y) => y.id === k), 10), x: ci.x, ...(ci.raw ? { raw: ci.raw } : {}), at: now() };
         pr.sub.posts = pr.sub.posts.concat(x).slice(-SUB_POSTS_MAX);
-        for (const to of Object.keys(pr.sub.subs || {})) if (nameOf(Number(to))) noteTo(Number(to), { k: "sub", by: me.id, name: me.name, owner: me.id, sub: pr.sub.title, x: ci.x.slice(0, 140) });
+        for (const to of Object.keys(pr.sub.subs || {})) if (nameOf(Number(to))) noteTo(Number(to), { k: "sub", by: me.id, name: me.name, owner: me.id, sub: pr.sub.title, ...(pr.sub.pid ? { pid: pr.sub.pid, title: pr.sub.title } : {}), x: ci.x.slice(0, 140) });
         profilesDirty = true;
         return ok({ sub: subView(me.id, pr.sub, me, nameOf) });
       }

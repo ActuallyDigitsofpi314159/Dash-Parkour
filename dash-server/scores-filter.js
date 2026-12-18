@@ -120,7 +120,11 @@ function words(s) {
       const a = m.index, b = a + m[0].length - 1;
       let spans = false;
       for (let q = a + 1; q <= b; q++) if (qstart[q]) spans = true;
-      const endsOk = S.post || b + 1 >= Q.length || qstart[b + 1];
+      // [2026-12-17] it ends where a typed word ends, or a short ending runs on ("fu cking"):
+      // "who really" had "whore" run on into "ally"
+      let e = b + 1;
+      while (e < Q.length && !qstart[e]) e++;
+      const endsOk = e === b + 1 || (S.post && /^(s|es|er|ers|ed|ing|in|y)$/.test(Q.slice(b + 1, e)));
       if (spans && qstart[a] && endsOk) for (let j = qmap[a]; j <= qmap[b]; j++) if (/\S/.test(out[j])) out[j] = "#";
       S.rx.lastIndex = a + 1;
     }
