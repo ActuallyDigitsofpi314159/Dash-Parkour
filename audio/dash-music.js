@@ -295,6 +295,58 @@
   // part(inst, events, options): vol, pan, rev (reverb send), dly (echo), layer, st, hum
   function part(inst, evs, o) { o = o || {}; o.inst = inst; o.events = evs; return o; }
   function section(barsN, parts, o) { o = o || {}; o.bars = barsN; o.parts = parts.filter(Boolean); return o; }
+  /* [HOLIDAY 2026] the Christmas versions. Each song listed here gets, in every section:
+       bells  sleigh bells on this one-bar pattern (X = accent)
+       cel    the tune (the part named 'lead') doubled up high on celesta
+       chime  a chime on the chord's root (from the bass) every this many bars
+     They are kept in section.holParts, which the engine plays in place of section.parts
+     while DashAudio.holiday is on (the game turns it on during the event). */
+  var HOLIDAY = {
+    title: { bells: 'X.x.x.x.X.x.x.x.', bv: 0.55, cel: true, chime: 2 },
+    area1: { bells: 'X.x.x.x.X.x.x.x.', bv: 0.55, cel: true, chime: 2 },
+    area2: { bells: 'X.x.x.x.X.x.x.x.', bv: 0.5, cel: true, chime: 2 },
+    area3: { bells: 'X...x...X...x...', bv: 0.5, cel: true, chime: 2 },
+    areaX: { bells: 'x.......x.......', bv: 0.3, cel: false, chime: 4 },
+    shop: { bells: '....X.......X...', bv: 0.55, cel: true, chime: 4 }
+  };
+  var HOL_MALLETS = ['glock', 'celesta', 'bell', 'musicbox', 'vibes'];
+  var HOL_BASSES = ['pbass', 'bass', 'ubass', 'sub', 'dbass', 'drone'];
+  function holidayParts(r, s, barSteps) {
+    var extra = [];
+    if (r.bells) {
+      extra.push(part('sleigh', rep(drum(r.bells), s.bars), { vol: r.bv, pan: 0.2, rev: 0.15, name: 'holSleigh' }));
+    }
+    var lead = null, low = null;
+    s.parts.forEach(function (p) {
+      if (p.name === 'lead' && !lead) lead = p;
+      if (HOL_BASSES.indexOf(p.inst) >= 0 && !low) low = p;
+    });
+    if (r.cel && lead && HOL_MALLETS.indexOf(lead.inst) < 0) {
+      var sum = 0, cnt = 0;
+      lead.events.forEach(function (e) { if (e[2]) { sum += e[2]; cnt++; } });
+      if (cnt) {
+        var sh = Math.max(0, Math.min(24, 12 * Math.round((86 - sum / cnt) / 12)));
+        var cev = lead.events.map(function (e) { return [e[0], e[1], e[2] + sh, e[3] * 0.85]; });
+        cev.len = lead.events.len;
+        extra.push(part('celesta', cev, { vol: 1.0, rev: 0.35, pan: -0.15, lite: false, layer: lead.layer, name: 'holCel' }));
+      }
+    }
+    if (r.chime && low) {
+      var every = r.chime * barSteps, L = low.events.len || s.bars * barSteps, hev = [];
+      for (var st = 0; st < s.bars * barSteps; st += every) {
+        var hit = null;
+        low.events.forEach(function (e) { if (Math.round(e[0]) === st % L && e[2] && !hit) hit = e; });
+        if (!hit) continue;
+        var m = hit[2];
+        while (m < 76) m += 12;
+        while (m > 87) m -= 12;
+        hev.push([st, barSteps, m, 0.9]);
+      }
+      hev.len = s.bars * barSteps;
+      if (hev.length) extra.push(part('bell', hev, { vol: 1.2, rev: 0.5, lite: false, name: 'holChime' }));
+    }
+    return extra;
+  }
   function song(name, def) {
     where = name;
     def.spb = def.spb || 4; def.bpb = def.bpb || 4;
@@ -303,7 +355,12 @@
       var s = def.sections[sn];
       s.len = s.bars * barSteps;
       s.name = sn;
-      s.parts.forEach(function (p, i) {
+      var all = s.parts;
+      if (HOLIDAY[name] && !s.holParts) {
+        s.holParts = s.parts.concat(holidayParts(HOLIDAY[name], s, barSteps));
+        all = s.holParts;
+      }
+      all.forEach(function (p, i) {
         var L = p.events.len || s.len;
         p.len = L < s.len && s.len % L === 0 ? L : s.len;
         if (L > s.len) warn('part ' + p.inst + ' in ' + sn + ' is longer than the section (' + L + ' > ' + s.len + ')');

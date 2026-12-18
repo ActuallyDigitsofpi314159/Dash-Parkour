@@ -488,6 +488,20 @@
       var g = gain(0, out), ns = noiseSrc(t, filt('highpass', 5500, 0.7, g));
       ns.stop(perc(g.gain, t, 0.12 * v, 0.012, 0.05));
     };
+    // [HOLIDAY 2026] sleigh bells: a quick shake of noise and a few little bells, each
+    // jingling a moment apart (the Christmas versions of the songs, see DashAudio.holiday)
+    I.sleigh = function (t, dur, m, v, out) {
+      var g = gain(0, out), ns = noiseSrc(t, filt('highpass', 6500, 0.8, g));
+      ns.stop(perc(g.gain, t, 0.07 * v, 0.006, 0.07));
+      var list = [], end = t;
+      [5100, 6350, 7600, 9050].forEach(function (f) {
+        var tt = t + Math.random() * 0.012, bg = gain(0, out);
+        var o = osc('sine', f * (1 + (Math.random() - 0.5) * 0.04), tt, bg);
+        end = Math.max(end, perc(bg.gain, tt, 0.035 * v, 0.002, 0.09 + Math.random() * 0.05));
+        list.push(o); o.start(tt);
+      });
+      stopAll(list, end);
+    };
     I.brush = function (t, dur, m, v, out) {
       var g = gain(0, out), ns = noiseSrc(t, filt('bandpass', 3200, 0.7, g));
       ns.stop(perc(g.gain, t, 0.2 * v, 0.015, 0.16));
@@ -537,7 +551,7 @@
 
     // Loudness calibration (measured): every instrument at vol 1 sits at a
     // similar level for its role, so part volumes in the songs are real mix choices.
-    var TRIM = {gtr: 0.944, cgtr: 1.82, harp: 1.622, pizz: 1.778, koto: 2.163, ubass: 0.37, flute: 0.417, chip: 1.778, brass: 1.135, horn: 0.944, strings: 1.245, stac: 1.603, trem: 1.95, choir: 1.274, ooh: 0.785, organ: 0.989, pipe: 1.429, epiano: 0.708, vibes: 0.881, glock: 1.288, celesta: 1.413, musicbox: 1.274, bell: 0.923, marimba: 1.334, bass: 1.093, pbass: 0.802, dbass: 0.793, sub: 0.462, pad: 1.396, dpad: 0.902, drone: 0.676, timp: 0.631, taiko: 0.562, kick: 0.977, snare: 1.334, clap: 4.571, hat: 2.317, ohat: 1.259, ride: 1.718, crash: 0.708, tom: 0.724, rim: 6.998, shaker: 3.02, brush: 2.317, tamb: 2.455, block: 1.161, anvil: 1.084};
+    var TRIM = {sleigh: 1, gtr: 0.944, cgtr: 1.82, harp: 1.622, pizz: 1.778, koto: 2.163, ubass: 0.37, flute: 0.417, chip: 1.778, brass: 1.135, horn: 0.944, strings: 1.245, stac: 1.603, trem: 1.95, choir: 1.274, ooh: 0.785, organ: 0.989, pipe: 1.429, epiano: 0.708, vibes: 0.881, glock: 1.288, celesta: 1.413, musicbox: 1.274, bell: 0.923, marimba: 1.334, bass: 1.093, pbass: 0.802, dbass: 0.793, sub: 0.462, pad: 1.396, dpad: 0.902, drone: 0.676, timp: 0.631, taiko: 0.562, kick: 0.977, snare: 1.334, clap: 4.571, hat: 2.317, ohat: 1.259, ride: 1.718, crash: 0.708, tom: 0.724, rim: 6.998, shaker: 3.02, brush: 2.317, tamb: 2.455, block: 1.161, anvil: 1.084};
     Object.keys(TRIM).forEach(function (name) { var f = I[name], k = TRIM[name]; if (f) I[name] = function (t, d, m, v, o, p) { return f(t, d, m, v * k, o, p); }; });
 
     E.inst = I;
@@ -748,7 +762,7 @@
         if (this.sec.enter) this.sec.enter(this);
       }
       var g = this.g, t = this.timeOf(g);
-      var parts = this.sec.parts;
+      var parts = (DA.holiday && this.sec.holParts) || this.sec.parts; // [HOLIDAY 2026] the Christmas version's extra parts
       for (var i = 0; i < parts.length; i++) {
         var part = parts[i];
         if (E.lite && part.lite === false) continue;
