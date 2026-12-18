@@ -848,6 +848,42 @@ test("subpages are programs: pick one of yours, the updates and subscribers come
   assert.strictEqual(pr.sub.program, null);
 });
 
+test("profile pictures wait for a moderator: nobody sees one until it's approved; a rejected one is gone", async () => {
+  const k = await named("Pic_Owner"), g = await kin();
+  const ownerId = (await call("/api/lab/config", undefined, k)).j.me.id;
+  assert.strictEqual((await call("/api/lab/avatar", { image: "data:image/png;base64,AAAA" }, k)).code, 400, "JPEG only");
+  assert.strictEqual((await call("/api/lab/avatar", { image: dataUrl(jpeg(400, 400)) }, k)).code, 400, "256 x 256 at most");
+  let r = await call("/api/lab/avatar", { image: dataUrl(jpeg(200, 200)) }, k);
+  assert.strictEqual(r.code, 200, JSON.stringify(r.j));
+  assert.strictEqual(r.j.pending, true);
+  assert.strictEqual((await call("/api/lab/avatar?id=" + ownerId)).code, 404, "not shown before it's approved");
+  let pr = (await call("/api/lab/profile?id=" + ownerId, undefined, k)).j.profile;
+  assert.strictEqual(pr.avPending, true);
+  assert.strictEqual(pr.av, undefined);
+  assert.strictEqual((await call("/api/lab/profile?id=" + ownerId)).j.profile.avPending, undefined, "only its owner hears it's waiting");
+  // the admin page
+  assert.strictEqual((await call("/api/admin/lab/avatars", {}, k)).code, 403, "not for players");
+  const list = (await call("/api/admin/lab/avatars", {}, g)).j.avatars;
+  const mine = list.find((x) => x.id === ownerId);
+  assert.ok(mine && mine.image.startsWith("data:image/jpeg;base64,"));
+  r = await call("/api/admin/lab/avatar", { id: ownerId, action: "approve" }, g);
+  assert.strictEqual(r.code, 200, JSON.stringify(r.j));
+  pr = (await call("/api/lab/profile?id=" + ownerId)).j.profile;
+  assert.ok(pr.av > 0, "who() carries its version");
+  const img = await call("/api/lab/avatar?id=" + ownerId + "&v=" + pr.av);
+  assert.strictEqual(img.code, 200);
+  assert.strictEqual((await call("/api/lab/notes", undefined, k)).j.notes[0].kind, "av");
+  // a second one, rejected: the first stays
+  await call("/api/lab/avatar", { image: dataUrl(jpeg(100, 100)) }, k);
+  await call("/api/admin/lab/avatar", { id: ownerId, action: "reject" }, g);
+  pr = (await call("/api/lab/profile?id=" + ownerId, undefined, k)).j.profile;
+  assert.strictEqual(pr.avPending, undefined);
+  assert.ok(pr.av > 0);
+  assert.strictEqual((await call("/api/admin/lab/avatar", { id: ownerId, action: "approve" }, g)).code, 404, "decided already");
+  await call("/api/lab/avatar", { remove: true }, k);
+  assert.strictEqual((await call("/api/lab/avatar?id=" + ownerId)).code, 404);
+});
+
 test("search by creator (in=author): their username or display name, not titles", async () => {
   const k = await named("Zebra_Maker");
   await make(k, { title: "Stripes" });

@@ -66,7 +66,7 @@ const LIMITS = {
   createHour: 10, createDay: 30, saveHour: 60, hideHour: 60, deleteHour: 30, voteHour: 120,
   comment10: 10, commentDay: 100, commentEditHour: 30, commentVoteHour: 120, pinHour: 60,
   reportHour: 5, reportHourStaff: 20, contestDay: 20, contestHour: 30,
-  profileHour: 20, subPostHour: 30, subNewDay: 10, subscribeHour: 60
+  profileHour: 20, subPostHour: 30, subNewDay: 10, subscribeHour: 60, avatarDay: 6
 };
 // [2026-12-17] Against bots: one address can make many accounts (sign-ups are limited per
 // address, 60 an hour), so the limits above (per account) are also kept per address, higher,
@@ -252,6 +252,9 @@ function open(opts) {
   const cfileOf = (id) => path.join(CDIR, id.slice(0, 2), id + ".json.gz");
   const snapOf = (rid) => path.join(RDIR, rid + ".lab");
   const TDIR = path.join(DIR, "t");
+  // [2026-12-17] profile pictures: av/ID.jpg once a moderator approved it, av/new/ID.jpg until then
+  const AVDIR = path.join(DIR, "av");
+  const avOf = (id, pending) => path.join(AVDIR, pending ? "new" : "", Math.floor(Number(id)) + ".jpg");
   // [2026-12-17] room left (see LAB_MAX): the disk is looked at every 30 seconds at most
   let diskAt = 0, diskOk = true, fullTold = 0, labMax = opts.labMax || LAB_MAX;
   function roomLeft() {
@@ -458,7 +461,7 @@ function open(opts) {
   // names have their own looks). fb: the name kept with a program or comment, for a gone account
   function who(id, nameOf, fb) {
     const i = infoOf(id) || {}, pr = P[id];
-    return { id, name: nameOf(id) || fb || "", ...(pr && pr.display ? { display: pr.display } : {}), ...(i.role ? { role: i.role } : {}), ...(i.dev ? { dev: i.dev } : {}) };
+    return { id, name: nameOf(id) || fb || "", ...(pr && pr.display ? { display: pr.display } : {}), ...(pr && pr.av ? { av: pr.av } : {}), ...(i.role ? { role: i.role } : {}), ...(i.dev ? { dev: i.dev } : {}) };
   }
   // ---- notifications ----
   function noteTo(to, n) {
@@ -611,7 +614,7 @@ function open(opts) {
       if (over("labget", ctx.ip, 600, 60000)) return fail(429, "Too many requests. Slow down a little.");
       const id = String(url.searchParams.get("id") || "");
       // ---- what the website needs to know: the formats, the limits, the report reasons ----
-      if (c === "/config") return ok({ formats: FORMAT_NAMES, max: SRC_MAX, titleMax: TITLE_MAX, descMax: DESC_MAX, commentMax: COMMENT_MAX, reasons: REPORT_REASONS, ...(me ? { me: { id: me.id, name: me.name } } : {}) });
+      if (c === "/config") return ok({ formats: FORMAT_NAMES, max: SRC_MAX, titleMax: TITLE_MAX, descMax: DESC_MAX, commentMax: COMMENT_MAX, reasons: REPORT_REASONS, ...(me ? { me: { id: me.id, name: me.name, ...(P[me.id] && P[me.id].av ? { av: P[me.id].av } : {}) } } : {}) });
       // ---- a program, with its code (anyone with its link) ----
       if (c === "/program") {
         const m = ID_RE.test(id) && I.programs[id];
@@ -665,6 +668,15 @@ function open(opts) {
         res.writeHead(200, { "Content-Type": "image/jpeg", "Content-Length": buf.length, "Cache-Control": "public, max-age=31536000, immutable", "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'" });
         return res.end(buf);
       }
+      // ---- [2026-12-17] a profile picture (approved by a moderator): ?id= (&v= its version) ----
+      if (c === "/avatar") {
+        const aid = Math.floor(Number(id));
+        let buf = null;
+        if (aid && P[aid] && P[aid].av && nameOf(aid)) try { buf = await fs.promises.readFile(avOf(aid)); } catch (e) {}
+        if (!buf) return fail(404, "No picture.");
+        res.writeHead(200, { "Content-Type": "image/jpeg", "Content-Length": buf.length, "Cache-Control": "public, max-age=31536000, immutable", "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'" });
+        return res.end(buf);
+      }
       // ---- [2026-12-17] a profile: ?name= (a username) or ?id= (an account number) ----
       if (c === "/profile") {
         const nm = String(url.searchParams.get("name") || "").toLowerCase();
@@ -673,7 +685,7 @@ function open(opts) {
         const pr = P[aid] || {};
         const pins = (pr.pins || []).map((x) => I.programs[x]).filter((x) => x && listed(x, nameOf));
         const count = Object.values(I.programs).filter((x) => x.by === aid && listed(x, nameOf)).length;
-        return ok({ profile: { ...who(aid, nameOf), bio: pr.bio || "", pins: pins.map((x) => card(x, nameOf)), programs: count, ...(pr.sub ? { sub: subView(aid, pr.sub, me, nameOf) } : {}), ...(me && me.id === aid ? { mine: true, pinIds: pr.pins || [] } : {}) } });
+        return ok({ profile: { ...who(aid, nameOf), bio: pr.bio || "", pins: pins.map((x) => card(x, nameOf)), programs: count, ...(pr.sub ? { sub: subView(aid, pr.sub, me, nameOf) } : {}), ...(me && me.id === aid && pr.avNew ? { avPending: true } : {}), ...(me && me.id === aid ? { mine: true, pinIds: pr.pins || [] } : {}) } });
       }
       // ---- [2026-12-17] your notifications (and how many are new) ----
       if (c === "/notes/count") return ok({ unseen: me ? unseen(me.id) : 0 });
@@ -825,6 +837,29 @@ function open(opts) {
       return fail(404, "Not found.");
     }
 
+    // ---- [2026-12-17] your profile picture: { image } a JPEG data: URL, up to 256 x 256 and
+    // 60 KB (the page crops and shrinks it). It waits for a moderator (the admin page's Code Lab
+    // tab) before anyone sees it; until then the old one (or none) shows. { remove: true } ----
+    if (c === "/avatar") {
+      const pr = P[me.id] || (P[me.id] = {});
+      if (b.remove) {
+        for (const pend of [false, true]) try { fs.unlinkSync(avOf(me.id, pend)); } catch (e) {}
+        delete pr.av; delete pr.avNew;
+        profilesDirty = true;
+        return ok({ ok: true });
+      }
+      if (over("labav", pkey, LIMITS.avatarDay, 86400000)) return fail(429, "That's a lot of pictures for one day. Try again tomorrow.");
+      if (!b.image) return fail(400, "Pick a picture.");
+      const im = thumbIn(b.image);
+      if (im.error) return fail(400, im.error.replace("thumbnail", "picture").replace("250 x 250", "256 x 256"));
+      if (!roomLeft()) return fail(507, FULL_TEXT, { noRoom: true });
+      writeWhole(avOf(me.id, true), im.buf);
+      pr.avNew = now();
+      profilesDirty = true;
+      log("CODE LAB:", me.name, "sent a profile picture to check");
+      notify("Code Lab: a profile picture to check", me.name + " sent a new profile picture.", ADMIN_URL + "?labavatars=1", "frame_with_picture");
+      return ok({ pending: true, text: "Sent! A moderator checks every picture first: it shows once it's approved." });
+    }
     // ---- [2026-12-17] your profile: { display, bio } (each left out stays as it is) ----
     if (c === "/profile") {
       if (over("labprof", pkey, LIMITS.profileHour, 3600000) || ipOver("labprofip", IP_LIMITS.profileHour, 3600000)) return fail(429, "That's a lot of changes. Wait a while.");
@@ -1156,6 +1191,33 @@ function open(opts) {
         comments: sortR(Object.values(R.c)).map((r) => { const C = I.programs[r.pid] ? cfOf(r.pid) : null; const x = C && C.list.find((y) => y.id === r.cid); return { ...r, now: x ? { text: x.raw || x.x, deleted: !!x.del } : null }; }),
         reasons: REPORT_REASONS
       }];
+    }
+    // [2026-12-17] profile pictures waiting for a check (as data: URLs: the admin page sends its
+    // key in a header, which an <img> can't), and the decision: approve or reject
+    if (c === "/avatars") {
+      const list = [];
+      for (const [aid, pr] of Object.entries(P)) {
+        if (!pr.avNew) continue;
+        let buf = null;
+        try { buf = fs.readFileSync(avOf(aid, true)); } catch (e) { continue; }
+        list.push({ id: Number(aid), name: nameOf(Number(aid)) || "(gone)", at: pr.avNew, had: !!pr.av, image: "data:image/jpeg;base64," + buf.toString("base64") });
+      }
+      return [200, { avatars: list.sort((x, y) => x.at - y.at).slice(0, 60) }];
+    }
+    if (c === "/avatar") {
+      const aid = Math.floor(Number(b.id)), pr = P[aid];
+      if (!pr || !pr.avNew) return [404, { error: "That picture is gone (decided already, or replaced)." }];
+      const action = String(b.action || "");
+      if (!["approve", "reject"].includes(action)) return [400, { error: "approve or reject" }];
+      if (action === "approve") {
+        try { fs.renameSync(avOf(aid, true), avOf(aid)); } catch (e) { return [409, { error: "That picture's file is gone." }]; }
+        pr.av = now();
+      } else try { fs.unlinkSync(avOf(aid, true)); } catch (e) {}
+      delete pr.avNew;
+      profilesDirty = true;
+      noteTo(aid, { k: "av", by: me.id, name: me.name, x: action === "approve" ? "Your new profile picture was approved." : "Your new profile picture wasn't approved. Pick another one that follows the guidelines." });
+      log("ADMIN", by, action === "approve" ? "approved" : "rejected", "the profile picture of", nameOf(aid) || aid);
+      return [200, { ok: true, text: action === "approve" ? "Approved: it shows now." : "Rejected: it's gone, and they got a notification." }];
     }
     // the code as it was when it was reported (to read, never run on the admin page)
     if (c === "/snapshot") {
