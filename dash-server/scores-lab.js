@@ -309,7 +309,8 @@ function open(opts) {
   //   save that changes nothing writes nothing), votes the count (from votes.json.gz)
   // days: { accountId: [day, n] }   (programs made today)
   // gone: { id: { title, name, by, at } }   (a deleted program that had spin-offs)
-  let I = { programs: {}, days: {}, gone: {} };
+  // free: { accountId: { by, at } }   [2026-12-18] accounts whose limit on new programs is lifted (staff set it, /api/admin/lab/unlimited)
+  let I = { programs: {}, days: {}, gone: {}, free: {} };
   const dayKey = (t) => { const d = new Date(t); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); };
   let V = {}; // votes: { programId: { accountId: at } }
   let dirty = false, votesDirty = false, profilesDirty = false, notesDirty = false;
@@ -328,7 +329,7 @@ function open(opts) {
   const dropKid = (m) => { const s = m.parent && kids.get(m.parent.id); if (s) { s.delete(m.id); if (!s.size) kids.delete(m.parent.id); } };
   function load() {
     const saved = readGz(INDEX_FILE, null);
-    I = { programs: (saved && saved.programs) || {}, days: (saved && saved.days) || {}, gone: (saved && saved.gone) || {} };
+    I = { programs: (saved && saved.programs) || {}, days: (saved && saved.days) || {}, gone: (saved && saved.gone) || {}, free: (saved && saved.free) || {} };
     const at = (saved && saved.at) || 0;
     // the program files are the truth: one the index missed or that changed after the index
     // was written is read back; an index entry with no file goes; a .tmp left by a crash goes
@@ -491,6 +492,7 @@ function open(opts) {
     lists.at = 0;
     log("CODE LAB: deleted", m.id, "(" + m.title + ") by", by);
   }
+  const lifted = (id) => !!(I.free && I.free[id]);
   const madeToday = (pid) => { const d = I.days[pid]; return d && d[0] === dayKey(now()) ? d[1] : 0; };
 
   // ---- what a browser sees ----
@@ -903,9 +905,10 @@ function open(opts) {
         parent = ID_RE.test(String(b.id || "")) && I.programs[String(b.id)];
         if (!parent) return fail(404, GONE, { gone: true });
       }
+      const free = lifted(me.id); // [2026-12-18] no limit on how many programs this account makes (not on space)
       const dayMax = fresh ? NEW_CREATE_DAY : LIMITS.createDay;
-      if (madeToday(me.id) >= dayMax) return fail(429, "That's " + dayMax + " new programs today, the most for a day" + (fresh ? " for a new account" : "") + ". Try again tomorrow.");
-      if (over("labmake", pkey, LIMITS.createHour, 3600000) || ipOver("labmakeip", IP_LIMITS.createHour, 3600000)) return fail(429, "That's a lot of new programs. Wait a while.");
+      if (!free && madeToday(me.id) >= dayMax) return fail(429, "That's " + dayMax + " new programs today, the most for a day" + (fresh ? " for a new account" : "") + ". Try again tomorrow.");
+      if (!free && (over("labmake", pkey, LIMITS.createHour, 3600000) || ipOver("labmakeip", IP_LIMITS.createHour, 3600000))) return fail(429, "That's a lot of new programs. Wait a while.");
       if (!roomLeft()) return fail(507, FULL_TEXT, { noRoom: true });
       const fmt = parent ? parent.format : String(b.format || "");
       if (!FORMATS[fmt]) return fail(400, "Pick ProcessingJS, p5.js or HTML.");
@@ -1438,8 +1441,19 @@ function open(opts) {
 
   // ---- the admin page's Code Lab tab (Digits and Kineto: scores-server.js checks that), as
   // /api/admin/lab/...: [code, answer] ----
-  async function admin(c, b, me, nameOf) {
+  async function admin(c, b, me, nameOf, idOf) {
     const by = me.name;
+    // [2026-12-18] accounts with no limit on new programs: { name } to look, { name, on: true|false } to change
+    if (c === "/unlimited") {
+      if (b.name !== undefined) {
+        const aid = idOf ? idOf(String(b.name)) : 0;
+        if (!aid) return [404, { error: "No account with that username." }];
+        if (b.on === false) delete I.free[aid]; else I.free[aid] = { by: me.id, at: now() };
+        dirty = true;
+        log("CODE LAB: no program limit for", nameOf(aid), "is", b.on === false ? "off" : "on", "(by", by + ")");
+      }
+      return [200, { accounts: Object.keys(I.free).map((k) => ({ id: Number(k), name: nameOf(Number(k)) || "(gone)", at: I.free[k].at })) }];
+    }
     const sortR = (list) => list.sort((x, y) => (x.state === "open" ? 0 : 1) - (y.state === "open" ? 0 : 1) || y.at - x.at).slice(0, 100);
     // the reports: on programs, and on comments (open ones first, newest first, 100 of each)
     if (c === "/reports") {

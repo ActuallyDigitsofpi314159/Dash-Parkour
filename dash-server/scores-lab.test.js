@@ -242,6 +242,30 @@ test("per account: 10 new programs an hour, 30 a day (kept on disk), 60 saves an
   assert.strictEqual(v, L.LIMITS.saveHour + 1);
 });
 
+test("no program limit: staff lift it for one account (by username), and put it back", async () => {
+  const k = await named("Lab_Free");
+  const other = await named("Lab_NotFree");
+  const kin = await call("/api/name", { name: "Kineto", pass: ADMIN_KEY });
+  const hk = kin.j.key;
+  assert.strictEqual((await call("/api/admin/lab/unlimited", { name: "Lab_Free", on: true }, k)).code, 403, "not for players");
+  assert.strictEqual((await call("/api/admin/lab/unlimited", { name: "nobody_here", on: true }, hk)).code, 404);
+  const on = await call("/api/admin/lab/unlimited", { name: "@Lab_Free", on: true }, hk);
+  assert.strictEqual(on.code, 200);
+  assert.deepStrictEqual(on.j.accounts.map((a) => a.name), ["Lab_Free"]);
+  // past the hour and the day limits
+  for (let i = 0; i < L.LIMITS.createHour + 3; i++) assert.strictEqual((await make(k, { title: "f" + i })).code, 200, "free make " + i);
+  const me = (await make(k)).j.program.author.id;
+  S.LAB.index().days[me] = [S.LAB.index().days[me][0], L.LIMITS.createDay + 5];
+  assert.strictEqual((await make(k)).code, 200, "past the day too");
+  // everyone else still has it
+  for (let i = 0; i < L.LIMITS.createHour; i++) await make(other, { title: "o" + i });
+  assert.strictEqual((await make(other)).code, 429);
+  // put back
+  const off = await call("/api/admin/lab/unlimited", { name: "Lab_Free", on: false }, hk);
+  assert.deepStrictEqual(off.j.accounts, []);
+  assert.strictEqual((await make(k)).code, 429, "the limit is back");
+});
+
 test("hiding: the owner hides and shows it; a program a moderator hid stays hidden; hidden still opens by its link", async () => {
   const k = await named("Lab_Hider");
   const p = (await make(k, { hidden: true })).j.program;

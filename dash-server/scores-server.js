@@ -1718,7 +1718,7 @@ async function handle(req, res) {
     if (c.startsWith("/lab/")) {
       const no = staffCheck("dev");
       if (no !== null) return no;
-      const [code, obj] = await LAB.admin(c.slice(4), b, me, (id) => (DB.players.list[id] || {}).name || "");
+      const [code, obj] = await LAB.admin(c.slice(4), b, me, (id) => (DB.players.list[id] || {}).name || "", (name) => { const lc = String(name).replace(/^@/, "").trim().toLowerCase(); const p = Object.values(DB.players.list).find((x) => x.lc === lc); return p ? p.id : 0; });
       return code === 200 ? ok(obj) : fail(code, obj.error || "That didn't work.", obj);
     }
     const forHelpers = c === "/pending" || c === "/run" || c === "/review" || c === "/stats"; // ([2026-12-09] /stats: only numbers)
