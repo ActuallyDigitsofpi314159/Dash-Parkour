@@ -16,7 +16,7 @@
 //                    decided?: { by, name, at }, note? } } }
 // A program's source is never copied here: an entry only knows the program's id (its code stays
 // in its own file, as every program's does). The first time (no file yet), the entries are read
-// from lab-docs-seed.json: [{ lib, cat, name, about, pid? }] (made from the website's docs.txt).
+// from scores-lab-docs-seed.js: [{ lib, cat, name, about, pid? }] (made from the website's docs.txt).
 const fs = require("fs");
 const path = require("path");
 const zlib = require("zlib");
@@ -44,7 +44,7 @@ function open(o) {
   if (!D || !D.entries) {
     D = { entries: {}, subs: {} };
     try {
-      const seed = JSON.parse(fs.readFileSync(path.join(__dirname, "lab-docs-seed.json"), "utf8"));
+      const seed = require("./scores-lab-docs-seed");
       for (const s of seed) {
         if (!LIBS[s.lib]) continue;
         const id = s.lib + "/" + slug(s.name);
