@@ -139,6 +139,21 @@ function stripHeader(kind, s, copy) {
   const hw = h.replace(/\n/g, "\r\n");
   return s.startsWith(hw) ? s.slice(hw.length) : s;
 }
+// [2026-12-18] any of our headers at the top of a file, whoever's name is in it and however it was
+// spaced (a program pasted in from another Code Lab program, or saved twice, came back with its
+// header again and got a second one on top): all taken off, the right one is put back on. Only a
+// comment of nothing but "Copyright (c) YEAR NAME" lines and our MIT line counts.
+const OWN_LINE = /^Copyright \(c\) \d{4} \w+$/;
+function stripAnyHeaders(kind, s) {
+  for (let n = 0; n < 12; n++) {
+    const m = kind === "html" ? /^\s*<!--([\s\S]*?)-->[ \t]*(?:\r?\n)?/.exec(s) : /^\s*\/\*([\s\S]*?)\*\/[ \t]*(?:\r?\n)?/.exec(s);
+    if (!m) return s;
+    const lines = m[1].split(/\r?\n/).map((l) => l.replace(/^\s*\*?\s?/, "").trim()).filter(Boolean);
+    if (!lines.includes(MIT) || !lines.every((l) => l === MIT || OWN_LINE.test(l))) return s;
+    s = s.slice(m[0].length);
+  }
+  return s;
+}
 const withHeaders = (files, copy) => { const o = {}; for (const k of Object.keys(files)) o[k] = header(k, copy) + files[k]; return o; };
 
 // ---- text in ----
@@ -155,6 +170,7 @@ function filesIn(fmt, given, ...copies) {
     let v = given[k] === undefined ? "" : given[k];
     if (typeof v !== "string") return { error: "The program's code is missing." };
     for (const c of copies) v = stripHeader(k, v, c);
+    v = stripAnyHeaders(k, v);
     files[k] = v;
     size += Buffer.byteLength(v, "utf8");
   }
