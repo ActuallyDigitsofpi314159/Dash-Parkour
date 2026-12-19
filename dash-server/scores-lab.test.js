@@ -1420,3 +1420,13 @@ test("live chat: the people editing together talk; others can't; it's kept for t
   await call("/api/lab/live/chat", { id: p.id, text: "Done!" }, o);
   assert.deepStrictEqual((await waiting).j.chat.map((m) => m.text), ["Done!"]);
 });
+
+test("text-direction overrides are taken out of display names and text (they turned what followed a name around)", async () => {
+  const k = await named("Bidi_Tester");
+  const r = await call("/api/lab/profile", { display: "Bidi\u202e\u2744\ufe0f6202" }, k);
+  assert.strictEqual(r.code, 200, JSON.stringify(r.j));
+  const pr = (await call("/api/lab/profile?name=Bidi_Tester")).j.profile;
+  assert.ok(!/[\u202a-\u202e\u2066-\u2069]/.test(pr.display), JSON.stringify(pr.display));
+  const p = (await make(k, { title: "Title\u202e reversed", description: "d\u2067x" })).j.program;
+  assert.ok(!/[\u202a-\u202e\u2066-\u2069]/.test(p.title + p.description));
+});

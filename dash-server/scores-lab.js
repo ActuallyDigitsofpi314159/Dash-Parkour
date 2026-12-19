@@ -159,8 +159,10 @@ const withHeaders = (files, copy) => { const o = {}; for (const k of Object.keys
 
 // ---- text in ----
 const chars = (s) => Array.from(s).length;
-const oneLine = (v) => String(v == null ? "" : v).replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
-const manyLines = (v) => String(v == null ? "" : v).replace(/\r\n?/g, "\n").replace(/[\u0000-\u0009\u000b-\u001f\u007f]+/g, " ").replace(/\n{3,}/g, "\n\n").trim();
+// [2026-12-19] no text-direction overrides or isolates in anyone's words (U+202A-202E, U+2066-2069): one could make the text after a name run backwards
+const BIDI = /[\u202a-\u202e\u2066-\u2069]/g;
+const oneLine = (v) => String(v == null ? "" : v).replace(BIDI, "").replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
+const manyLines = (v) => String(v == null ? "" : v).replace(BIDI, "").replace(/\r\n?/g, "\n").replace(/[\u0000-\u0009\u000b-\u001f\u007f]+/g, " ").replace(/\n{3,}/g, "\n\n").trim();
 // a program's files from a request: { files, size } or { error } or { tooBig, size }. copies:
 // the headers it may come back with (a spin-off: its parent's too)
 function filesIn(fmt, given, ...copies) {
@@ -548,7 +550,7 @@ function open(opts) {
   // names have their own looks). fb: the name kept with a program or comment, for a gone account
   function who(id, nameOf, fb) {
     const i = infoOf(id) || {}, pr = P[id];
-    return { id, name: nameOf(id) || fb || "", ...(pr && pr.display ? { display: pr.display } : {}), ...(pr && pr.av ? { av: pr.av } : {}), ...(i.role ? { role: i.role } : {}), ...(i.dev ? { dev: i.dev } : {}) };
+    return { id, name: nameOf(id) || fb || "", ...(pr && pr.display ? { display: String(pr.display).replace(BIDI, "") } : {}), ...(pr && pr.av ? { av: pr.av } : {}), ...(i.role ? { role: i.role } : {}), ...(i.dev ? { dev: i.dev } : {}) };
   }
   // ---- notifications ----
   function noteTo(to, n) {
