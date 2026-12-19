@@ -412,27 +412,48 @@ function open(opts) {
   const CONTESTS_FILE = path.join(DIR, "contests.json.gz");
   const K = readGz(CONTESTS_FILE, {});
   const saveK = () => writeGz(CONTESTS_FILE, K);
-  const contestOpen = (k) => !k.closed && (!k.ends || now() < k.ends);
+  const contestOpen = (k) => !k.closed && !k.done && (!k.ends || now() < k.ends);
+  // [2026-12-19] public contests: anyone can post one, it waits for a moderator (st: "pending", then "ok" or "rejected";
+  // the ones staff post, and every older one, are "ok"). phase: "signup" (open), "active" (sign-up closed, running), "finished" (done).
+  const ckOk = (k) => !k.st || k.st === "ok";
+  const contestPhase = (k) => (k.done ? "finished" : contestOpen(k) ? "signup" : "active");
+  const CONTEST_MAX_GOING = 3, CONTEST_UPDATES_MAX = 50, CONTEST_BRACKET_MAX = 3000, CONTEST_REWARD_MAX = 500;
   function contestView(k, me, nameOf, full) {
     const live = k.entries.filter((e) => { const m = I.programs[e.pid]; return m && listed(m, nameOf); });
     const mine = me && k.entries.find((e) => e.by === me.id);
-    const out = { id: k.id, title: k.title, description: k.desc, by: who(k.by, nameOf, k.name), at: k.at, ends: k.ends || 0, open: contestOpen(k), ...(k.closed ? { closed: true } : {}), entries: live.length, ...(mine ? { mine: mine.pid } : {}) };
+    const out = { id: k.id, title: k.title, description: k.desc, by: who(k.by, nameOf, k.name), at: k.at, ends: k.ends || 0, open: contestOpen(k), ...(k.closed ? { closed: true } : {}), entries: live.length, ...(mine ? { mine: mine.pid, ...(mine.team ? { myTeam: mine.team } : {}) } : {}),
+      phase: contestPhase(k), mode: k.mode || "solo", scoring: k.fmt || "score", ...(k.reward ? { reward: k.reward } : {}), ...(ckOk(k) ? {} : { status: k.st }),
+      ...(me && k.by === me.id ? { own: true } : {}) };
+    if (!full && k.done) out.podium = (k.winners || []).filter((pid) => live.some((e) => e.pid === pid)).slice(0, 3).map((pid) => ({ title: I.programs[pid].title, author: who(I.programs[pid].by, nameOf, I.programs[pid].name) }));
     if (full) {
+      out.updates = (k.updates || []).slice().reverse().map((u) => ({ id: u.id, text: u.x, at: u.at }));
+      if (k.bracket) out.bracket = k.bracket;
+      if (me && k.by === me.id) out.removed = (k.removed || []).filter((x) => nameOf(x)).map((x) => ({ id: x, name: nameOf(x) }));
+      const scored = live.filter((e) => typeof e.score === "number");
+      out.stats = { players: live.length, scored: scored.length, ...(scored.length ? { top: Math.max(...scored.map((e) => e.score)) } : {}), updates: (k.updates || []).length };
       // the attached program (a starter or example), as a card, only while it's still listed
       const ap = k.program && I.programs[k.program];
       if (ap && listed(ap, nameOf)) out.program = card(ap, nameOf);
       const win = (k.winners || []).filter((pid) => live.some((e) => e.pid === pid));
       const place = (pid) => (win.indexOf(pid) < 0 ? 1e9 : win.indexOf(pid));
       out.winners = win;
-      out.programs = live.slice().sort((a, z) => place(a.pid) - place(z.pid) || a.at - z.at).map((e) => ({ ...card(I.programs[e.pid], nameOf), entered: e.at, ...(win.indexOf(e.pid) >= 0 ? { winner: win.indexOf(e.pid) + 1 } : {}) }));
+      const byScore = k.fmt !== "bracket" && scored.length;
+      out.programs = live.slice().sort((a, z) => place(a.pid) - place(z.pid) || (byScore ? (typeof z.score === "number" ? z.score : -Infinity) - (typeof a.score === "number" ? a.score : -Infinity) : 0) || a.at - z.at).map((e) => ({ ...card(I.programs[e.pid], nameOf), entered: e.at, ...(e.team ? { team: e.team } : {}), ...(typeof e.score === "number" ? { score: e.score } : {}), ...(win.indexOf(e.pid) >= 0 ? { winner: win.indexOf(e.pid) + 1 } : {}) }));
     }
     return out;
   }
   // a contest's title, rules and end from a request (Digits and Kineto and the helpers only:
   // not filtered, links and all)
-  function contestIn(b, k, nameOf) {
-    const title = b.title === undefined && k ? k.title : oneLine(b.title);
-    const desc = b.description === undefined && k ? k.desc : manyLines(b.description);
+  function contestIn(b, k, nameOf, user) {
+    // user: the person posting when they aren't staff: their words are filtered and the starter program must be theirs
+    const flt = (s) => (user ? F.clean(s) : s);
+    const title = b.title === undefined && k ? k.title : flt(oneLine(b.title));
+    const desc = b.description === undefined && k ? k.desc : flt(manyLines(b.description));
+    const reward = b.reward === undefined && k ? k.reward || "" : flt(manyLines(b.reward));
+    if (chars(reward) > CONTEST_REWARD_MAX) return { error: "The rewards are up to " + CONTEST_REWARD_MAX + " characters." };
+    const mode = b.mode === undefined ? (k && k.mode) || "solo" : String(b.mode), fmt = b.scoring === undefined ? (k && k.fmt) || "score" : String(b.scoring);
+    if (!["solo", "team"].includes(mode)) return { error: "A contest is solo or team-based." };
+    if (!["score", "bracket"].includes(fmt)) return { error: "A contest is score-based or a bracket." };
     if (!title) return { error: "Give the contest a title." };
     if (chars(title) > CONTEST_TITLE_MAX) return { error: "A contest's title is up to " + CONTEST_TITLE_MAX + " characters." };
     if (chars(desc) > CONTEST_DESC_MAX) return { error: "A contest's rules are up to " + CONTEST_DESC_MAX + " characters." };
@@ -445,9 +466,11 @@ function open(opts) {
       const pid = String(b.program);
       const m = ID_RE.test(pid) && I.programs[pid];
       if (!m || !listed(m, nameOf)) return { error: "That program isn't there, or it's hidden: pick one that's in the lists." };
+      if (user && m.by !== user.id) return { error: "Pick one of your own programs." };
       program = pid;
     } else if (b.program === null || b.program === "") program = "";
-    return { title, desc, ends: Math.floor(ends || 0), program };
+    if (user && !program) return { error: "Attach your program for the contest: what people start from or what the contest is about." };
+    return { title, desc, ends: Math.floor(ends || 0), program, mode, fmt, reward };
   }
 
   function writeFile(meta, zfiles) { writeWhole(fileOf(meta.id), pack(meta, zfiles)); }
@@ -832,10 +855,11 @@ function open(opts) {
       }
       // ---- contests: all of them (open ones first, newest first); one with its entries ----
       const isStaff = ctx.role === "dev" || ctx.role === "helper";
-      if (c === "/contests") return ok({ contests: Object.values(K).sort((a, z) => (contestOpen(z) ? 1 : 0) - (contestOpen(a) ? 1 : 0) || z.at - a.at).slice(0, 200).map((k) => contestView(k, me, nameOf, false)), ...(isStaff ? { staff: true } : {}) });
+      const seeK = (k) => ckOk(k) || isStaff || (me && k.by === me.id);
+      if (c === "/contests") return ok({ contests: Object.values(K).filter(seeK).sort((a, z) => (contestOpen(z) ? 1 : 0) - (contestOpen(a) ? 1 : 0) || z.at - a.at).slice(0, 200).map((k) => contestView(k, me, nameOf, false)), ...(isStaff ? { staff: true } : {}) });
       if (c === "/contest") {
         const k = K[id];
-        if (!k) return fail(404, "There's no contest at that link (it may have been deleted).", { gone: true });
+        if (!k || !seeK(k)) return fail(404, "There's no contest at that link (it may have been deleted).", { gone: true });
         return ok({ contest: contestView(k, me, nameOf, true), ...(isStaff ? { staff: true } : {}) });
       }
       // ---- [2026-12-17] a program's thumbnail: ?id= (&v= its version, for caching) ----
@@ -877,7 +901,7 @@ function open(opts) {
         const before = String(url.searchParams.get("before") || "");
         const from = before ? box.list.findIndex((n) => n.id === before) + 1 : 0;
         const list = from > 0 || !before ? box.list.slice(from, from + NOTES_PAGE) : [];
-        return ok({ unseen: unseen(me.id), unread: box.list.filter((n) => !n.r).length, more: from + NOTES_PAGE < box.list.length && list.length > 0, notes: list.map((n) => ({ id: n.id, at: n.at, kind: n.k, ...(n.q ? { q: true } : {}), from: who(n.by, nameOf, n.name), ...(n.pid ? { pid: n.pid, title: (I.programs[n.pid] || {}).title || n.title } : {}), ...(n.cid ? { cid: n.cid } : {}), ...(n.sub ? { sub: n.sub, owner: nameOf(n.owner) || "" } : {}), text: n.x, ...(n.at > box.seen ? { fresh: true } : {}), ...(n.r ? {} : { unread: true }) })) });
+        return ok({ unseen: unseen(me.id), unread: box.list.filter((n) => !n.r).length, more: from + NOTES_PAGE < box.list.length && list.length > 0, notes: list.map((n) => ({ id: n.id, at: n.at, kind: n.k, ...(n.q ? { q: true } : {}), from: who(n.by, nameOf, n.name), ...(n.pid ? { pid: n.pid, title: (I.programs[n.pid] || {}).title || n.title } : {}), ...(n.cid ? { cid: n.cid } : {}), ...(n.con ? { con: n.con, ctitle: n.ct } : {}), ...(n.sub ? { sub: n.sub, owner: nameOf(n.owner) || "" } : {}), text: n.x, ...(n.at > box.seen ? { fresh: true } : {}), ...(n.r ? {} : { unread: true }) })) });
       }
       // ---- a program's comments ----
       if (c === "/comments") {
@@ -972,41 +996,58 @@ function open(opts) {
       const k = K[String(b.id || "")];
       // enter one of your programs: { id, pid }, or take your entry out: { id, out: true }
       if (c === "/contest/enter") {
-        if (!k) return fail(404, "That contest is gone.", { gone: true });
+        if (!k || !(ckOk(k) || staff || k.by === me.id)) return fail(404, "That contest is gone.", { gone: true });
+        if (!ckOk(k) && !b.out) return fail(403, "This contest isn't public yet: a moderator checks it first.");
         if (!contestOpen(k)) return fail(403, "This contest is closed.", { closed: true });
+        if ((k.removed || []).includes(me.id) && !b.out) return fail(403, "The person running this contest took you out of it.");
         if (over("labcontest", pkey, LIMITS.contestHour, 3600000)) return fail(429, "Too fast. Wait a few minutes.");
+        const before = k.entries.find((e) => e.by === me.id);
         const entries = k.entries.filter((e) => e.by !== me.id);
         if (!b.out) {
           const m = ID_RE.test(String(b.pid || "")) && I.programs[String(b.pid)];
           if (!m) return fail(404, GONE, { gone: true });
           if (m.by !== me.id) return fail(403, "You can only enter your own programs.");
           if (m.hidden || m.mod) return fail(400, "That program is hidden: show it in the lists first, so everyone can see your entry.");
-          entries.push({ pid: m.id, by: me.id, at: now() });
+          let team = "";
+          if (k.mode === "team") {
+            team = F.clean(oneLine(b.team !== undefined ? b.team : before && before.team)).slice(0, 40);
+            if (!team) return fail(400, "This is a team contest: give your team's name.");
+          }
+          entries.push({ pid: m.id, by: me.id, at: before ? before.at : now(), ...(team ? { team } : {}), ...(before && typeof before.score === "number" ? { score: before.score } : {}) });
+          if (!before) noteTo(k.by, { k: "contest", by: me.id, name: me.name, con: k.id, ct: k.title, x: "signed up" + (team ? " (team " + team + ")" : "") + " for" });
         }
         K[k.id] = { ...k, entries };
         saveK();
         return ok({ contest: contestView(K[k.id], me, nameOf, true) });
       }
-      // the rest: Digits and Kineto and the helpers
-      if (!staff) return fail(403, "Only Digits and Kineto and the helpers can post contests.");
+      // [2026-12-19] anyone can post one; a moderator checks it before it's public (staff's go straight up)
       if (c === "/contest/new") {
-        if (over("labcnew", pkey, LIMITS.contestDay, 86400000)) return fail(429, "That's a lot of contests for one day.");
-        const t = contestIn(b, null, nameOf);
+        const t = contestIn(b, null, nameOf, staff ? null : me);
         if (t.error) return fail(400, t.error);
+        if (!staff && Object.values(K).filter((x) => x.by === me.id && x.st !== "rejected" && !x.done).length >= CONTEST_MAX_GOING) return fail(400, "You have " + CONTEST_MAX_GOING + " contests going: finish or delete one first.");
+        if (over("labcnew", pkey, staff ? LIMITS.contestDay : 3, 86400000)) return fail(429, "That's a lot of contests for one day.");
         const cid = newId((x) => !!K[x], 10);
-        K[cid] = { id: cid, title: t.title, desc: t.desc, by: me.id, name: me.name, at: now(), ends: t.ends, closed: false, entries: [], winners: [], ...(t.program ? { program: t.program } : {}) };
+        K[cid] = { id: cid, title: t.title, desc: t.desc, by: me.id, name: me.name, at: now(), ends: t.ends, closed: false, entries: [], winners: [], mode: t.mode, fmt: t.fmt, ...(t.reward ? { reward: t.reward } : {}), ...(staff ? {} : { st: "pending" }), ...(t.program ? { program: t.program } : {}) };
         saveK();
-        log("CODE LAB: contest", cid, "(" + t.title + ") by", me.name);
+        log("CODE LAB: contest", cid, "(" + t.title + ") by", me.name, staff ? "" : "(waits for a moderator)");
+        if (!staff) notify("Contest to check: " + t.title, me.name + " posted a contest:\n" + String(t.desc).slice(0, 200), ADMIN_URL + "?labcontest=" + cid, "default");
         return ok({ contest: contestView(K[cid], me, nameOf, true) });
       }
       if (!k) return fail(404, "That contest is gone.", { gone: true });
+      // the rest: the person running it, Digits and Kineto and the helpers
+      if (!(staff || k.by === me.id)) return fail(403, "Only the person running this contest can do that.");
+      const mgrStaff = staff;
+      if (!ckOk(k) && !["/contest/edit", "/contest/delete"].includes(c) && !mgrStaff) return fail(403, "A moderator has to check the contest first.");
       // change it: { id, title, description, ends, closed, program }
       if (c === "/contest/edit") {
-        const t = contestIn(b, k, nameOf);
+        const t = contestIn(b, k, nameOf, staff ? null : me);
         if (t.error) return fail(400, t.error);
-        // (only staff reach here, and the contest's own poster is staff: the attached program is theirs or staff's to set)
-        const next = { ...k, title: t.title, desc: t.desc, ends: t.ends, closed: b.closed === undefined ? k.closed : !!b.closed };
+        const next = { ...k, title: t.title, desc: t.desc, ends: t.ends, mode: t.mode, fmt: t.fmt, closed: b.closed === undefined ? k.closed : !!b.closed };
+        if (t.reward) next.reward = t.reward; else delete next.reward;
         if (t.program) next.program = t.program; else delete next.program;
+        // the person running it changing the words of a public contest sends it back to a moderator
+        if (!staff && ckOk(k) && (t.title !== k.title || t.desc !== k.desc || (t.reward || "") !== (k.reward || "") || (t.program || "") !== (k.program || ""))) next.st = "pending";
+        if (!staff && k.st === "rejected") next.st = "pending";
         K[k.id] = next;
         saveK();
         return ok({ contest: contestView(K[k.id], me, nameOf, true) });
@@ -1018,6 +1059,63 @@ function open(opts) {
         K[k.id] = { ...k, winners };
         saveK();
         log("CODE LAB: contest", k.id, "winners", winners.join(","), "by", me.name);
+        return ok({ contest: contestView(K[k.id], me, nameOf, true) });
+      }
+      // post an update (the people in it are told): { id, text }
+      if (c === "/contest/update") {
+        const text = (staff ? (x) => x : F.clean)(manyLines(b.text));
+        if (!text) return fail(400, "Write the update first.");
+        if (chars(text) > 1000) return fail(400, "An update is up to 1000 characters.");
+        if (over("labcupd", pkey, 30, 3600000)) return fail(429, "Too fast. Wait a few minutes.");
+        const updates = [...(k.updates || []), { id: newId((x) => (k.updates || []).some((u) => u.id === x), 8), x: text, at: now() }].slice(-CONTEST_UPDATES_MAX);
+        K[k.id] = { ...k, updates };
+        saveK();
+        for (const e of k.entries.slice(0, 200)) if (nameOf(e.by)) noteTo(e.by, { k: "contest", by: me.id, name: me.name, con: k.id, ct: k.title, x: "posted an update on" });
+        return ok({ contest: contestView(K[k.id], me, nameOf, true) });
+      }
+      // take someone's entry out (and keep them out), or let them back in: { id, pid } / { id, user, undo: true }
+      if (c === "/contest/remove") {
+        if (b.undo) {
+          const uid = Math.floor(Number(b.user));
+          K[k.id] = { ...k, removed: (k.removed || []).filter((x) => x !== uid) };
+          saveK();
+          return ok({ contest: contestView(K[k.id], me, nameOf, true) });
+        }
+        const e = k.entries.find((x) => x.pid === String(b.pid || ""));
+        if (!e) return fail(404, "That entry is gone.");
+        K[k.id] = { ...k, entries: k.entries.filter((x) => x !== e), winners: (k.winners || []).filter((x) => x !== e.pid), removed: [...new Set([...(k.removed || []), e.by])].slice(-500) };
+        saveK();
+        noteTo(e.by, { k: "contest", by: me.id, name: me.name, con: k.id, ct: k.title, x: "took you out of" });
+        log("CODE LAB: contest", k.id, "entry", e.pid, "removed by", me.name);
+        return ok({ contest: contestView(K[k.id], me, nameOf, true) });
+      }
+      // a score for an entry: { id, pid, score } (score null: none)
+      if (c === "/contest/score") {
+        const e = k.entries.find((x) => x.pid === String(b.pid || ""));
+        if (!e) return fail(404, "That entry is gone.");
+        const s = b.score === null || b.score === "" ? null : Number(b.score);
+        if (s !== null && !(Math.abs(s) <= 1e9)) return fail(400, "That isn't a score.");
+        const entries = k.entries.map((x) => { if (x !== e) return x; const { score, ...rest } = x; return s === null ? rest : { ...rest, score: s }; });
+        K[k.id] = { ...k, entries };
+        saveK();
+        return ok({ contest: contestView(K[k.id], me, nameOf, true) });
+      }
+      // the bracket, as the person running it writes it (rounds and who plays whom): { id, text }
+      if (c === "/contest/bracket") {
+        const text = (staff ? (x) => x : F.clean)(manyLines(b.text));
+        if (chars(text) > CONTEST_BRACKET_MAX) return fail(400, "A bracket is up to " + CONTEST_BRACKET_MAX + " characters.");
+        const next = { ...k };
+        if (text) next.bracket = text; else delete next.bracket;
+        K[k.id] = next;
+        saveK();
+        return ok({ contest: contestView(K[k.id], me, nameOf, true) });
+      }
+      // it's over (or not): { id, on }. The top three scores win if nobody was picked.
+      if (c === "/contest/finish") {
+        const next = { ...k, done: b.on === undefined ? true : !!b.on };
+        if (next.done && !(k.winners || []).length && k.fmt !== "bracket") next.winners = k.entries.filter((e) => typeof e.score === "number" && I.programs[e.pid]).sort((a, z) => z.score - a.score).slice(0, 3).map((e) => e.pid);
+        K[k.id] = next;
+        saveK();
         return ok({ contest: contestView(K[k.id], me, nameOf, true) });
       }
       if (c === "/contest/delete") {
@@ -1511,7 +1609,7 @@ function open(opts) {
     // but only in ways that can be undone: dismiss, hide (a post, a program, a comment) and approve or reject a picture all have
     // an Undo. Deleting a program, the no-limit list and everything else here stays with Digits and Kineto.
     const dev = role === "dev";
-    if (!dev && !["/reports", "/avatars", "/avatar", "/snapshot", "/report", "/unhide", "/creport", "/sreport"].includes(c)) return [403, { error: "Only Digits and Kineto can do that." }];
+    if (!dev && !["/reports", "/avatars", "/avatar", "/snapshot", "/report", "/unhide", "/creport", "/sreport", "/contests", "/contest"].includes(c)) return [403, { error: "Only Digits and Kineto can do that." }];
     // [2026-12-18] accounts with no limit on new programs: { name } to look, { name, on: true|false } to change
     if (c === "/unlimited") {
       if (b.name !== undefined) {
@@ -1684,6 +1782,25 @@ function open(opts) {
       saveReports("c");
       log("ADMIN", by, state, "Code Lab comment report", r.id);
       return [200, { ok: true, text: action === "delete" ? "The comment is taken down (Undo puts it back)." : "Dismissed." }];
+    }
+    // [2026-12-19] contests people post wait here: Approve (public), Reject (the person is told, can edit and send it again),
+    // and Undo (back to waiting)
+    if (c === "/contests") {
+      const week = now() - 14 * 86400000;
+      const rows = Object.values(K).filter((k) => k.st && (k.st === "pending" || (k.stAt || k.at) > week)).sort((a, z) => (a.st === "pending" ? 0 : 1) - (z.st === "pending" ? 0 : 1) || z.at - a.at).slice(0, 60);
+      return [200, { contests: rows.map((k) => ({ id: k.id, title: k.title, description: k.desc, reward: k.reward || "", mode: k.mode || "solo", scoring: k.fmt || "score", ends: k.ends || 0, status: k.st, by: nameOf(k.by) || k.name, at: k.at, ...(k.stBy ? { decidedBy: k.stBy, decidedAt: k.stAt } : {}), ...(k.program && I.programs[k.program] ? { program: { id: k.program, title: I.programs[k.program].title } } : {}) })) }];
+    }
+    if (c === "/contest") {
+      const k = K[String(b.id || "")];
+      if (!k) return [404, { error: "That contest is gone." }];
+      const action = String(b.action || "");
+      if (!["approve", "reject", "undo"].includes(action)) return [400, { error: "approve, reject or undo" }];
+      const next = { ...k, st: action === "approve" ? "ok" : action === "reject" ? "rejected" : "pending", stBy: by, stAt: now() };
+      K[k.id] = next;
+      saveK();
+      if (action !== "undo") noteTo(k.by, { k: "contest", by: me.id, name: me.name, con: k.id, ct: k.title, x: action === "approve" ? "approved your contest:" : "didn't approve your contest (you can change it and send it again):" });
+      log("ADMIN", by, action, "Code Lab contest", k.id, k.title);
+      return [200, { ok: true, text: action === "approve" ? "Approved: it's public now (Undo puts it back to waiting)." : action === "reject" ? "Rejected: they were told (Undo puts it back to waiting)." : "Back to waiting." }];
     }
     // [2026-12-19] a report on a post on a subpage: dismiss, hide the post, or undo what was decided
     if (c === "/sreport") {

@@ -648,7 +648,7 @@ test("contests: an attached starter program (checked on the server, shown as a c
   const k = await kin(), pk = await named("CProg_Player"), hk = await named("CProg_Helper");
   assert.strictEqual((await call("/api/admin/helper", { name: "CProg_Helper", on: true }, k)).code, 200);
   const st = (await make(hk, { title: "Starter" })).j.program, hid = (await make(hk, { title: "Secret starter", hidden: true })).j.program;
-  assert.strictEqual((await call("/api/lab/contest/new", { title: "Bad", program: st.id }, pk)).code, 403, "players can't");
+  assert.strictEqual((await call("/api/lab/contest/new", { title: "Bad", program: st.id }, pk)).code, 400, "a player can only attach their own program");
   assert.strictEqual((await call("/api/lab/contest/new", { title: "Bad", program: "nopenopenope" }, hk)).code, 400, "must exist");
   assert.strictEqual((await call("/api/lab/contest/new", { title: "Bad", program: hid.id }, hk)).code, 400, "must be listed");
   const r = await call("/api/lab/contest/new", { title: "With starter", program: st.id }, hk);
@@ -673,7 +673,7 @@ test("contests: only Digits and Kineto and the helpers post them; people enter t
   // a helper
   const hk = await named("Contest_Helper");
   assert.strictEqual((await call("/api/admin/helper", { name: "Contest_Helper", on: true }, k)).code, 200);
-  assert.strictEqual((await call("/api/lab/contest/new", { title: "Winter jam" }, pk)).code, 403, "players can't post contests");
+  assert.strictEqual((await call("/api/lab/contest/new", { title: "Winter jam" }, pk)).code, 400, "a player needs a program of their own to post one");
   const r = await call("/api/lab/contest/new", { title: "Winter jam", description: "Make something snowy! https://digitsandkineto.com/rules", ends: Date.now() + 86400000 }, hk);
   assert.strictEqual(r.code, 200, JSON.stringify(r.j));
   const cid = r.j.contest.id;
@@ -1255,4 +1255,71 @@ test("profile pictures: approving or rejecting can be undone (by a helper too)",
   assert.strictEqual((await call("/api/admin/lab/avatar", { id: oid, action: "undo" }, hk)).code, 200);
   assert.strictEqual((await call("/api/lab/avatar?id=" + oid)).code, 404, "gone from view again");
   assert.strictEqual((await call("/api/admin/lab/avatars", {}, hk)).j.avatars.some((x) => x.id === oid), true);
+});
+
+// ---------------- [2026-12-19] public contests ----------------
+test("public contests: anyone posts one, a moderator approves it, sign-ups notify, the creator runs it (updates, removing, scores, finishing)", async () => {
+  const k = await kin(), mk = await named("PubC_Maker"), a = await named("PubC_A"), b2 = await named("PubC_B"), hk = await named("PubC_Helper");
+  assert.strictEqual((await call("/api/admin/helper", { name: "PubC_Helper", on: true }, k)).code, 200);
+  const mkId = (await call("/api/lab/config", undefined, mk)).j.me.id;
+  const mine = (await make(mk, { title: "The challenge" })).j.program, theirs = (await make(a, { title: "Not mine" })).j.program;
+  assert.strictEqual((await call("/api/lab/contest/new", { title: "No program", description: "x" }, mk)).code, 400, "a program is needed");
+  assert.strictEqual((await call("/api/lab/contest/new", { title: "Wrong", description: "x", program: theirs.id }, mk)).code, 400, "their own");
+  const r = await call("/api/lab/contest/new", { title: "Pixel Pros", description: "Draw it", program: mine.id, mode: "team", scoring: "score", reward: "A shout-out" }, mk);
+  assert.strictEqual(r.code, 200, JSON.stringify(r.j));
+  const cid = r.j.contest.id;
+  assert.strictEqual(r.j.contest.status, "pending");
+  // not public yet: not listed, not found, no sign-up
+  assert.strictEqual((await call("/api/lab/contests", undefined, a)).j.contests.some((x) => x.id === cid), false);
+  assert.strictEqual((await call("/api/lab/contest?id=" + cid, undefined, a)).code, 404);
+  assert.strictEqual((await call("/api/lab/contests", undefined, mk)).j.contests.some((x) => x.id === cid), true, "its maker sees it");
+  assert.strictEqual((await call("/api/lab/contest/enter", { id: cid, pid: theirs.id, team: "T" }, a)).code, 404);
+  assert.strictEqual((await call("/api/lab/contest/update", { id: cid, text: "hi" }, mk)).code, 403, "not before approval");
+  // a moderator (a helper) approves, and can undo it
+  assert.strictEqual((await call("/api/admin/lab/contests", {}, hk)).j.contests.some((x) => x.id === cid && x.status === "pending"), true);
+  assert.strictEqual((await call("/api/admin/lab/contest", { id: cid, action: "approve" }, a)).code, 403, "players can't");
+  assert.strictEqual((await call("/api/admin/lab/contest", { id: cid, action: "reject" }, hk)).code, 200);
+  assert.strictEqual((await call("/api/admin/lab/contest", { id: cid, action: "undo" }, hk)).code, 200);
+  assert.strictEqual((await call("/api/admin/lab/contest", { id: cid, action: "approve" }, hk)).code, 200);
+  assert.strictEqual((await call("/api/lab/contests", undefined, a)).j.contests.some((x) => x.id === cid && x.phase === "signup"), true);
+  // sign-ups: a team contest wants a team name; the maker is told
+  assert.strictEqual((await call("/api/lab/contest/enter", { id: cid, pid: theirs.id }, a)).code, 400, "team name");
+  assert.strictEqual((await call("/api/lab/contest/enter", { id: cid, pid: theirs.id, team: "Reds" }, a)).code, 200);
+  const bp = (await make(b2, { title: "B entry" })).j.program;
+  assert.strictEqual((await call("/api/lab/contest/enter", { id: cid, pid: bp.id, team: "Blues" }, b2)).code, 200);
+  assert.ok((await call("/api/lab/notes", undefined, mk)).j.notes.some((n) => n.kind === "contest" && n.con === cid), "the maker hears about sign-ups");
+  // only the maker (or staff) runs it
+  assert.strictEqual((await call("/api/lab/contest/update", { id: cid, text: "x" }, a)).code, 403);
+  let v = (await call("/api/lab/contest/update", { id: cid, text: "Round 1 starts now" }, mk)).j.contest;
+  assert.strictEqual(v.updates[0].text, "Round 1 starts now");
+  assert.ok((await call("/api/lab/notes", undefined, a)).j.notes.some((n) => n.kind === "contest"), "entrants hear updates");
+  await call("/api/lab/contest/score", { id: cid, pid: theirs.id, score: 7 }, mk);
+  v = (await call("/api/lab/contest/score", { id: cid, pid: bp.id, score: 12 }, mk)).j.contest;
+  assert.strictEqual(v.programs[0].id, bp.id, "highest score first");
+  assert.strictEqual(v.stats.players, 2);
+  assert.strictEqual(v.stats.top, 12);
+  // removing keeps them out; the maker can let them back
+  v = (await call("/api/lab/contest/remove", { id: cid, pid: theirs.id }, mk)).j.contest;
+  assert.strictEqual(v.entries, 1);
+  assert.strictEqual(v.removed.length, 1);
+  assert.strictEqual((await call("/api/lab/contest/enter", { id: cid, pid: theirs.id, team: "Reds" }, a)).code, 403);
+  const aId = (await call("/api/lab/config", undefined, a)).j.me.id;
+  await call("/api/lab/contest/remove", { id: cid, user: aId, undo: true }, mk);
+  assert.strictEqual((await call("/api/lab/contest/enter", { id: cid, pid: theirs.id, team: "Reds" }, a)).code, 200);
+  // finishing picks the top scores
+  v = (await call("/api/lab/contest/finish", { id: cid }, mk)).j.contest;
+  assert.strictEqual(v.phase, "finished");
+  assert.strictEqual(v.winners[0], bp.id);
+  assert.strictEqual((await call("/api/lab/contest/enter", { id: cid, pid: theirs.id, team: "Reds" }, b2)).code, 403, "closed");
+  // changing the words of a public contest sends it back to a moderator
+  assert.strictEqual((await call("/api/lab/contest/edit", { id: cid, title: "Pixel Pros 2" }, mk)).j.contest.status, "pending");
+  assert.strictEqual((await call("/api/lab/contests", undefined, a)).j.contests.some((x) => x.id === cid), false);
+  // a limit on how many are going
+  for (let i = 0; i < 2; i++) await call("/api/lab/contest/new", { title: "More " + i, description: "x", program: mine.id }, mk);
+  assert.ok([400, 429].includes((await call("/api/lab/contest/new", { title: "Too many", description: "x", program: mine.id }, mk)).code), "a limit on how many");
+  // staff's own go straight up
+  const sc = await call("/api/lab/contest/new", { title: "From the team", description: "x" }, hk);
+  assert.strictEqual(sc.code, 200);
+  assert.strictEqual(sc.j.contest.status, undefined);
+  assert.strictEqual((await call("/api/lab/contests", undefined, a)).j.contests.some((x) => x.id === sc.j.contest.id), true);
 });
