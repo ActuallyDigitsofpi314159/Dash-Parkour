@@ -270,7 +270,7 @@ function open(opts) {
   const ADMIN_URL = opts.adminUrl || "";
   const PDIR = path.join(DIR, "p"), CDIR = path.join(DIR, "c"), RDIR = path.join(DIR, "r");
   const INDEX_FILE = path.join(DIR, "index.json.gz"), VOTES_FILE = path.join(DIR, "votes.json.gz");
-  const REPORTS_FILE = path.join(DIR, "reports.json.gz"), CREPORTS_FILE = path.join(DIR, "creports.json.gz");
+  const REPORTS_FILE = path.join(DIR, "reports.json.gz"), CREPORTS_FILE = path.join(DIR, "creports.json.gz"), SREPORTS_FILE = path.join(DIR, "sreports.json.gz");
   fs.mkdirSync(PDIR, { recursive: true, mode: 0o700 });
   const fileOf = (id) => path.join(PDIR, id.slice(0, 2), id + ".lab");
   const cfileOf = (id) => path.join(CDIR, id.slice(0, 2), id + ".json.gz");
@@ -278,7 +278,8 @@ function open(opts) {
   const TDIR = path.join(DIR, "t");
   // [2026-12-17] profile pictures: av/ID.jpg once a moderator approved it, av/new/ID.jpg until then
   const AVDIR = path.join(DIR, "av");
-  const avOf = (id, pending) => path.join(AVDIR, pending ? "new" : "", Math.floor(Number(id)) + ".jpg");
+  // ([2026-12-19] also "rej" (a rejected one, kept so a helper can undo) and "prev" (the one an approval replaced))
+  const avOf = (id, pending) => path.join(AVDIR, pending === true ? "new" : pending || "", Math.floor(Number(id)) + ".jpg");
   // [2026-12-17] room left (see LAB_MAX): the disk is looked at every 30 seconds at most
   let diskAt = 0, diskOk = true, fullTold = 0, labMax = opts.labMax || LAB_MAX;
   function roomLeft() {
@@ -393,11 +394,11 @@ function open(opts) {
   setInterval(flush, INDEX_EVERY).unref();
 
   // the reports (each file written when it changes: reports are few)
-  const R = { p: readGz(REPORTS_FILE, {}), c: readGz(CREPORTS_FILE, {}) };
-  const saveReports = (k) => writeGz(k === "p" ? REPORTS_FILE : CREPORTS_FILE, R[k]);
+  const R = { p: readGz(REPORTS_FILE, {}), c: readGz(CREPORTS_FILE, {}), s: readGz(SREPORTS_FILE, {}) }; // (s: posts on subpages, [2026-12-19])
+  const saveReports = (k) => writeGz(k === "p" ? REPORTS_FILE : k === "s" ? SREPORTS_FILE : CREPORTS_FILE, R[k]);
   function reportsPrune() {
     const old = now() - REPORT_DAYS * 86400000;
-    for (const k of ["p", "c"]) {
+    for (const k of ["p", "c", "s"]) {
       let n = 0;
       for (const r of Object.values(R[k])) if (r.at < old) { delete R[k][r.id]; if (k === "p") try { fs.unlinkSync(snapOf(r.id)); } catch (e) {} n++; }
       if (n) saveReports(k);
@@ -531,10 +532,12 @@ function open(opts) {
   // [2026-12-17] a subpage is one of its owner's programs (pid), with a little more: people
   // subscribe to it, and its owner posts updates on it that reach them as notifications. (One
   // from before, with no program: its posts only, until its owner picks one.)
-  function subView(owner, sub, me, nameOf) {
+  function subView(owner, sub, me, nameOf, role) {
+    // [2026-12-19] a post a moderator hid shows only to its owner and the staff (marked hidden); the staff can show it again
+    const isStaff = role === "dev" || role === "helper";
     const m = sub.pid ? I.programs[sub.pid] : null;
     const prog = m && m.by === owner && (!m.mod || (me && me.id === owner)) ? m : null;
-    return { id: sub.id, title: prog ? prog.title : sub.title, ...(sub.pid ? { pid: sub.pid, program: prog ? card(prog, nameOf) : null } : {}), at: sub.at, owner: who(owner, nameOf), posts: sub.posts.slice(-100).reverse().map((x) => ({ id: x.id, text: x.x, at: x.at })), subs: Object.keys(sub.subs || {}).length, ...(me && sub.subs && sub.subs[me.id] ? { subscribed: true } : {}), ...(me && me.id === owner ? { mine: true } : {}) };
+    return { id: sub.id, title: prog ? prog.title : sub.title, ...(sub.pid ? { pid: sub.pid, program: prog ? card(prog, nameOf) : null } : {}), at: sub.at, owner: who(owner, nameOf), posts: sub.posts.filter((x) => !x.mod || isStaff || (me && me.id === owner)).slice(-100).reverse().map((x) => ({ id: x.id, text: x.x, at: x.at, ...(x.mod ? { hidden: true, ...(isStaff ? { hiddenBy: x.mod.by } : {}) } : {}) })), ...(isStaff ? { staff: true } : {}), subs: Object.keys(sub.subs || {}).length, ...(me && sub.subs && sub.subs[me.id] ? { subscribed: true } : {}), ...(me && me.id === owner ? { mine: true } : {}) };
   }
   // a spin-off's parent, as it is now (or as it was, once it's deleted)
   function parentView(m, nameOf) {
@@ -861,7 +864,7 @@ function open(opts) {
         const pr = P[aid] || {};
         const pins = (pr.pins || []).map((x) => I.programs[x]).filter((x) => x && listed(x, nameOf));
         const count = Object.values(I.programs).filter((x) => x.by === aid && listed(x, nameOf)).length;
-        return ok({ profile: { ...who(aid, nameOf), bio: pr.bio || "", pins: pins.map((x) => card(x, nameOf)), programs: count, ...(pr.sub ? { sub: subView(aid, pr.sub, me, nameOf) } : {}), ...(me && me.id === aid && pr.avNew ? { avPending: true } : {}), ...(me && me.id === aid ? { mine: true, pinIds: pr.pins || [] } : {}) } });
+        return ok({ profile: { ...who(aid, nameOf), bio: pr.bio || "", pins: pins.map((x) => card(x, nameOf)), programs: count, ...(pr.sub ? { sub: subView(aid, pr.sub, me, nameOf, ctx.role) } : {}), ...(me && me.id === aid && pr.avNew ? { avPending: true } : {}), ...(me && me.id === aid ? { mine: true, pinIds: pr.pins || [] } : {}) } });
       }
       // ---- [2026-12-17] your notifications (and how many are new) ----
       if (c === "/notes/count") return ok({ unseen: me ? unseen(me.id) : 0 });
@@ -1111,6 +1114,44 @@ function open(opts) {
         profilesDirty = true;
         return ok({ subscribed: !!b.on, subs: Object.keys(sub.subs).length });
       }
+      // [2026-12-19] a post on a subpage: anyone signed in can report it ({ owner, post }); Digits, Kineto and the helpers can
+      // hide it (and show it again): a hide is also written on the admin page as a report already decided, with Undo.
+      // Nothing here bans or deletes.
+      if (c === "/sub/report" || c === "/sub/hide" || c === "/sub/unhide") {
+        const oid = Math.floor(Number(b.owner)), op = P[oid], post = op && op.sub && op.sub.posts.find((x) => x.id === String(b.post || ""));
+        if (!post || !nameOf(oid)) return fail(404, "That post is gone.", { gone: true });
+        const mine = (r) => r.owner.id === oid && r.post === post.id;
+        if (c === "/sub/report") {
+          if (oid === me.id) return fail(400, "That's your own post.");
+          if (Object.values(R.s).some((r) => mine(r) && r.byId === me.id && r.state === "open")) return ok({ ok: true, text: "You reported this post already. Digits and Kineto will take a look." });
+          if (over("labrep", pkey, staff ? LIMITS.reportHourStaff : LIMITS.reportHour, 3600000)) return fail(429, "That's a lot of reports. Wait a while.");
+          const r = { id: newId((k) => !!R.s[k], 10), at: now(), by: me.name, byId: me.id, byRole: ctx.role || "player", owner: { id: oid, name: nameOf(oid) }, sub: op.sub.title, post: post.id, text: post.raw || post.x, state: "open" };
+          R.s[r.id] = r;
+          saveReports("s");
+          log("CODE LAB: subpage post report", r.id, me.name, "reported", r.owner.name);
+          notify("Subpage post report: " + r.owner.name, me.name + " reported a post on " + r.owner.name + "'s subpage \"" + r.sub + "\":\n" + String(r.text).slice(0, 200), ADMIN_URL + "?labsreport=" + r.id, "warning");
+          return ok({ ok: true, text: "Reported. Digits and Kineto will take a look." });
+        }
+        if (!staff) return fail(403, "Only Digits, Kineto and the helpers can do that.");
+        if (over("labmodhide", pkey, 120, 3600000)) return fail(429, "Too fast. Wait a few minutes.");
+        if (c === "/sub/hide") {
+          if (!post.mod) post.mod = { by: me.name, at: now() };
+          let found = false;
+          for (const r of Object.values(R.s)) if (mine(r) && r.state === "open") { Object.assign(r, { state: "hidden", decidedBy: me.name, decidedAt: now() }); found = true; }
+          if (!found && !Object.values(R.s).some((r) => mine(r) && r.state === "hidden")) {
+            const r = { id: newId((k) => !!R.s[k], 10), at: now(), by: me.name, byId: me.id, byRole: ctx.role || "player", owner: { id: oid, name: nameOf(oid) }, sub: op.sub.title, post: post.id, text: post.raw || post.x, state: "hidden", auto: true, decidedBy: me.name, decidedAt: now() };
+            R.s[r.id] = r;
+          }
+          saveReports("s");
+        } else {
+          delete post.mod;
+          for (const r of Object.values(R.s)) if (mine(r) && r.state === "hidden") Object.assign(r, { state: r.auto ? "restored" : "open", decidedBy: me.name, decidedAt: now() });
+          saveReports("s");
+        }
+        profilesDirty = true;
+        log("CODE LAB:", me.name, c === "/sub/hide" ? "hid" : "showed again", "a post on the subpage of", nameOf(oid));
+        return ok({ ok: true, sub: subView(oid, op.sub, me, nameOf, ctx.role), text: c === "/sub/hide" ? "Hidden, and it's on the admin page (with Undo)." : "Shown again." });
+      }
       // [2026-12-17] { pid }: that program of yours becomes your subpage (an older subpage moves
       // onto it, keeping its subscribers and updates)
       if (c === "/sub/new" && b.pid !== undefined) {
@@ -1121,7 +1162,7 @@ function open(opts) {
         pr.sub = pr.sub ? { ...pr.sub, pid: m.id, title: m.title } : { id: newId(() => false, 10), pid: m.id, title: m.title, at: now(), posts: [], subs: {} };
         P[me.id] = pr;
         profilesDirty = true;
-        return ok({ sub: subView(me.id, pr.sub, me, nameOf) });
+        return ok({ sub: subView(me.id, pr.sub, me, nameOf, ctx.role) });
       }
       if (c === "/sub/new") {
         const title = oneLine(b.title);
@@ -1131,7 +1172,7 @@ function open(opts) {
         pr.sub = { id: newId(() => false, 10), title: F.clean(title), at: now(), posts: [], subs: {} };
         P[me.id] = pr;
         profilesDirty = true;
-        return ok({ sub: subView(me.id, pr.sub, me, nameOf) });
+        return ok({ sub: subView(me.id, pr.sub, me, nameOf, ctx.role) });
       }
       if (!pr.sub) return fail(404, "You don't have a subpage.", { gone: true });
       if (c === "/sub/post") {
@@ -1144,12 +1185,12 @@ function open(opts) {
         pr.sub.posts = pr.sub.posts.concat(x).slice(-SUB_POSTS_MAX);
         for (const to of Object.keys(pr.sub.subs || {})) if (nameOf(Number(to))) noteTo(Number(to), { k: "sub", by: me.id, name: me.name, owner: me.id, sub: pr.sub.title, ...(pr.sub.pid ? { pid: pr.sub.pid, title: pr.sub.title } : {}), x: ci.x.slice(0, 140) });
         profilesDirty = true;
-        return ok({ sub: subView(me.id, pr.sub, me, nameOf) });
+        return ok({ sub: subView(me.id, pr.sub, me, nameOf, ctx.role) });
       }
       if (c === "/sub/delete") {
         pr.sub.posts = pr.sub.posts.filter((x) => x.id !== String(b.pid || ""));
         profilesDirty = true;
-        return ok({ sub: subView(me.id, pr.sub, me, nameOf) });
+        return ok({ sub: subView(me.id, pr.sub, me, nameOf, ctx.role) });
       }
       if (c === "/sub/end") {
         delete pr.sub;
@@ -1464,8 +1505,13 @@ function open(opts) {
 
   // ---- the admin page's Code Lab tab (Digits and Kineto: scores-server.js checks that), as
   // /api/admin/lab/...: [code, answer] ----
-  async function admin(c, b, me, nameOf, idOf) {
+  async function admin(c, b, me, nameOf, idOf, role) {
     const by = me.name;
+    // [2026-12-19] Digits and Kineto ("dev") can do all of it. The helpers can read the reports and the pictures and decide them,
+    // but only in ways that can be undone: dismiss, hide (a post, a program, a comment) and approve or reject a picture all have
+    // an Undo. Deleting a program, the no-limit list and everything else here stays with Digits and Kineto.
+    const dev = role === "dev";
+    if (!dev && !["/reports", "/avatars", "/avatar", "/snapshot", "/report", "/unhide", "/creport", "/sreport"].includes(c)) return [403, { error: "Only Digits and Kineto can do that." }];
     // [2026-12-18] accounts with no limit on new programs: { name } to look, { name, on: true|false } to change
     if (c === "/unlimited") {
       if (b.name !== undefined) {
@@ -1487,6 +1533,7 @@ function open(opts) {
       return [200, {
         programs: sortR(Object.values(R.p)).map((r) => { const m = I.programs[r.pid]; return { ...r, reasonText: REPORT_REASONS[r.reason] || r.reason, now: m ? { title: m.title, raw: m.raw || null, hidden: !!m.hidden, mod: !!m.mod, v: m.v } : null }; }),
         comments: sortR(Object.values(R.c)).map((r) => { const C = I.programs[r.pid] ? cfOf(r.pid) : null; const x = C && C.list.find((y) => y.id === r.cid); return { ...r, now: x ? { text: x.raw || x.x, deleted: !!x.del } : null }; }),
+        subs: sortR(Object.values(R.s)).map((r) => { const op = P[r.owner.id], x = op && op.sub && op.sub.posts.find((y) => y.id === r.post); return { ...r, now: x ? { text: x.raw || x.x, hidden: !!x.mod } : null }; }),
         reasons: REPORT_REASONS
       }];
     }
@@ -1500,22 +1547,55 @@ function open(opts) {
         try { buf = fs.readFileSync(avOf(aid, true)); } catch (e) { continue; }
         list.push({ id: Number(aid), name: nameOf(Number(aid)) || "(gone)", at: pr.avNew, had: !!pr.av, image: "data:image/jpeg;base64," + buf.toString("base64") });
       }
-      return [200, { avatars: list.sort((x, y) => x.at - y.at).slice(0, 60) }];
+      // the last week's decisions, each with its Undo
+      const recent = [];
+      for (const [aid, pr] of Object.entries(P)) {
+        const l = pr.avLast;
+        if (!l || now() - l.at > 7 * 86400000 || pr.avNew) continue;
+        let buf = null;
+        try { buf = fs.readFileSync(avOf(aid, l.action === "reject" ? "rej" : false)); } catch (e) { continue; }
+        recent.push({ id: Number(aid), name: nameOf(Number(aid)) || "(gone)", action: l.action, by: l.by, at: l.at, image: "data:image/jpeg;base64," + buf.toString("base64") });
+      }
+      return [200, { avatars: list.sort((x, y) => x.at - y.at).slice(0, 60), recent: recent.sort((x, y) => y.at - x.at).slice(0, 20) }];
     }
     if (c === "/avatar") {
       const aid = Math.floor(Number(b.id)), pr = P[aid];
-      if (!pr || !pr.avNew) return [404, { error: "That picture is gone (decided already, or replaced)." }];
+      if (!pr) return [404, { error: "That account is gone." }];
       const action = String(b.action || "");
-      if (!["approve", "reject"].includes(action)) return [400, { error: "approve or reject" }];
+      if (!["approve", "reject", "undo"].includes(action)) return [400, { error: "approve, reject or undo" }];
+      if (action !== "undo" && !pr.avNew) return [404, { error: "That picture is gone (decided already, or replaced)." }];
+      if (!dev && aid === me.id) return [403, { error: "That's your own picture: another helper, Digits or Kineto decides it." }];
+      fs.mkdirSync(path.join(AVDIR, "rej"), { recursive: true }); fs.mkdirSync(path.join(AVDIR, "prev"), { recursive: true });
       if (action === "approve") {
+        const prevAv = pr.av || 0;
+        try { if (prevAv) fs.copyFileSync(avOf(aid), avOf(aid, "prev")); else fs.unlinkSync(avOf(aid, "prev")); } catch (e) {}
         try { fs.renameSync(avOf(aid, true), avOf(aid)); } catch (e) { return [409, { error: "That picture's file is gone." }]; }
         pr.av = now();
-      } else try { fs.unlinkSync(avOf(aid, true)); } catch (e) {}
+        pr.avLast = { action: "approve", by, at: now(), prevAv };
+      } else if (action === "reject") {
+        try { fs.renameSync(avOf(aid, true), avOf(aid, "rej")); } catch (e) { try { fs.unlinkSync(avOf(aid, true)); } catch (e2) {} }
+        pr.avLast = { action: "reject", by, at: now() };
+      } else { // undo the last decision: it goes back to waiting for a check
+        const l = pr.avLast;
+        if (!l || pr.avNew) return [409, { error: "Nothing to undo here (decided again, or replaced by a new picture)." }];
+        try {
+          if (l.action === "reject") fs.renameSync(avOf(aid, "rej"), avOf(aid, true));
+          else {
+            fs.renameSync(avOf(aid), avOf(aid, true));
+            if (l.prevAv) { fs.renameSync(avOf(aid, "prev"), avOf(aid)); pr.av = l.prevAv; } else delete pr.av;
+          }
+        } catch (e) { return [409, { error: "That picture's file is gone, so it can't be undone." }]; }
+        pr.avNew = now();
+        delete pr.avLast;
+        profilesDirty = true;
+        log("ADMIN", by, "undid the decision on the profile picture of", nameOf(aid) || aid);
+        return [200, { ok: true, text: "Undone: it's waiting for a check again." }];
+      }
       delete pr.avNew;
       profilesDirty = true;
       noteTo(aid, { k: "av", by: me.id, name: me.name, x: action === "approve" ? "Your new profile picture was approved." : "Your new profile picture wasn't approved. Pick another one that follows the guidelines." });
       log("ADMIN", by, action === "approve" ? "approved" : "rejected", "the profile picture of", nameOf(aid) || aid);
-      return [200, { ok: true, text: action === "approve" ? "Approved: it shows now." : "Rejected: it's gone, and they got a notification." }];
+      return [200, { ok: true, text: action === "approve" ? "Approved: it shows now (Undo is under Recent decisions)." : "Rejected: they got a notification (Undo is under Recent decisions)." }];
     }
     // the code as it was when it was reported (to read, never run on the admin page)
     if (c === "/snapshot") {
@@ -1532,9 +1612,22 @@ function open(opts) {
     if (c === "/report") {
       const r = R.p[String(b.id || "")];
       if (!r) return [404, { error: "That report is gone." }];
-      if (r.state !== "open") return [409, { error: "Already " + r.state + (r.decidedBy ? " by " + r.decidedBy : "") + "." }];
       const action = String(b.action || "");
-      if (!["dismiss", "hide", "delete"].includes(action)) return [400, { error: "dismiss, hide or delete" }];
+      if (!["dismiss", "hide", "delete", "undo"].includes(action)) return [400, { error: "dismiss, hide, delete or undo" }];
+      if (action === "delete" && !dev) return [403, { error: "Only Digits and Kineto can delete a program (it can't be undone). Hide it instead: that has an Undo." }];
+      // [2026-12-19] undo a decision: a hide is shown again, a dismissed report is open again. A delete can't come back.
+      if (action === "undo") {
+        if (r.state === "open") return [409, { error: "That one is open already." }];
+        if (r.state === "deleted") return [409, { error: "A deleted program can't come back." }];
+        const m0 = I.programs[r.pid];
+        if (r.state === "hidden" && m0 && m0.mod && !(await setMeta(m0, { mod: undefined }))) return [409, { error: "The program changed meanwhile. Try again." }];
+        lists.at = 0;
+        for (const x of Object.values(R.p)) if (x === r || (x.pid === r.pid && x.state === r.state && x.decidedAt === r.decidedAt)) { x.state = "open"; delete x.decidedBy; delete x.decidedAt; }
+        saveReports("p");
+        log("ADMIN", by, "undid the decision on Code Lab report", r.id);
+        return [200, { ok: true, text: "Undone: the report is open again" + (m0 && !m0.hidden ? " and the program is back in the lists." : ".") }];
+      }
+      if (r.state !== "open") return [409, { error: "Already " + r.state + (r.decidedBy ? " by " + r.decidedBy : "") + "." }];
       const m = I.programs[r.pid];
       if (action !== "dismiss" && !m) return [409, { error: "That program is gone already (its owner deleted it): dismiss the report." }];
       if (action !== "dismiss" && busy.has(m.id)) return [409, { error: "The program is being saved right now. Try again." }];
@@ -1567,9 +1660,21 @@ function open(opts) {
     if (c === "/creport") {
       const r = R.c[String(b.id || "")];
       if (!r) return [404, { error: "That report is gone." }];
-      if (r.state !== "open") return [409, { error: "Already " + r.state + (r.decidedBy ? " by " + r.decidedBy : "") + "." }];
       const action = String(b.action || "");
-      if (!["dismiss", "delete"].includes(action)) return [400, { error: "dismiss or delete" }];
+      if (!["dismiss", "delete", "undo"].includes(action)) return [400, { error: "dismiss, delete or undo" }];
+      // [2026-12-19] a comment taken down is only marked (it stays in the file), so it can be put back
+      if (action === "undo") {
+        if (r.state === "open") return [409, { error: "That one is open already." }];
+        if (r.state === "deleted" && I.programs[r.pid]) {
+          const C = cfOf(r.pid);
+          if (C.list.some((x) => x.id === r.cid && x.del && x.del.mod)) saveC(r.pid, { ...C, list: C.list.map((x) => (x.id === r.cid && x.del && x.del.mod ? (({ del, ...rest }) => rest)(x) : x)) });
+        }
+        for (const x of Object.values(R.c)) if (x === r || (x.cid === r.cid && x.state === r.state && x.decidedAt === r.decidedAt)) { x.state = "open"; delete x.decidedBy; delete x.decidedAt; }
+        saveReports("c");
+        log("ADMIN", by, "undid the decision on Code Lab comment report", r.id);
+        return [200, { ok: true, text: "Undone: the comment is back and the report is open again." }];
+      }
+      if (r.state !== "open") return [409, { error: "Already " + r.state + (r.decidedBy ? " by " + r.decidedBy : "") + "." }];
       if (action === "delete" && I.programs[r.pid]) {
         const C = cfOf(r.pid);
         if (C.list.some((x) => x.id === r.cid && !x.del)) saveC(r.pid, { ...C, list: C.list.map((x) => (x.id === r.cid ? { ...x, del: { at: now(), by, mod: true } } : x)) });
@@ -1578,7 +1683,35 @@ function open(opts) {
       for (const x of Object.values(R.c)) if (x === r || (action === "delete" && x.cid === r.cid && x.state === "open")) Object.assign(x, { state, decidedBy: by, decidedAt: now() });
       saveReports("c");
       log("ADMIN", by, state, "Code Lab comment report", r.id);
-      return [200, { ok: true, text: action === "delete" ? "The comment is deleted." : "Dismissed." }];
+      return [200, { ok: true, text: action === "delete" ? "The comment is taken down (Undo puts it back)." : "Dismissed." }];
+    }
+    // [2026-12-19] a report on a post on a subpage: dismiss, hide the post, or undo what was decided
+    if (c === "/sreport") {
+      const r = R.s[String(b.id || "")];
+      if (!r) return [404, { error: "That report is gone." }];
+      const action = String(b.action || "");
+      if (!["dismiss", "hide", "undo"].includes(action)) return [400, { error: "dismiss, hide or undo" }];
+      const op = P[r.owner.id], post = op && op.sub && op.sub.posts.find((x) => x.id === r.post);
+      const sameDecision = (x) => x === r || (x.owner.id === r.owner.id && x.post === r.post && x.state === r.state && x.decidedAt === r.decidedAt);
+      if (action === "undo") {
+        if (r.state === "open") return [409, { error: "That one is open already." }];
+        if (r.state === "hidden" && post) { delete post.mod; profilesDirty = true; }
+        for (const x of Object.values(R.s)) if (sameDecision(x)) { x.state = x.auto ? "restored" : "open"; x.decidedBy = by; x.decidedAt = now(); }
+        saveReports("s");
+        log("ADMIN", by, "undid the decision on Code Lab subpage post report", r.id);
+        return [200, { ok: true, text: "Undone: the post is back and " + (r.auto ? "the hide is taken off." : "the report is open again.") }];
+      }
+      if (r.state !== "open") return [409, { error: "Already " + r.state + (r.decidedBy ? " by " + r.decidedBy : "") + "." }];
+      if (action === "hide") {
+        if (!post) return [409, { error: "That post is gone already: dismiss the report." }];
+        if (!post.mod) post.mod = { by, at: now() };
+        profilesDirty = true;
+      }
+      const state = action === "hide" ? "hidden" : "dismissed";
+      for (const x of Object.values(R.s)) if (x === r || (action === "hide" && x.owner.id === r.owner.id && x.post === r.post && x.state === "open")) Object.assign(x, { state, decidedBy: by, decidedAt: now() });
+      saveReports("s");
+      log("ADMIN", by, state, "Code Lab subpage post report", r.id);
+      return [200, { ok: true, text: action === "hide" ? "Hidden: only its owner and the staff see it (Undo is on the report)." : "Dismissed." }];
     }
     return [404, { error: "Not found." }];
   }

@@ -1183,3 +1183,76 @@ test("guard: an address that keeps hitting a limit is slowed, then held off; sta
   const pk = await named("Lab_GuardPeek");
   assert.strictEqual((await call("/api/admin/guard", {}, pk)).code, 403);
 });
+
+// ---------------- [2026-12-19] subpage posts: reports, hiding (with Undo), and what a helper may do ----------------
+test("subpage posts: anyone reports one; the staff hide it (also written as a report, with Undo); a helper can't delete or ban", async () => {
+  const k = await kin(), owner = await named("SubRep_Owner"), fan = await named("SubRep_Fan"), hk = await named("SubRep_Helper");
+  assert.strictEqual((await call("/api/admin/helper", { name: "SubRep_Helper", on: true }, k)).code, 200);
+  const oid = (await call("/api/lab/config", undefined, owner)).j.me.id;
+  await call("/api/lab/sub/new", { title: "News" }, owner);
+  let sub = (await call("/api/lab/sub/post", { text: "A post that gets reported" }, owner)).j.sub;
+  const postId = sub.posts[0].id;
+  // reporting
+  assert.strictEqual((await call("/api/lab/sub/report", { owner: oid, post: postId }, owner)).code, 400, "not your own");
+  assert.strictEqual((await call("/api/lab/sub/report", { owner: oid, post: "nopenope" }, fan)).code, 404);
+  assert.strictEqual((await call("/api/lab/sub/report", { owner: oid, post: postId }, fan)).code, 200);
+  assert.strictEqual((await call("/api/lab/sub/report", { owner: oid, post: postId }, fan)).code, 200, "twice is fine, one report");
+  let rp = (await call("/api/admin/lab/reports", {}, hk)).j;
+  assert.strictEqual(rp.subs.filter((x) => x.post === postId).length, 1);
+  const rid = rp.subs.find((x) => x.post === postId).id;
+  assert.strictEqual(rp.subs.find((x) => x.id === rid).state, "open");
+  // players can't hide; the helper hides (undoable)
+  assert.strictEqual((await call("/api/lab/sub/hide", { owner: oid, post: postId }, fan)).code, 403);
+  assert.strictEqual((await call("/api/lab/sub/hide", { owner: oid, post: postId }, hk)).code, 200);
+  assert.strictEqual((await call("/api/lab/profile?id=" + oid, undefined, fan)).j.profile.sub.posts.length, 0, "others don't see it");
+  const ownerSees = (await call("/api/lab/profile?id=" + oid, undefined, owner)).j.profile.sub.posts;
+  assert.strictEqual(ownerSees.length, 1);
+  assert.strictEqual(ownerSees[0].hidden, true);
+  rp = (await call("/api/admin/lab/reports", {}, hk)).j;
+  assert.strictEqual(rp.subs.find((x) => x.id === rid).state, "hidden", "the open report was decided by the hide");
+  // undo it from the dashboard
+  assert.strictEqual((await call("/api/admin/lab/sreport", { id: rid, action: "undo" }, hk)).code, 200);
+  assert.strictEqual((await call("/api/lab/profile?id=" + oid, undefined, fan)).j.profile.sub.posts.length, 1, "back");
+  assert.strictEqual((await call("/api/admin/lab/reports", {}, hk)).j.subs.find((x) => x.id === rid).state, "open");
+  // a hide with no report: written as one by itself, and its Undo ends it as restored
+  await call("/api/lab/sub/post", { text: "Second post" }, owner);
+  const p2 = (await call("/api/lab/profile?id=" + oid, undefined, owner)).j.profile.sub.posts.find((x) => x.text === "Second post").id;
+  assert.strictEqual((await call("/api/lab/sub/hide", { owner: oid, post: p2 }, k)).code, 200);
+  const auto = (await call("/api/admin/lab/reports", {}, hk)).j.subs.find((x) => x.post === p2);
+  assert.ok(auto && auto.auto && auto.state === "hidden" && auto.decidedBy === "Kineto");
+  assert.strictEqual((await call("/api/lab/sub/unhide", { owner: oid, post: p2 }, hk)).code, 200);
+  assert.strictEqual((await call("/api/admin/lab/reports", {}, hk)).j.subs.find((x) => x.post === p2).state, "restored");
+  // what a helper can't do: delete a program, the no-limit list; a dismiss and a hide have an Undo
+  const prog = (await make(owner, { title: "Reported one" })).j.program;
+  assert.strictEqual((await call("/api/lab/report", { id: prog.id, reason: "inappropriate" }, fan)).code, 200);
+  const pr0 = (await call("/api/admin/lab/reports", {}, hk)).j.programs.find((x) => x.pid === prog.id);
+  assert.strictEqual((await call("/api/admin/lab/report", { id: pr0.id, action: "delete" }, hk)).code, 403, "only Digits and Kineto delete");
+  assert.strictEqual((await call("/api/admin/lab/unlimited", { name: "SubRep_Fan", on: true }, hk)).code, 403);
+  assert.strictEqual((await call("/api/admin/lab/report", { id: pr0.id, action: "hide" }, hk)).code, 200);
+  assert.strictEqual((await call("/api/lab/list?sort=recent", undefined, fan)).j.programs.some((x) => x.id === prog.id), false, "hidden from the lists");
+  assert.strictEqual((await call("/api/admin/lab/report", { id: pr0.id, action: "undo" }, hk)).code, 200);
+  assert.strictEqual((await call("/api/admin/lab/reports", {}, hk)).j.programs.find((x) => x.pid === prog.id).state, "open");
+  assert.strictEqual((await call("/api/admin/lab/report", { id: pr0.id, action: "dismiss" }, hk)).code, 200);
+  assert.strictEqual((await call("/api/admin/lab/report", { id: pr0.id, action: "undo" }, hk)).code, 200);
+  // a helper can't ban (the Players tab's /api/admin/ban stays Digits and Kineto's)
+  assert.notStrictEqual((await call("/api/ban", { name: "SubRep_Fan" }, hk)).code, 200);
+});
+
+test("profile pictures: approving or rejecting can be undone (by a helper too)", async () => {
+  const k = await kin(), owner = await named("PicUndo_Owner"), hk = await named("PicUndo_Helper");
+  assert.strictEqual((await call("/api/admin/helper", { name: "PicUndo_Helper", on: true }, k)).code, 200);
+  const oid = (await call("/api/lab/config", undefined, owner)).j.me.id;
+  await call("/api/lab/avatar", { image: dataUrl(jpeg(200, 200)) }, owner);
+  // reject, then undo: it waits for a check again
+  assert.strictEqual((await call("/api/admin/lab/avatar", { id: oid, action: "reject" }, hk)).code, 200);
+  assert.strictEqual((await call("/api/admin/lab/avatars", {}, hk)).j.avatars.some((x) => x.id === oid), false);
+  assert.strictEqual((await call("/api/admin/lab/avatars", {}, hk)).j.recent.some((x) => x.id === oid && x.action === "reject"), true);
+  assert.strictEqual((await call("/api/admin/lab/avatar", { id: oid, action: "undo" }, hk)).code, 200);
+  assert.strictEqual((await call("/api/admin/lab/avatars", {}, hk)).j.avatars.some((x) => x.id === oid), true);
+  // approve, then undo: not shown any more, waiting again
+  assert.strictEqual((await call("/api/admin/lab/avatar", { id: oid, action: "approve" }, hk)).code, 200);
+  assert.strictEqual((await call("/api/lab/avatar?id=" + oid)).code, 200, "shown");
+  assert.strictEqual((await call("/api/admin/lab/avatar", { id: oid, action: "undo" }, hk)).code, 200);
+  assert.strictEqual((await call("/api/lab/avatar?id=" + oid)).code, 404, "gone from view again");
+  assert.strictEqual((await call("/api/admin/lab/avatars", {}, hk)).j.avatars.some((x) => x.id === oid), true);
+});
