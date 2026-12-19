@@ -28,7 +28,7 @@ const ENTRIES_MAX = 2000, PENDING_PER_ENTRY = 25, PENDING_PER_ACCOUNT = 10, SUBS
 const SUB_HOUR = 10, ENTRY_HOUR = 60;
 
 function open(o) {
-  const { dir, now, log, I, listed, card, who, noteTo, lifted, watch, scriptText } = o;
+  const { dir, now, log, I, listed, card, who, noteTo, lifted, watch, scriptText, retitle } = o;
   const FILE = path.join(dir, "docs.json.gz");
   const save = () => {
     const buf = zlib.gzipSync(Buffer.from(JSON.stringify(D)));
@@ -127,6 +127,7 @@ function open(o) {
     if (e.pid && e.pid !== s.pid) prev.unshift(e.pid);
     e.pid = s.pid;
     e.appr = { by: by.id, at: now(), sid: s.id };
+    if (retitle) retitle(s.pid, Array.from("Documentation: " + e.name).slice(0, 80).join("")); // ([2026-12-19] every documentation program is named so)
     if (prev.length) e.prev = prev.slice(0, 5); else delete e.prev;
     s.state = "approved";
     s.decided = { by: by.id, name: by.name, at: now() };
@@ -321,7 +322,7 @@ function open(o) {
     log("CODE LAB: documentation: " + turned + " repeat submissions turned down, " + swapped + " entries took a better program");
   }
 
-  return { get, post, entries: () => D.entries, subs: () => D.subs };
+  return { get, post, entries: () => D.entries, subs: () => D.subs, isDoc: (pid) => Object.values(D.entries).some((e) => e.pid === pid) };
 }
 
 module.exports = { open, LIBS };

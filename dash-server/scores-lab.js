@@ -113,7 +113,8 @@ const MIT = "Released under the MIT license: https://opensource.org/licenses/MIT
 // only by its link, and the same on any file system), 10 for comments and reports
 const ID_RE = /^[a-z0-9]{12}$/, SUB_RE = /^[a-z0-9]{10}$/;
 // [2026-12-17] a link to a Code Lab program (in comments, updates and bios: see cleanKeep)
-const PROG_LINK = /(?:https?:\/\/)?(?:www\.)?digitsandkineto\.com\/(?:test\/)?codelab\/?(?:full\.html)?\?(?:[^\s#?]*&)?p=([a-z0-9]{12})(?![a-z0-9])(?:[&#][^\s]*)?/gi;
+// [2026-12-19] both forms: .../codelab/?p=ID and .../codelab/program/ID (what the address bar shows now; ID is m[1] or m[2])
+const PROG_LINK = /(?:https?:\/\/)?(?:www\.)?digitsandkineto\.com\/(?:test\/)?codelab\/?(?:program\/([a-z0-9]{12})(?![a-z0-9])(?:[?#][^\s]*)?|(?:full\.html)?\?(?:[^\s#?]*&)?p=([a-z0-9]{12})(?![a-z0-9])(?:[&#][^\s]*)?)/gi;
 const PROG_URL = "https://digitsandkineto.com/codelab/?p=", PROG_LINKS_MAX = 10;
 const ID_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789";
 function newId(taken, n = 12) {
@@ -591,7 +592,10 @@ function open(opts) {
   // merged with the ones made since (scores-ot.js). Saving is as always (anyone in the room);
   // a room nobody's in for 10 minutes goes, with any changes nobody saved. ----
   const rooms = new Map(), roomMaking = new Map();
-  const canEdit = (m, me) => !!me && (m.by === me.id || !!(m.collab && m.collab[me.id]));
+  // [2026-12-19] Digits and Kineto (dev) can edit every documentation program (an entry's docs) without being added
+  const roles = new Map();
+  const devDoc = (m, me) => !!me && roles.get(me.id) === "dev" && DOCS.isDoc(m.id);
+  const canEdit = (m, me) => !!me && (m.by === me.id || !!(m.collab && m.collab[me.id]) || devDoc(m, me));
   async function roomOf(m) {
     let r = rooms.get(m.id);
     if (r) return r;
@@ -664,7 +668,7 @@ function open(opts) {
       ...(me && me.id === m.by ? { mine: true } : {}),
       // ([2026-12-17] the people who edit it with its owner; collab: you're one of them)
       ...(m.collab ? { editors: Object.keys(m.collab).map(Number).filter((x) => nameOf(x)).map((x) => who(x, nameOf)) } : {}),
-      ...(me && m.collab && m.collab[me.id] ? { collab: true } : {}),
+      ...(me && m.by !== me.id && ((m.collab && m.collab[me.id]) || devDoc(m, me)) ? { collab: true } : {}),
       ...(files ? { files: withHeaders(files, m.copy) } : {})
     };
   }
@@ -675,7 +679,52 @@ function open(opts) {
   // [2026-12-18] documentation: the entries, and the programs people send for them (scores-lab-docs.js)
   // [2026-12-19] outside pictures, sounds, videos, scripts, styles and links in HTML programs: checked by hand (scores-lab-assets.js)
   const ASSETS = require("./scores-lab-assets").open({ dir: DIR, now, log });
-  const DOCS = require("./scores-lab-docs").open({ dir: DIR, now, log, I: () => I, listed, card, who, noteTo, lifted, watch, scriptText });
+  // (a documentation program is named "Documentation: <thing>": retitle, when an entry takes it)
+  const retitle = (pid, title) => { const m = I.programs[pid]; if (m && m.title !== title && !busy.has(pid)) setMeta(m, { title, raw: undefined }).then((n) => { if (n) lists.at = 0; }, () => {}); };
+  const DOCS = require("./scores-lab-docs").open({ dir: DIR, now, log, I: () => I, listed, card, who, noteTo, lifted, watch, scriptText, retitle });
+  // [2026-12-19] once: a program whose file starts with its own copyright header again (the one shown above its code is added by the
+  // server) or with the same header twice is tidied to one; and every documentation program is named "Documentation: <thing>"
+  async function tidy() {
+    const marker = path.join(DIR, "tidy-1.done");
+    if (fs.existsSync(marker)) return;
+    let hdr = 0, ttl = 0;
+    const lead = (kind, s) => { let n = 0; for (; n < 12; n++) { const r = stripAnyHeaders(kind, s); if (r === s) break; s = r; } return n; };
+    for (const id of Object.keys(I.programs)) {
+      const m = I.programs[id];
+      if (!m || busy.has(id)) continue;
+      try {
+        const { files } = await readFiles(id);
+        if (I.programs[id] !== m) continue;
+        const out = {};
+        let changed = false;
+        for (const k of Object.keys(files)) {
+          const v = files[k], own = stripHeader(k, v, m.copy) !== v;
+          out[k] = own || lead(k, v) >= 2 ? stripAnyHeaders(k, v) : v;
+          if (out[k] !== v) changed = true;
+        }
+        if (!changed) continue;
+        const zfiles = await squeeze(Buffer.from(JSON.stringify(out)));
+        if (I.programs[id] !== m) continue;
+        let size = 0;
+        for (const k of Object.keys(out)) size += Buffer.byteLength(out[k], "utf8");
+        const next = { ...m, size, h: sha(out), zs: zfiles.length };
+        delete next.votes;
+        writeFile(next, zfiles);
+        keep(next, m.zs);
+        hdr++;
+      } catch (e) { log("CODE LAB: tidy skipped", id, e.message); }
+    }
+    for (const e of Object.values(DOCS.entries())) {
+      const m = e.pid && I.programs[e.pid];
+      const want = Array.from("Documentation: " + e.name).slice(0, TITLE_MAX).join("");
+      if (!m || m.title === want || busy.has(m.id)) continue;
+      try { if (await setMeta(m, { title: want, raw: undefined })) ttl++; } catch (er) { /* next time */ }
+    }
+    lists.at = 0;
+    fs.writeFileSync(marker, new Date().toISOString());
+    log("CODE LAB: tidy: " + hdr + " programs had a repeated copyright header taken off, " + ttl + " documentation programs renamed");
+  }
+  setTimeout(() => { tidy().catch((e) => log("CODE LAB: tidy failed", e.message)); }, 20000).unref();
   const hot = (m, t) => (m.votes || 0) / Math.pow(Math.max(0, t - m.at) / 3600000 + HOT_OFFSET, HOT_GRAVITY);
   // the three lists, sorted again at most every 10 seconds
   const lists = { at: 0, recent: [], votes: [], hot: [] };
@@ -769,7 +818,7 @@ function open(opts) {
     let out = "", last = 0, n = 0, m;
     PROG_LINK.lastIndex = 0;
     while ((m = PROG_LINK.exec(raw)) && n < PROG_LINKS_MAX) {
-      out += F.clean(raw.slice(last, m.index), mentionOk) + PROG_URL + m[1].toLowerCase();
+      out += F.clean(raw.slice(last, m.index), mentionOk) + PROG_URL + (m[1] || m[2]).toLowerCase();
       // (a full stop or a bracket right after the link is the sentence's, not the link's)
       const tail = /[.,!?;:)\]'"]+$/.exec(m[0]);
       last = m.index + m[0].length - (tail ? tail[0].length : 0);
@@ -783,6 +832,7 @@ function open(opts) {
   // ctx: { me, role, ip, ok, fail, over, nameOf }, from scores-server.js
   async function handle(req, res, url, p0, ctx) {
     if (ctx.hasName) mentionOk = ctx.hasName;
+    if (ctx.me) roles.set(ctx.me.id, ctx.role);
     const { me, ok, fail, over, nameOf } = ctx;
     const c = p0.slice(8); // "/program", "/create"...
     const TOO_BIG = "That program is too big: a program's code can be up to 1 MB.";
@@ -1896,7 +1946,10 @@ function open(opts) {
     return [404, { error: "Not found." }];
   }
 
-  return { handle, admin, flush, load, relist: () => { lists.at = 0; }, contests: () => K, index: () => I, votes: () => V, reports: () => R, fileOf, thumbOf, used: (pid) => usedBy.get(pid) || 0, profiles: () => P, notes: () => NT, bots: BOT, setLabMax: (n) => { labMax = n || LAB_MAX; } };
+  // (for the tests: put files into a program as they are, headers and all, and run the tidy again)
+  const testPut = async (id, files) => { const m = I.programs[id]; writeFile({ ...m }, await squeeze(Buffer.from(JSON.stringify(files)))); };
+  const testTidy = async () => { try { fs.unlinkSync(path.join(DIR, "tidy-1.done")); } catch (e) { /* none */ } await tidy(); };
+  return { handle, admin, flush, load, tidy: testTidy, put: testPut, relist: () => { lists.at = 0; }, contests: () => K, index: () => I, votes: () => V, reports: () => R, fileOf, thumbOf, used: (pid) => usedBy.get(pid) || 0, profiles: () => P, notes: () => NT, bots: BOT, setLabMax: (n) => { labMax = n || LAB_MAX; } };
 }
 
 module.exports = { open, FORMATS, SRC_MAX, BODY_MAX, LIMITS, IP_LIMITS, NEW_DAYS, NEW_CREATE_DAY, NEW_ACCOUNT_MAX, ACCOUNT_MAX, REPORT_REASONS, HOT_GRAVITY, HOT_OFFSET, header, stripHeader, unpack, jpegSize, thumbIn, canvasIn };

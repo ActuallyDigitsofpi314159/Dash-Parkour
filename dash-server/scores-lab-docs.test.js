@@ -236,3 +236,44 @@ test("docs: repeats waiting are turned down once (the best kept), and blank plac
   assert.strictEqual(Object.keys(d.entries()).length, n);
   assert.strictEqual(told.length, 3);
 });
+
+test("docs: an entry's program is named \"Documentation: <thing>\"; Digits and Kineto can edit it; links in either address form stay in comments", async () => {
+  const k = await kin(), pk = await named("Docs_Titler");
+  const mine = (await make(pk, { title: "my rect explainer" })).j.program;
+  assert.strictEqual((await submit(pk, "pjs/rect", mine.id)).code, 200);
+  const sid = (await entry("pjs/rect", k)).j.entry.queue.find((q) => q.program && q.program.id === mine.id).id;
+  assert.strictEqual((await decide(k, sid, true)).code, 200);
+  await new Promise((r) => setTimeout(r, 300));
+  const g = await get(mine.id, k);
+  assert.strictEqual(g.j.program.title, "Documentation: rect");
+  assert.strictEqual(g.j.program.collab, true, "a dev edits docs without being added");
+  const s = await save(k, { id: mine.id, v: g.j.program.v, files: { js: "rect(5, 5, 20, 20);\n" } });
+  assert.strictEqual(s.code, 200, JSON.stringify(s.j));
+  const other = await named("Docs_Nobody");
+  assert.strictEqual((await save(other, { id: mine.id, v: s.j.program.v, files: { js: "x" } })).code, 403, "others can't");
+  // a program link in a comment: the address-bar form and the old one both stay (as the one canonical address)
+  const c1 = await call("/api/lab/comment", { id: mine.id, text: "see https://digitsandkineto.com/codelab/program/" + mine.id + " and https://digitsandkineto.com/codelab/?p=" + mine.id + "." }, pk);
+  assert.strictEqual(c1.code, 200, JSON.stringify(c1.j));
+  const list = (await call("/api/lab/comments?id=" + mine.id, undefined, pk)).j.comments;
+  const txt = JSON.stringify(list);
+  assert.ok(txt.includes("https://digitsandkineto.com/codelab/?p=" + mine.id), txt);
+  assert.ok(!txt.includes("###"), "not hashed out: " + txt);
+});
+
+test("tidy: a copyright header written into a program's file twice (or once more than the shown one) is taken down to the one shown", async () => {
+  const k = await named("Tidy_Maker");
+  const p = (await make(k, { title: "Headers", files: { js: "rect(1, 2, 3, 4);\n" } })).j.program;
+  const mine = L.header("js", [{ y: new Date().getFullYear(), n: "Tidy_Maker" }]);
+  const other = L.header("js", [{ y: 2026, n: "Somebody_Else" }]);
+  const LAB = S.LAB;
+  assert.ok(LAB && LAB.put, "the lab handle");
+  await LAB.put(p.id, { js: mine + mine + "rect(1, 2, 3, 4);\n" });
+  const q = (await make(k, { title: "Foreign", files: { js: "ellipse(1, 2, 3, 4);\n" } })).j.program;
+  await LAB.put(q.id, { js: other + "ellipse(1, 2, 3, 4);\n" });
+  await LAB.tidy();
+  const a = (await get(p.id, k)).j.program.files.js;
+  assert.strictEqual((a.match(/Copyright \(c\)/g) || []).length, 1, a);
+  assert.ok(a.includes("rect(1, 2, 3, 4);"));
+  const b = (await get(q.id, k)).j.program.files.js;
+  assert.strictEqual((b.match(/Copyright \(c\)/g) || []).length, 2, "another person's header (not a repeat) stays: " + b);
+});
