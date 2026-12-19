@@ -310,7 +310,8 @@ function open(opts) {
   // days: { accountId: [day, n] }   (programs made today)
   // gone: { id: { title, name, by, at } }   (a deleted program that had spin-offs)
   // free: { accountId: { by, at } }   [2026-12-18] accounts whose limit on new programs is lifted (staff set it, /api/admin/lab/unlimited)
-  let I = { programs: {}, days: {}, gone: {}, free: {} };
+  // bytes: { accountId: [day, n] }   the source bytes an unlimited account uploaded today (DAY_DATA a day)
+  let I = { programs: {}, days: {}, gone: {}, free: {}, bytes: {} };
   const dayKey = (t) => { const d = new Date(t); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); };
   let V = {}; // votes: { programId: { accountId: at } }
   let dirty = false, votesDirty = false, profilesDirty = false, notesDirty = false;
@@ -329,7 +330,7 @@ function open(opts) {
   const dropKid = (m) => { const s = m.parent && kids.get(m.parent.id); if (s) { s.delete(m.id); if (!s.size) kids.delete(m.parent.id); } };
   function load() {
     const saved = readGz(INDEX_FILE, null);
-    I = { programs: (saved && saved.programs) || {}, days: (saved && saved.days) || {}, gone: (saved && saved.gone) || {}, free: (saved && saved.free) || {} };
+    I = { programs: (saved && saved.programs) || {}, days: (saved && saved.days) || {}, gone: (saved && saved.gone) || {}, free: (saved && saved.free) || {}, bytes: (saved && saved.bytes) || {} };
     const at = (saved && saved.at) || 0;
     // the program files are the truth: one the index missed or that changed after the index
     // was written is read back; an index entry with no file goes; a .tmp left by a crash goes
@@ -370,6 +371,7 @@ function open(opts) {
       try {
         const today = dayKey(now());
         for (const pid of Object.keys(I.days)) if (I.days[pid][0] !== today) delete I.days[pid];
+        for (const pid of Object.keys(I.bytes || {})) if (I.bytes[pid][0] !== today) delete I.bytes[pid];
         writeGz(INDEX_FILE, { at: now(), ...I });
       } catch (e) { dirty = true; log("CODE LAB: INDEX SAVE FAILED", e.message); }
     }
@@ -493,6 +495,13 @@ function open(opts) {
     log("CODE LAB: deleted", m.id, "(" + m.title + ") by", by);
   }
   const lifted = (id) => !!(I.free && I.free[id]);
+  // [2026-12-18] an unlimited account: no count limits (makes, saves, docs sends) and no total-space cap,
+  // but at most DAY_DATA bytes of code and pictures uploaded a day (kept on disk with the index)
+  const DAY_DATA = 50 * 1024 * 1024;
+  const dayBytes = (id) => { const d = I.bytes && I.bytes[id]; return d && d[0] === dayKey(now()) ? d[1] : 0; };
+  const addBytes = (id, n) => { if (!I.bytes) I.bytes = {}; I.bytes[id] = [dayKey(now()), dayBytes(id) + n]; dirty = true; };
+  const dataFull = (id, n) => lifted(id) && dayBytes(id) + n > DAY_DATA;
+  const DATA_TEXT = "That's the 50 MB of uploads a day this account gets. Try again tomorrow.";
   const madeToday = (pid) => { const d = I.days[pid]; return d && d[0] === dayKey(now()) ? d[1] : 0; };
 
   // ---- what a browser sees ----
@@ -893,7 +902,7 @@ function open(opts) {
     const ipKey = "ip" + (ctx.ip || "?");
     const ipOver = (kind, max, ms) => !staff && over(kind, ipKey, max, ms);
     const fresh = !staff && !!me.at && now() - me.at < NEW_DAYS * 86400000;
-    const spaceMax = fresh ? NEW_ACCOUNT_MAX : ACCOUNT_MAX;
+    const spaceMax = lifted(me.id) ? Infinity : fresh ? NEW_ACCOUNT_MAX : ACCOUNT_MAX;
     const SPACE_TEXT = fresh ? "New accounts get " + (NEW_ACCOUNT_MAX >> 20) + " MB of Code Lab space for their first " + NEW_DAYS + " days. Delete a program to make room, or wait a few days." : "Your programs have used all of your Code Lab space. Delete some to make more.";
 
     // ---- a new program: { format, title, description, files, hidden }, or a spin-off of a
@@ -933,6 +942,7 @@ function open(opts) {
       }
       const zfiles = await squeeze(Buffer.from(JSON.stringify(files)));
       if ((usedBy.get(me.id) || 0) + zfiles.length > spaceMax) return fail(403, SPACE_TEXT, { full: true });
+      if (dataFull(me.id, size + (th.buf ? th.buf.length : 0))) return fail(429, DATA_TEXT, { dayData: true });
       const id = newId((x) => !!I.programs[x] || fs.existsSync(fileOf(x)));
       if (th.buf) writeWhole(thumbOf(id), th.buf);
       const meta = { id, by: me.id, name: me.name, format: fmt, title: t.title, desc: t.desc, ...(t.raw ? { raw: t.raw } : {}), ...(cv.canvas ? { canvas: cv.canvas } : {}), ...(th.buf ? { th: at } : {}), copy, ...(parent ? { parent: { id: parent.id, title: parent.title, name: nameOf(parent.by) || parent.name, by: parent.by } } : {}), at, up: at, v: 1, hidden: !!b.hidden, size, zs: zfiles.length, h: sha(files) };
@@ -941,6 +951,7 @@ function open(opts) {
       addKid(meta);
       lists.at = 0;
       I.days[me.id] = [dayKey(at), madeToday(me.id) + 1];
+      if (free) addBytes(me.id, size + (th.buf ? th.buf.length : 0));
       log("CODE LAB: made", id, FORMAT_NAMES[fmt], parent ? "(a spin-off of " + parent.id + ")" : "", "by", me.name, size + " bytes");
       return ok({ program: view(meta, files, me, nameOf) });
     }
@@ -1348,7 +1359,7 @@ function open(opts) {
     // version this editor has (another tab or device saved meanwhile: 409 with the version
     // now, nothing written) ----
     if (c === "/save") {
-      if (over("labsave", pkey, LIMITS.saveHour, 3600000) || ipOver("labsaveip", IP_LIMITS.saveHour, 3600000)) return fail(429, "That's a lot of saves. Wait a few minutes.");
+      if (!lifted(me.id) && (over("labsave", pkey, LIMITS.saveHour, 3600000) || ipOver("labsaveip", IP_LIMITS.saveHour, 3600000))) return fail(429, "That's a lot of saves. Wait a few minutes.");
       if (Number(b.v) !== m.v) return fail(409, "This program was saved from somewhere else meanwhile. Open it again to get that version.", { stale: true, v: m.v });
       const t = textsIn(b, m);
       if (t.error) return fail(400, t.error);
@@ -1375,12 +1386,14 @@ function open(opts) {
         return ok({ program: view(m, fi ? fi.files : null, me, nameOf), same: true }); // (nothing changed: nothing written)
       }
       if ((filesChange || th.buf) && !roomLeft()) return fail(507, FULL_TEXT, { noRoom: true });
+      const upBytes = (filesChange ? fi.size : 0) + (th.buf ? th.buf.length : 0);
+      if (upBytes && dataFull(me.id, upBytes)) return fail(429, DATA_TEXT, { dayData: true });
       busy.add(id);
       try {
         let zfiles;
         if (filesChange) {
           zfiles = await squeeze(Buffer.from(JSON.stringify(fi.files)));
-          if (zfiles.length > m.zs && (usedBy.get(m.by) || 0) - m.zs + zfiles.length > (owner ? spaceMax : ACCOUNT_MAX)) return fail(403, owner ? SPACE_TEXT : "The program's owner has used all of their Code Lab space.", { full: true });
+          if (zfiles.length > m.zs && (usedBy.get(m.by) || 0) - m.zs + zfiles.length > (owner ? spaceMax : lifted(m.by) ? Infinity : ACCOUNT_MAX)) return fail(403, owner ? SPACE_TEXT : "The program's owner has used all of their Code Lab space.", { full: true });
           next.size = fi.size;
           next.h = sha(fi.files);
         } else zfiles = (await readFiles(id)).zfiles;
@@ -1392,6 +1405,7 @@ function open(opts) {
         writeFile(next, zfiles);
         keep(next, m.zs);
         if (next.title !== m.title) lists.at = 0;
+        if (lifted(me.id) && upBytes) addBytes(me.id, upBytes);
       } finally { busy.delete(id); }
       // ([2026-12-17] the others editing it live hear it was saved, and get the new version)
       const room = rooms.get(id);

@@ -257,6 +257,18 @@ test("no program limit: staff lift it for one account (by username), and put it 
   const me = (await make(k)).j.program.author.id;
   S.LAB.index().days[me] = [S.LAB.index().days[me][0], L.LIMITS.createDay + 5];
   assert.strictEqual((await make(k)).code, 200, "past the day too");
+  // saves: past the hourly limit
+  const sp = (await make(k, { title: "saver" })).j.program;
+  let sv = sp.v, lastSave;
+  for (let i = 0; i < L.LIMITS.saveHour + 5; i++) { lastSave = await save(k, { id: sp.id, v: sv, files: { js: "rect(" + i + ", 1, 2, 3);\n" } }); assert.strictEqual(lastSave.code, 200, "free save " + i); sv = lastSave.j.program.v; }
+  // 50 MB of uploads a day, then it stops with a clear message (and starts again the next day)
+  S.LAB.index().bytes[me] = [S.LAB.index().bytes[me][0], 50 * 1024 * 1024 - 10];
+  const full = await make(k, { files: { js: "x".repeat(100) } });
+  assert.strictEqual(full.code, 429);
+  assert.match(full.j.error, /50 MB/);
+  assert.strictEqual((await save(k, { id: sp.id, v: sv, files: { js: "rect(9, 9, 9, 9); // " + "y".repeat(50) + "\n" } })).code, 429, "saves count too");
+  S.LAB.index().bytes[me] = ["1999-01-01", 50 * 1024 * 1024];
+  assert.strictEqual((await make(k)).code, 200, "a new day");
   // everyone else still has it
   for (let i = 0; i < L.LIMITS.createHour; i++) await make(other, { title: "o" + i });
   assert.strictEqual((await make(other)).code, 429);

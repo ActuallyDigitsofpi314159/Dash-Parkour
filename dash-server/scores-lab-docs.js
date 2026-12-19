@@ -146,7 +146,8 @@ function open(o) {
     // send a program of yours as an entry's docs: { entry, pid }
     if (c === "/docs/submit") {
       if (!E) return fail(404, "There's no documentation entry like that.", { gone: true });
-      if (over("labdocsub", pkey, SUB_HOUR, 3600000)) return fail(429, "That's a lot of submissions. Wait a while.");
+      const free = !!(I().free && I().free[me.id]); // [2026-12-18] an account with no limits (its 50 MB a day of uploads is kept in scores-lab.js)
+      if (!free && over("labdocsub", pkey, SUB_HOUR, 3600000)) return fail(429, "That's a lot of submissions. Wait a while.");
       const m = /^[a-z0-9]{12}$/.test(String(b.pid || "")) && I().programs[String(b.pid)];
       if (!m) return fail(404, "There's no program at that link (it may have been deleted).", { gone: true });
       if (m.by !== me.id) return fail(403, "You can only send your own programs.");
@@ -155,7 +156,7 @@ function open(o) {
       if (E.pid === m.id) return fail(400, "That program is already this entry's documentation.");
       const mine = Object.values(D.subs).filter((s) => s.by === me.id && s.state === "pending");
       // (sending again swaps your waiting one for this entry)
-      if (mine.filter((s) => s.entry !== E.id).length >= PENDING_PER_ACCOUNT) return fail(429, "You already have " + PENDING_PER_ACCOUNT + " waiting for a check. Wait for those first.");
+      if (!free && mine.filter((s) => s.entry !== E.id).length >= PENDING_PER_ACCOUNT) return fail(429, "You already have " + PENDING_PER_ACCOUNT + " waiting for a check. Wait for those first.");
       if (pendingOf(E.id).length >= PENDING_PER_ENTRY) return fail(429, "This entry has a lot waiting for a check already. Try again later.");
       for (const s of mine) if (s.entry === E.id) s.state = "withdrawn";
       const sid = newId((x) => !!D.subs[x]);
