@@ -59,8 +59,8 @@ function open(o) {
   // [2026-12-18] Programs to add as docs (scores-lab-docs-add.js), applied once each: an entry that
   // isn't there is made, a blank one gets the program, one that has documentation keeps it. The
   // key is kept, so a moderator who later clears or deletes an entry isn't overruled at restart.
-  try {
-    const add = require("./scores-lab-docs-add");
+  for (const file of ["./scores-lab-docs-add", "./scores-lab-docs-add2"]) try {
+    const add = require(file);
     D.added = D.added || [];
     if (!D.added.includes(add.key)) {
       let made = 0, filled = 0;

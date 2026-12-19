@@ -1176,7 +1176,7 @@ async function handle(req, res) {
   }
   // [2026-12-16] DK Code Lab (scores-lab.js): it reads its own requests (a program is up to 1 MB,
   // and one that's too big gets a 413 that says so)
-  if (p0.startsWith("/api/lab/")) return LAB.handle(req, res, url, p0, { me, role: roleOf(me), ip, ok, fail, over, nameOf: (id) => (DB.players.list[id] || {}).name || "" });
+  if (p0.startsWith("/api/lab/")) return LAB.handle(req, res, url, p0, { me, role: roleOf(me), ip, ok, fail, over, nameOf: (id) => (DB.players.list[id] || {}).name || "", hasName: (n) => { const lc = String(n).toLowerCase(); return Object.values(DB.players.list).some((x) => x.lc === lc); } });
   if (req.method !== "POST") return fail(404, "Not found.");
   const b = await body(req, p0 === "/api/maze/done" ? 1600000 : p0 === "/api/dash/rec" ? REC_MAX * 1.4 + 4096 : p0 === "/api/save" ? SAVE_MAX + 4096 : 4096); // (a level's steps can be long)
 

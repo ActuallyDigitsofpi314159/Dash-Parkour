@@ -86,8 +86,20 @@ function joinedOf(P) {
   return { s, map };
 }
 // the bad words as ### (txtBuiltin in dk-multiplayer.js)
+// [2026-12-19] "he'll" is "hell" with the apostrophe taken out (that's how "f.u.c.k" is caught), and it hashed the
+// "he'll" in "he'll be there" (and the word after it, as "hell a" is "hella"). A contraction is put aside as plain
+// letters while the rest is checked, and put back after.
+const CONTRACTION = /\bhe['\u2019]ll\b/gi;
 function words(s) {
   s = String(s == null ? "" : s);
+  const mask = [];
+  CONTRACTION.lastIndex = 0;
+  const t = s.replace(CONTRACTION, (m, at) => { mask.push([at, m.length]); return "z".repeat(m.length); });
+  if (mask.length) {
+    const r = words(t).split("");
+    for (const [at, n] of mask) for (let j = at; j < at + n; j++) r[j] = s.charAt(j);
+    return r.join("");
+  }
   const out = s.split("");
   const P = plainOf(s);
   for (const V of [P, joinedOf(P)]) {
@@ -142,14 +154,16 @@ const PRIVATE = [
   /(?:\+?\d[\s().-]*){10,}/g,
   /\(?\b\d{3}\)?[\s.-]+\d{3}[\s.-]+\d{4}\b/g,
   /\b\d{3}[\s.-]\d{4}\b/g,
-  /(^|\s)@[a-z0-9_.]{3,}/gi,
+  /(^|\s)@[a-z0-9_.]{3,}/gi, // (an @name of a real account stays: see clean's keep)
   /\b\d{1,6}\s+(?:[a-z]+\s+){1,2}(?:street|avenue|ave|road|rd|drive|lane|ln|court|boulevard|blvd|circle|parkway|pkwy|highway|hwy|terrace)\b\.?/gi,
   /\b(?:discord|snapchat|snap chat|instagram|tiktok|tik tok|whatsapp|whats app|telegram|kik|facebook|messenger)\b/gi
 ];
-function hidePrivate(text) {
+// mention: (name) => true when that's an account, so "@name" stays as typed (Code Lab: people tag each other)
+function hidePrivate(text, mention) {
   let out = String(text == null ? "" : text);
   for (const rx of PRIVATE) {
     out = out.replace(rx, (m, lead) => {
+      if (mention && /^\s*@[a-z0-9_.]{3,}$/i.test(m)) { const nm = m.replace(/^\s*@/, "").replace(/\.+$/, ""); try { if (mention(nm)) return m; } catch (e) {} }
       const keep = typeof lead === "string" && /^\s*$/.test(lead) ? lead : "";
       return keep + m.slice(keep.length).replace(/\S/g, "#");
     });
@@ -158,10 +172,10 @@ function hidePrivate(text) {
 }
 
 // what everyone sees: bad words, links and personal info as ### (the same length as typed)
-function clean(s) {
+function clean(s, mention) {
   let r = String(s == null ? "" : s);
   try { r = words(r); } catch (e) {}
-  try { r = hidePrivate(r); } catch (e) {}
+  try { r = hidePrivate(r, mention); } catch (e) {}
   return r;
 }
 

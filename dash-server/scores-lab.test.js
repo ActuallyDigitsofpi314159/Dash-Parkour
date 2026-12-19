@@ -1323,3 +1323,12 @@ test("public contests: anyone posts one, a moderator approves it, sign-ups notif
   assert.strictEqual(sc.j.contest.status, undefined);
   assert.strictEqual((await call("/api/lab/contests", undefined, a)).j.contests.some((x) => x.id === sc.j.contest.id), true);
 });
+
+test("the filter: he'll is a word (not hell), and @name of a real account stays", () => {
+  const F = require("./scores-filter");
+  assert.strictEqual(F.clean("he'll be there, he'll a good one"), "he'll be there, he'll a good one");
+  assert.strictEqual(F.clean("hell"), "####", "hell still is");
+  assert.strictEqual(F.clean("hi @cwalsh and @nobody1"), "hi ####### and ########", "without a list of accounts, handles are hidden as before");
+  assert.strictEqual(F.clean("hi @cwalsh and @nobody1", (n) => n === "cwalsh"), "hi @cwalsh and ########");
+  assert.strictEqual(F.clean("pizza, con, and dot."), "pizza, con, and dot.");
+});

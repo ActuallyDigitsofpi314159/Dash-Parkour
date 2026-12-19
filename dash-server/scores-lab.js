@@ -407,6 +407,8 @@ function open(opts) {
   reportsPrune();
   setInterval(reportsPrune, 3600000).unref();
 
+  // [2026-12-19] "@name" in a comment, bio or update stays when that's a real account (set from the server, see handle)
+  let mentionOk = null;
   // ---- contests: { id: { id, title, desc, by, name, at, ends, closed, entries: [{ pid, by,
   // at }], winners: [pid] } }: ends 0 for no end; one entry per account (entering again swaps it)
   const CONTESTS_FILE = path.join(DIR, "contests.json.gz");
@@ -446,7 +448,7 @@ function open(opts) {
   // not filtered, links and all)
   function contestIn(b, k, nameOf, user) {
     // user: the person posting when they aren't staff: their words are filtered and the starter program must be theirs
-    const flt = (s) => (user ? F.clean(s) : s);
+    const flt = (s) => (user ? F.clean(s, mentionOk) : s);
     const title = b.title === undefined && k ? k.title : flt(oneLine(b.title));
     const desc = b.description === undefined && k ? k.desc : flt(manyLines(b.description));
     const reward = b.reward === undefined && k ? k.reward || "" : flt(manyLines(b.reward));
@@ -710,8 +712,8 @@ function open(opts) {
     if (desc !== null && chars(desc) > DESC_MAX) return { error: "A description is up to " + DESC_MAX + " characters." };
     const raw = { ...((m && m.raw) || {}) };
     const out = {};
-    if (title !== null) { out.title = F.clean(title || "Untitled"); if (out.title !== (title || "Untitled")) raw.title = title; else delete raw.title; }
-    if (desc !== null) { out.desc = F.clean(desc); if (out.desc !== desc) raw.desc = desc; else delete raw.desc; }
+    if (title !== null) { out.title = F.clean(title || "Untitled", mentionOk); if (out.title !== (title || "Untitled")) raw.title = title; else delete raw.title; }
+    if (desc !== null) { out.desc = F.clean(desc, mentionOk); if (out.desc !== desc) raw.desc = desc; else delete raw.desc; }
     out.raw = Object.keys(raw).length ? raw : undefined;
     return out;
   }
@@ -756,19 +758,20 @@ function open(opts) {
     let out = "", last = 0, n = 0, m;
     PROG_LINK.lastIndex = 0;
     while ((m = PROG_LINK.exec(raw)) && n < PROG_LINKS_MAX) {
-      out += F.clean(raw.slice(last, m.index)) + PROG_URL + m[1].toLowerCase();
+      out += F.clean(raw.slice(last, m.index), mentionOk) + PROG_URL + m[1].toLowerCase();
       // (a full stop or a bracket right after the link is the sentence's, not the link's)
       const tail = /[.,!?;:)\]'"]+$/.exec(m[0]);
       last = m.index + m[0].length - (tail ? tail[0].length : 0);
       PROG_LINK.lastIndex = last;
       n++;
     }
-    return out + F.clean(raw.slice(last));
+    return out + F.clean(raw.slice(last), mentionOk);
   }
 
   // ---- the routes: /api/lab/... (scores-server.js sends them here) ----
   // ctx: { me, role, ip, ok, fail, over, nameOf }, from scores-server.js
   async function handle(req, res, url, p0, ctx) {
+    if (ctx.hasName) mentionOk = ctx.hasName;
     const { me, ok, fail, over, nameOf } = ctx;
     const c = p0.slice(8); // "/program", "/create"...
     const TOO_BIG = "That program is too big: a program's code can be up to 1 MB.";
@@ -1010,7 +1013,7 @@ function open(opts) {
           if (m.hidden || m.mod) return fail(400, "That program is hidden: show it in the lists first, so everyone can see your entry.");
           let team = "";
           if (k.mode === "team") {
-            team = F.clean(oneLine(b.team !== undefined ? b.team : before && before.team)).slice(0, 40);
+            team = F.clean(oneLine(b.team !== undefined ? b.team : before && before.team), mentionOk).slice(0, 40);
             if (!team) return fail(400, "This is a team contest: give your team's name.");
           }
           entries.push({ pid: m.id, by: me.id, at: before ? before.at : now(), ...(team ? { team } : {}), ...(before && typeof before.score === "number" ? { score: before.score } : {}) });
@@ -1063,7 +1066,7 @@ function open(opts) {
       }
       // post an update (the people in it are told): { id, text }
       if (c === "/contest/update") {
-        const text = (staff ? (x) => x : F.clean)(manyLines(b.text));
+        const text = (staff ? (x) => x : (x) => F.clean(x, mentionOk))(manyLines(b.text));
         if (!text) return fail(400, "Write the update first.");
         if (chars(text) > 1000) return fail(400, "An update is up to 1000 characters.");
         if (over("labcupd", pkey, 30, 3600000)) return fail(429, "Too fast. Wait a few minutes.");
@@ -1102,7 +1105,7 @@ function open(opts) {
       }
       // the bracket, as the person running it writes it (rounds and who plays whom): { id, text }
       if (c === "/contest/bracket") {
-        const text = (staff ? (x) => x : F.clean)(manyLines(b.text));
+        const text = (staff ? (x) => x : (x) => F.clean(x, mentionOk))(manyLines(b.text));
         if (chars(text) > CONTEST_BRACKET_MAX) return fail(400, "A bracket is up to " + CONTEST_BRACKET_MAX + " characters.");
         const next = { ...k };
         if (text) next.bracket = text; else delete next.bracket;
@@ -1267,7 +1270,7 @@ function open(opts) {
         if (!title) return fail(400, "Give your subpage a title.");
         if (chars(title) > SUB_TITLE_MAX) return fail(400, "A subpage's title is up to " + SUB_TITLE_MAX + " characters.");
         if (over("labsubnew", pkey, LIMITS.subNewDay, 86400000)) return fail(429, "That's a lot of subpages for one day.");
-        pr.sub = { id: newId(() => false, 10), title: F.clean(title), at: now(), posts: [], subs: {} };
+        pr.sub = { id: newId(() => false, 10), title: F.clean(title, mentionOk), at: now(), posts: [], subs: {} };
         P[me.id] = pr;
         profilesDirty = true;
         return ok({ sub: subView(me.id, pr.sub, me, nameOf, ctx.role) });
