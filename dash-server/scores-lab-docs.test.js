@@ -190,3 +190,49 @@ test("docs: kept across a restart, and a program's code stays in its own file", 
   assert.ok(saved.entries["pjs/translate"].pid, "ellipse's docs program is kept");
   assert.ok(!JSON.stringify(saved).includes("rect(10"), "no source in docs.json.gz");
 });
+
+test("docs: repeats waiting are turned down once (the best kept), and blank placeholders are made once", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dk-labdocs-dedup-"));
+  const zlib = require("zlib");
+  const pid = (n) => String(n).padStart(12, "a");
+  const prog = (n, votes) => ({ id: pid(n), by: n, title: "P" + n, votes, up: n, at: n });
+  const programs = {};
+  for (const [n, v] of [[1, 5], [2, 0], [3, 0], [4, 9], [5, 1], [6, 3], [7, 0]]) programs[pid(n)] = prog(n, v);
+  programs[pid(8)] = { ...prog(8, 0), hidden: true };
+  const sub = (id, entry, n) => ({ id, entry, pid: pid(n), by: n, name: "u" + n, at: 100 + n, state: "pending" });
+  const D = {
+    entries: {
+      "pjs/zzdone": { id: "pjs/zzdone", lib: "pjs", cat: "x", name: "zzdone", about: "", pid: pid(1), appr: { by: 0, at: 1 } },
+      "pjs/zzblank": { id: "pjs/zzblank", lib: "pjs", cat: "x", name: "zzblank", about: "" },
+      "pjs/zzbetter": { id: "pjs/zzbetter", lib: "pjs", cat: "x", name: "zzbetter", about: "", pid: pid(2), appr: { by: 0, at: 1 } }
+    },
+    subs: {
+      s1: sub("s1", "pjs/zzdone", 3),                                  // repeat for one that has good docs: turned down
+      s2: sub("s2", "pjs/zzblank", 5), s3: sub("s3", "pjs/zzblank", 6), s4: sub("s4", "pjs/zzblank", 7), // 6 has the most hearts
+      s5: sub("s5", "pjs/zzbetter", 4),                                // 9 hearts beats the 0 it has: becomes the docs
+      s6: sub("s6", "pjs/zzblank", 8)                                  // hidden: withdrawn
+    }
+  };
+  fs.writeFileSync(path.join(dir, "docs.json.gz"), zlib.gzipSync(Buffer.from(JSON.stringify(D))));
+  const told = [];
+  const open = () => require("./scores-lab-docs").open({ dir, now: () => 1000, log: () => {}, I: () => ({ programs }), listed: (m) => !m.hidden && !m.mod, card: (m) => ({ id: m.id }), who: () => ({}), noteTo: (to, n) => told.push([to, n.x]), lifted: () => false, watch: () => {}, scriptText: () => "" });
+  let d = open();
+  const E = d.entries(), S = d.subs();
+  assert.strictEqual(S.s1.state, "rejected");
+  assert.strictEqual(E["pjs/zzdone"].pid, pid(1), "its docs stay");
+  assert.strictEqual(S.s3.state, "pending", "the one with the most hearts stays for a moderator");
+  assert.strictEqual(S.s2.state, "rejected");
+  assert.strictEqual(S.s4.state, "rejected");
+  assert.strictEqual(S.s6.state, "withdrawn");
+  assert.strictEqual(E["pjs/zzbetter"].pid, pid(4), "the better program took over");
+  assert.deepStrictEqual(E["pjs/zzbetter"].prev, [pid(2)]);
+  assert.ok(told.some(([to, x]) => to === 3 && /already has good documentation/.test(x)), "told");
+  // the placeholders: made once, blank, and nothing overwritten
+  assert.ok(E["p5/preload"] && !E["p5/preload"].pid);
+  assert.ok(E["html/grid"] && !E["html/grid"].pid && E["html/css-variables"].lib === "html");
+  assert.ok(E["pjs/ellipse"] && E["pjs/ellipse"].pid, "an entry with docs keeps them");
+  const n = Object.keys(E).length;
+  d = open(); // (again: nothing is done twice)
+  assert.strictEqual(Object.keys(d.entries()).length, n);
+  assert.strictEqual(told.length, 3);
+});

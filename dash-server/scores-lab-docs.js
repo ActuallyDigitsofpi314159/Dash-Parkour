@@ -59,15 +59,22 @@ function open(o) {
   // [2026-12-18] Programs to add as docs (scores-lab-docs-add.js), applied once each: an entry that
   // isn't there is made, a blank one gets the program, one that has documentation keeps it. The
   // key is kept, so a moderator who later clears or deletes an entry isn't overruled at restart.
-  for (const file of ["./scores-lab-docs-add", "./scores-lab-docs-add2"]) try {
+  for (const file of ["./scores-lab-docs-add", "./scores-lab-docs-add2", "./scores-lab-docs-add3"]) try {
     const add = require(file);
     D.added = D.added || [];
     if (!D.added.includes(add.key)) {
       let made = 0, filled = 0;
       for (const s of add.entries) {
-        if (!LIBS[s.lib] || !/^[a-z0-9]{12}$/.test(s.pid || "") || !slug(s.name)) continue;
+        const hasPid = /^[a-z0-9]{12}$/.test(s.pid || "");
+        if (!LIBS[s.lib] || (s.pid && !hasPid) || !slug(s.name)) continue;
         const id = s.lib + "/" + slug(s.name);
         let e = D.entries[id];
+        if (!hasPid) { // (a blank placeholder, to be written later: made only if it isn't there)
+          if (e || Object.keys(D.entries).length >= ENTRIES_MAX) continue;
+          D.entries[id] = { id, lib: s.lib, cat: cut(String(s.cat || ""), CAT_MAX), name: cut(String(s.name), NAME_MAX), about: cut(String(s.about || ""), ABOUT_MAX) };
+          made++;
+          continue;
+        }
         if (!e) {
           if (Object.keys(D.entries).length >= ENTRIES_MAX) continue;
           e = D.entries[id] = { id, lib: s.lib, cat: cut(String(s.cat || ""), CAT_MAX), name: cut(String(s.name), NAME_MAX), about: cut(String(s.about || ""), ABOUT_MAX) };
@@ -276,6 +283,42 @@ function open(o) {
       }
     }
     return fail(404, "Not found.");
+  }
+
+  // [2026-12-19] Once: no repeats waiting. An entry that already has documentation doesn't need the same thing sent again, so what's
+  // waiting for it is turned down, unless a waiting program has more hearts than the one it has (then the better one is the docs,
+  // and the old one goes into prev). A blank entry with several waiting keeps the one with the most hearts (newest on a tie) for a
+  // moderator to check, and the rest are turned down. Everyone whose program wasn't used is told.
+  if (!(D.added || []).includes("dedup-1") && I() && I().programs) {
+    const P = I().programs, gone = (m) => !m || m.hidden || m.mod;
+    const rank = (s) => { const m = P[s.pid]; return [m ? m.votes || 0 : -1, m ? m.up || m.at || 0 : 0, s.at]; };
+    const better = (a, z) => { const x = rank(a), y = rank(z); for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i]; return false; };
+    let turned = 0, swapped = 0;
+    const turnDown = (s, e, why) => {
+      s.state = "rejected";
+      s.decided = { by: 0, name: "Code Lab", at: now() };
+      s.note = why;
+      turned++;
+      const m = P[s.pid];
+      try { noteTo(s.by, { k: "docs", by: 0, name: "Code Lab", ...(m ? { pid: s.pid, title: m.title } : {}), x: "Your documentation for " + e.name + " wasn't used: " + why }); } catch (er) {}
+    };
+    for (const e of Object.values(D.entries)) {
+      let wait = Object.values(D.subs).filter((s) => s.entry === e.id && s.state === "pending");
+      for (const s of wait.filter((x) => gone(P[x.pid]))) { s.state = "withdrawn"; }
+      wait = wait.filter((s) => s.state === "pending");
+      if (!wait.length) continue;
+      const have = e.pid && !gone(P[e.pid]) ? P[e.pid] : null;
+      let keep = null;
+      if (have) {
+        const top = wait.slice().sort((a, z) => (better(a, z) ? -1 : better(z, a) ? 1 : 0))[0];
+        if (top && (top.pid !== e.pid) && (P[top.pid].votes || 0) > (have.votes || 0)) { approve(e, top, { id: 0, name: "Code Lab" }); swapped++; }
+      } else keep = wait.slice().sort((a, z) => (better(a, z) ? -1 : better(z, a) ? 1 : 0))[0];
+      for (const s of wait) if (s.state === "pending" && s !== keep) turnDown(s, e, have ? "this entry already has good documentation." : "another program was picked for it.");
+    }
+    D.added = D.added || [];
+    D.added.push("dedup-1");
+    save();
+    log("CODE LAB: documentation: " + turned + " repeat submissions turned down, " + swapped + " entries took a better program");
   }
 
   return { get, post, entries: () => D.entries, subs: () => D.subs };
