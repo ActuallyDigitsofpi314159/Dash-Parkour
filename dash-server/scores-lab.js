@@ -88,7 +88,7 @@ const DISK_FREE_MIN = Number(process.env.LAB_DISK_FREE_MIN) || 1024 * 1024 * 102
 const FULL_TEXT = "Code Lab is out of room right now. Digits and Kineto have been told: try again later.";
 // [2026-12-17] profiles, subpages, notifications, canvas sizes, thumbnails
 const DISPLAY_MAX = 30, BIO_MAX = 500, SUB_TITLE_MAX = 80, SUB_POST_MAX = 2000, SUB_POSTS_MAX = 300, NOTES_MAX = 300, NOTES_PAGE = 20, PINS_MAX = 2;
-const CANVAS_SIZES = [400, 500, 600]; // (a ProcessingJS program's width and height, each)
+const CANVAS_MIN = 100, CANVAS_MAX = 1000; // (a ProcessingJS program's width and height, each: [2026-12-19] any whole number, was 400, 500 or 600)
 const THUMB_MAX = 60 * 1024, THUMB_SIDE = 256;
 // display names nobody can take (besides another account's username): they'd pass for staff
 const RESERVED = ["digitsofpi", "digits", "kineto", "admin", "administrator", "moderator", "mod", "helper", "dev", "developer", "dk", "digitsandkineto", "staff", "owner", "system", "codelab"];
@@ -203,12 +203,12 @@ function thumbIn(v) {
   if (!sz || !sz.w || !sz.h || sz.w > THUMB_SIDE || sz.h > THUMB_SIDE) return { error: "That thumbnail isn't a JPEG of up to 250 x 250." };
   return { buf };
 }
-// a ProcessingJS program's canvas: { w, h }, each 400, 500 or 600 (others: no choice, undefined)
+// a ProcessingJS program's canvas: { w, h }, each CANVAS_MIN to CANVAS_MAX
 function canvasIn(fmt, v, was) {
   if (fmt !== "pjs") return {};
   if (v === undefined || v === null) return { canvas: was };
   const w = Math.floor(Number(v.w)), h = Math.floor(Number(v.h));
-  if (!CANVAS_SIZES.includes(w) || !CANVAS_SIZES.includes(h)) return { error: "The canvas is 400, 500 or 600 wide and high." };
+  if (!(w >= CANVAS_MIN && w <= CANVAS_MAX && h >= CANVAS_MIN && h <= CANVAS_MAX)) return { error: "The canvas is " + CANVAS_MIN + " to " + CANVAS_MAX + " wide and high." };
   return { canvas: w === 400 && h === 400 ? undefined : { w, h } };
 }
 

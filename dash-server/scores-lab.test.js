@@ -737,7 +737,9 @@ test("a ProcessingJS program's canvas: 400, 500 or 600 wide and high, kept by sp
   const k = await named("Canvas_Maker");
   const p = (await make(k, { canvas: { w: 400, h: 600 } })).j.program;
   assert.deepStrictEqual(p.canvas, { w: 400, h: 600 });
-  assert.strictEqual((await make(k, { canvas: { w: 450, h: 600 } })).code, 400);
+  assert.strictEqual((await make(k, { canvas: { w: 450, h: 600 } })).code, 200, "any size from 100 to 1000");
+  assert.strictEqual((await make(k, { canvas: { w: 1200, h: 600 } })).code, 400);
+  assert.strictEqual((await make(k, { canvas: { w: 50, h: 600 } })).code, 400);
   const s2 = await save(k, { id: p.id, v: p.v, canvas: { w: 600, h: 600 } });
   assert.strictEqual(s2.code, 200, JSON.stringify(s2.j));
   assert.deepStrictEqual(s2.j.program.canvas, { w: 600, h: 600 });
