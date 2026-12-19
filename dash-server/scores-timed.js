@@ -133,9 +133,10 @@ const GAMES = {
     spawn: () => FPH_START,
     up: 1,
     // the cube is pushed by a force (10, its mass 1, nothing slowing it in the air) and
-    // tumbles; its ramps throw it too. Generous, so a fast real run is never refused.
-    vH: 45,
-    vUp: 30, // a jump starts at 5 up; the ramps carry it higher
+    // tumbles; its ramps throw it too. [2026-12-19] Tightened step by step (was 45 and 30):
+    // fast real runs must still pass, but a teleport or a speed hack mustn't.
+    vH: 32,
+    vUp: 22, // a jump starts at 5 up; the ramps carry it higher
     riseD: 12,
     slackS: 1, slackD: 6,
     stillD: 0.75, // (a paused game can still settle a little)
