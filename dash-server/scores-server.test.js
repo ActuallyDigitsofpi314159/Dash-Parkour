@@ -692,6 +692,57 @@ test("Generic Platformer: cheats are denied, and only that player sees it", asyn
   } finally { clockOff(); }
 });
 
+// [2026-12-19] Funny Physics 3D (the Unity game): one level, start to portal
+test("Funny Physics 3D: a run to the portal counts with the game's own time; cheats are refused", async () => {
+  clockOn();
+  try {
+    const n = await call("/api/name", { name: "Cube_Roller", pass: PW });
+    const key = n.j.key;
+    const s = await call("/api/timed/start", { game: "fph" }, key);
+    assert.strictEqual(s.code, 200, JSON.stringify(s.j));
+    const P = timedPlayer(s, key);
+    const START = T.FPH_START, PORTAL = T.FPH_PORTAL;
+    // the level: from the start up to the portal at 20 a second (about 10 seconds)
+    assert.strictEqual((await P.ev("go", null, { level: 1 })).j.level, 1);
+    await P.walk(START, PORTAL, 20);
+    // the game's timer says a little less than the server's clock (network delay)
+    let g = await P.ev("goal", PORTAL, { level: 1, gameMs: 9876 });
+    assert.strictEqual(g.code, 200, JSON.stringify(g.j));
+    assert.strictEqual(g.j.ms, 9876, "the game's own time, close to the server's");
+    assert.ok(g.j.counted && g.j.recorded);
+    assert.strictEqual(g.j.total, undefined, "no Generic Platformer total here");
+    assert.strictEqual((await call("/api/board/fph", undefined, key)).j.me.s, 9876);
+    // a game time far from the server's: the server's own time instead
+    await P.ev("go", null, { level: 1 });
+    await P.walk(START, PORTAL, 20);
+    g = await P.ev("goal", PORTAL, { level: 1, gameMs: 3000 });
+    assert.ok(Math.abs(g.j.ms - 11000) <= 1000 && g.j.ms !== 3000, "the server's time: " + g.j.ms);
+    assert.ok(!g.j.recorded, "slower than the best");
+    // a teleport to the portal
+    await P.ev("go", null, { level: 1 });
+    wait(3000);
+    g = await P.ev("goal", PORTAL, { level: 1, gameMs: 3000 });
+    assert.strictEqual(g.j.why, "moved too fast");
+    // stopping short of the portal
+    await P.ev("go", null, { level: 1 });
+    await P.walk(START, [20, 20, 100], 20);
+    g = await P.ev("goal", [20, 20, 100], { level: 1 });
+    assert.strictEqual(g.j.why, "not at the goal");
+    // a fall puts the cube back at the start (the timer goes on): not a teleport
+    await P.ev("go", null, { level: 1 });
+    await P.walk(START, [10, 2, 60], 20);
+    assert.strictEqual((await P.ev("spawn")).code, 200);
+    await P.walk(START, PORTAL, 20);
+    g = await P.ev("goal", PORTAL, { level: 1 });
+    assert.ok(!g.j.denied, JSON.stringify(g.j));
+    assert.ok(g.j.ms > 13000, "the fall's time counts: " + g.j.ms);
+    // its board is on the list, and playtime and deaths count for it
+    assert.strictEqual((await call("/api/board/fph")).j.time, true);
+    const t = await call("/api/play/tick", { game: "fph", ms: 5000, c: { deaths: 1 } }, key);
+    assert.strictEqual(t.code, 200, JSON.stringify(t.j));
+  } finally { clockOff(); }
+});
+
 test("Generic Platformer: the total is the sum of every level's best", async () => {
   clockOn();
   try {
@@ -1826,7 +1877,7 @@ test("the Stats tab: helpers can see the numbers (only numbers)", async () => {
   await adm("/helper", { name: "Stats_Helper", on: true });
   const r = await call("/api/admin/stats", {}, hk);
   assert.strictEqual(r.code, 200, JSON.stringify(r.j));
-  assert.ok(r.j.accounts > 0 && r.j.days.length === 14 && r.j.games.length === 6);
+  assert.ok(r.j.accounts > 0 && r.j.days.length === 14 && r.j.games.length === 7);
   assert.ok(!JSON.stringify(r.j).includes("Stats_Helper"), "no names");
   // ([2026-12-10] accounts used today: the different accounts with playtime today, any game)
   const today = r.j.days[r.j.days.length - 1], ids = new Set();

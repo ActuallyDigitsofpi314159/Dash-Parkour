@@ -7,8 +7,9 @@
 //
 // The server never trusts a score a browser sends: each game's score is worked out here
 // (Wumpus Hunt: the server makes each cave and judges every move, see scores-wumpus.js;
-// Maze Man 2: it replays every level, scores-maze.js; Generic Platformer and Path of
-// Light: it times every level itself and checks the positions, scores-timed.js).
+// Maze Man 2: it replays every level, scores-maze.js; Generic Platformer, Path of Light
+// and Funny Physics 3D: it times every level itself and checks the positions,
+// scores-timed.js; Funny Physics 3D's own timer is used when it agrees with the server's).
 // DASH Parkour's playtime is counted here too, from the game's check-ins (see "playtime"),
 // and its speedruns are timed and checked like the other timed games (scores-dash.js);
 // a DASH time that would make its board's top 20 waits for Digits or Kineto to watch its
@@ -142,6 +143,8 @@ for (const [g, game, what] of [["gp", "Generic Platformer", "Total time (best of
   BOARDS[g + "-total"] = { game, what, better: "low", time: true };
   for (let i = 1; i <= 9; i++) BOARDS[g + "-" + i] = { game, what: "Level " + i, better: "low", time: true };
 }
+// [2026-12-19] Funny Physics 3D: one level, start to portal (the game's own timer, checked)
+BOARDS["fph"] = { game: "Funny Physics 3D", what: "Fastest time", better: "low", time: true };
 // DASH Parkour's speedruns: a board per level (dash-1 is 1-1 ... dash-16 is X-4, the final
 // chase included), each area's total and the full game's (the sum of a player's best level
 // times, once every level of it has one). Only players who have beaten the game show on
@@ -153,7 +156,7 @@ BOARDS["dash-total"] = { game: "DASH Parkour", what: "Full game (best time of ev
 // [2026-12-08] every game's playtime and counts (worked out from play.json: dur = a length
 // of time in ms): playtime and deaths, all time and the last 7 days, and Wumpus Hunt's rooms
 // entered and Maze Man 2's mazes entered (all time)
-const GAME_NAMES = { dash: "DASH Parkour", wumpus: "Wumpus Hunt", maze: "Maze Man 2", gp: "Generic Platformer", pol: "Path of Light", aero: "Aero 2000" };
+const GAME_NAMES = { dash: "DASH Parkour", wumpus: "Wumpus Hunt", maze: "Maze Man 2", gp: "Generic Platformer", pol: "Path of Light", aero: "Aero 2000", fph: "Funny Physics 3D" };
 for (const [g, game] of Object.entries(GAME_NAMES)) {
   BOARDS[g + "-play"] = { game, what: "Playtime (all time)", better: "high", dur: true, rows: () => playRows(g, 0) };
   BOARDS[g + "-play7"] = { game, what: "Playtime (this week)", better: "high", dur: true, rows: () => playRows(g, "week") };
@@ -677,7 +680,7 @@ function resetFor(b, device) {
 // The counts ride along with a check-in ({ game, ms, c: { deaths: 2 } }): each one has a
 // most-per-second (rate), so a check-in can't add more than could really have happened
 // since the last one (and never more than a minute's worth).
-const PLAY_COUNTS = { dash: { deaths: 2 }, wumpus: { deaths: 1, rooms: 6 }, maze: { deaths: 2, mazes: 1 }, gp: { deaths: 2 }, pol: { deaths: 2 }, aero: { deaths: 1 } };
+const PLAY_COUNTS = { dash: { deaths: 2 }, wumpus: { deaths: 1, rooms: 6 }, maze: { deaths: 2, mazes: 1 }, gp: { deaths: 2 }, pol: { deaths: 2 }, aero: { deaths: 1 }, fph: { deaths: 2 } };
 const PLAY_GAMES = Object.keys(PLAY_COUNTS), PLAY_MAX = 15000, PLAY_DEV_KEEP = 365 * 24 * 3600000, PLAY_DAYS = 8;
 const PLAY_KEYS = PLAY_GAMES.concat(...PLAY_GAMES.map((g) => Object.keys(PLAY_COUNTS[g]).map((w) => g + ":" + w)));
 const dayKey = (t) => { const d = new Date(t); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); };
@@ -1569,7 +1572,7 @@ async function handle(req, res) {
     return ok({ level: r.level, recorded: record("maze", me, r.level) });
   }
 
-  // ---- Generic Platformer and Path of Light ----
+  // ---- Generic Platformer, Path of Light and Funny Physics 3D ----
   // the ticket: the game asks for it on its title screen (Path of Light's random levels
   // are built from its seed)
   if (p0 === "/api/timed/start") {
@@ -1628,7 +1631,9 @@ async function handle(req, res) {
     const lv = Number(b.level);
     if (lv !== r.level) return fail(409, "Out of step.", { level: r.level });
     timedStep(r, G, a, pos);
-    const ms = Math.round(a - r.lvT0), board = G.board(lv);
+    let ms = Math.round(a - r.lvT0);
+    const board = G.board(lv);
+    if (G.gameClock) ms = T.gameClockMs(ms, b.gameMs); // [2026-12-19] Funny Physics 3D: the game's timer, if it agrees
     const why = r.bad || (G.atGoal(lv, r.seed, pos) ? "" : "not at the goal") || (ms < T.minMs(r.game, lv, r.seed) ? "faster than the level allows" : "");
     const p = r.pid && DB.players.list[r.pid];
     if (why) {
@@ -1645,7 +1650,7 @@ async function handle(req, res) {
     if (p) { out.recorded = record(board, p, ms); out.best = DB.boards[board][p.id][0]; }
     if (!G.oneGo) {
       r.level = -1;
-      if (p) Object.assign(out, gpTotal(p));
+      if (p && r.game === "gp") Object.assign(out, gpTotal(p));
     } else {
       const i = G.levels.indexOf(lv);
       if (i === G.levels.length - 1) {
