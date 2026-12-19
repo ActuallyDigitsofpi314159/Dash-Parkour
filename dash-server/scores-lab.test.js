@@ -1334,3 +1334,89 @@ test("the filter: he'll is a word (not hell), and @name of a real account stays"
   assert.strictEqual(F.clean("hi @cwalsh and @nobody1", (n) => n === "cwalsh"), "hi @cwalsh and ########");
   assert.strictEqual(F.clean("pizza, con, and dot."), "pizza, con, and dot.");
 });
+
+test("outside addresses in an HTML program wait for a moderator; approved ones are listed; links to D&K, KA and GitHub need none", async () => {
+  const k = await named("Asset_Maker"), kin = await named("Asset_Kin"), dev = (await call("/api/name", { name: "Kineto", pass: "kineto-test-key-123" })).j.key;
+  const html = '<img src="https://i.example.org/cat.png?v=2"><a href="https://github.com/x/y">gh</a><a href="https://www.khanacademy.org/cs">ka</a><a href="https://digitsandkineto.com/codelab/">dk</a>' +
+    '<a href="https://shady.example.net/p">s</a><audio src="https://a.example.org/s.mp3"></audio><script src="https://cdn.jsdelivr.net/npm/x.js"></script><script src="https://lib.example.org/l.js"></script>';
+  const r = await make(k, { format: "html", files: { html, css: "", js: "" } });
+  assert.strictEqual(r.code, 200, JSON.stringify(r.j));
+  const urls = r.j.assets.map((x) => x.url).sort();
+  assert.deepStrictEqual(urls, ["https://a.example.org/s.mp3", "https://i.example.org/cat.png", "https://lib.example.org/l.js", "https://shady.example.net/p"]);
+  assert.ok(r.j.assets.every((x) => x.state === "wait"));
+  assert.deepStrictEqual((await call("/api/lab/assets")).j.ok, [], "nothing is allowed before a moderator says so");
+  assert.strictEqual((await call("/api/admin/lab/assets", {}, k)).code, 403, "players can't look");
+  const q = await call("/api/admin/lab/assets", {}, dev);
+  assert.strictEqual(q.j.waiting.length, 4);
+  assert.strictEqual((await call("/api/admin/lab/asset", { url: "https://i.example.org/cat.png", state: "ok" }, dev)).code, 200);
+  assert.strictEqual((await call("/api/admin/lab/asset", { url: "https://shady.example.net/p", state: "no" }, dev)).code, 200);
+  assert.deepStrictEqual((await call("/api/lab/assets")).j.ok, [{ u: "https://i.example.org/cat.png", k: "image" }]);
+  const s = await save(k, { id: r.j.program.id, v: 1, files: { html: html + "<!--x-->", css: "", js: "" } });
+  assert.strictEqual(s.code, 200);
+  assert.deepStrictEqual(s.j.assets.map((x) => x.url).sort(), ["https://a.example.org/s.mp3", "https://lib.example.org/l.js", "https://shady.example.net/p"], "the approved one isn't listed again; the turned-down one still is");
+  assert.strictEqual((await call("/api/admin/lab/asset", { url: "https://shady.example.net/p", state: "wait" }, dev)).code, 200, "undo");
+  const p = await make(k, { format: "pjs", files: { js: 'var s = "https://z.example.org/a.png";' } });
+  assert.strictEqual(p.j.assets, undefined, "only HTML programs");
+});
+
+test("find a person: some letters of a username or display name give accounts to pick from", async () => {
+  const k = await named("Finder_One"); await named("Finder_Two"); await named("Zed_Finder");
+  assert.strictEqual((await call("/api/lab/people?q=find")).code, 401, "sign in first");
+  const r = await call("/api/lab/people?q=find", undefined, k);
+  const names = r.j.people.map((x) => x.name);
+  assert.deepStrictEqual(names.slice(0, 2).sort(), ["Finder_One", "Finder_Two"], "names that start with it come first");
+  assert.ok(names.includes("Zed_Finder"), "then the ones that have it inside");
+  assert.deepStrictEqual((await call("/api/lab/people?q=%40finder_t", undefined, k)).j.people.map((x) => x.name), ["Finder_Two"], "a leading @ is fine");
+  assert.deepStrictEqual((await call("/api/lab/people?q=", undefined, k)).j.people, []);
+  assert.deepStrictEqual((await call("/api/lab/people?q=zzzqqq", undefined, k)).j.people, []);
+});
+
+test("contest updates: follow them without entering; an entrant can stop; the maker's update tells the followers", async () => {
+  const k = await kin(), mk = await named("CFol_Maker"), a = await named("CFol_Entrant"), f = await named("CFol_Fan"), hk = await named("CFol_Helper");
+  assert.strictEqual((await call("/api/admin/helper", { name: "CFol_Helper", on: true }, k)).code, 200);
+  const mine = (await make(mk, { title: "Chal" })).j.program, theirs = (await make(a, { title: "Entry" })).j.program;
+  const cid = (await call("/api/lab/contest/new", { title: "Follow me", description: "x", program: mine.id }, mk)).j.contest.id;
+  assert.strictEqual((await call("/api/lab/contest/subscribe", { id: cid, on: true }, f)).code, 404, "not before it is public");
+  assert.strictEqual((await call("/api/admin/lab/contest", { id: cid, action: "approve" }, hk)).code, 200);
+  assert.strictEqual((await call("/api/lab/contest/enter", { id: cid, pid: theirs.id }, a)).code, 200);
+  assert.strictEqual((await call("/api/lab/contest?id=" + cid, undefined, f)).j.contest.subscribed, false);
+  assert.strictEqual((await call("/api/lab/contest?id=" + cid, undefined, a)).j.contest.subscribed, true, "an entrant follows");
+  const s = await call("/api/lab/contest/subscribe", { id: cid, on: true }, f);
+  assert.deepStrictEqual([s.code, s.j.subscribed, s.j.followers], [200, true, 2]);
+  assert.strictEqual((await call("/api/lab/contest/subscribe", { id: cid, on: false }, a)).j.subscribed, false, "an entrant can stop");
+  assert.strictEqual((await call("/api/lab/contest/update", { id: cid, text: "Round one is open" }, mk)).code, 200);
+  const nf = (await call("/api/lab/notes", undefined, f)).j.notes, na = (await call("/api/lab/notes", undefined, a)).j.notes;
+  assert.ok(nf.some((n) => n.kind === "contest" && n.con === cid), "the follower is told");
+  assert.ok(!na.some((n) => n.kind === "contest" && n.con === cid && /update/.test(n.text || "")), "the one who stopped isn't");
+  assert.strictEqual((await call("/api/lab/contest/subscribe", { id: cid, on: false }, f)).j.subscribed, false);
+});
+
+test("live chat: the people editing together talk; others can't; it's kept for the room and filtered like comments", async () => {
+  const o = await named("Chat_Owner"), b = await named("Chat_Buddy"), x = await named("Chat_Outsider");
+  const p = (await make(o, { title: "Together" })).j.program;
+  assert.strictEqual((await call("/api/lab/collab/invite", { id: p.id, name: "Chat_Buddy" }, o)).code, 200);
+  const j1 = await call("/api/lab/live?id=" + p.id + "&join=1", undefined, o);
+  assert.strictEqual(j1.code, 200, JSON.stringify(j1.j));
+  assert.strictEqual((await call("/api/lab/live?id=" + p.id + "&join=1", undefined, b)).code, 200);
+  assert.strictEqual((await call("/api/lab/live/chat", { id: p.id, text: "hi" }, x)).code, 403, "not an editor");
+  assert.strictEqual((await call("/api/lab/live/chat", { id: p.id, text: "   " }, o)).code, 400);
+  assert.strictEqual((await call("/api/lab/live/chat", { id: p.id, text: "x".repeat(301) }, o)).code, 400);
+  const s = await call("/api/lab/live/chat", { id: p.id, text: "Shall we start with the sky?" }, o);
+  assert.deepStrictEqual([s.code, s.j.cs], [200, 1]);
+  assert.strictEqual((await call("/api/lab/live/chat", { id: p.id, text: "Sure, I'll do the ground" }, b)).code, 200);
+  // the buddy had seen up to 0: both come; having seen 1, only the second
+  const u = await call("/api/lab/live?id=" + p.id + "&rev=0&pv=0&cs=0", undefined, b);
+  assert.deepStrictEqual(u.j.chat.map((m) => m.text), ["Shall we start with the sky?", "Sure, I'll do the ground"]);
+  assert.strictEqual(u.j.chat[0].by.name, "Chat_Owner");
+  const u2 = await call("/api/lab/live?id=" + p.id + "&rev=0&pv=0&cs=1", undefined, o);
+  assert.deepStrictEqual(u2.j.chat.map((m) => m.seq), [2]);
+  // someone joining later sees the last ones
+  const late = await call("/api/lab/live?id=" + p.id + "&join=1", undefined, b);
+  assert.strictEqual(late.j.chat.length, 2);
+  assert.strictEqual(late.j.cs, 2);
+  // a long poll wakes for a message
+  const waiting = call("/api/lab/live?id=" + p.id + "&rev=0&pv=" + late.j.pv + "&cs=2", undefined, b);
+  await new Promise((r) => setTimeout(r, 150));
+  await call("/api/lab/live/chat", { id: p.id, text: "Done!" }, o);
+  assert.deepStrictEqual((await waiting).j.chat.map((m) => m.text), ["Done!"]);
+});

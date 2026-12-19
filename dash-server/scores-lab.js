@@ -420,6 +420,9 @@ function open(opts) {
   const ckOk = (k) => !k.st || k.st === "ok";
   const contestPhase = (k) => (k.done ? "finished" : contestOpen(k) ? "signup" : "active");
   const CONTEST_MAX_GOING = 3, CONTEST_UPDATES_MAX = 50, CONTEST_BRACKET_MAX = 3000, CONTEST_REWARD_MAX = 500;
+  // who hears a contest's updates: the people who entered and the ones who follow it, except the ones who stopped
+  const followers = (k) => [...new Set([...k.entries.map((e) => e.by), ...(k.subs || [])])].filter((x) => !(k.muted || []).includes(x));
+  const following = (k, id) => followers(k).includes(id);
   function contestView(k, me, nameOf, full) {
     const live = k.entries.filter((e) => { const m = I.programs[e.pid]; return m && listed(m, nameOf); });
     const mine = me && k.entries.find((e) => e.by === me.id);
@@ -429,6 +432,8 @@ function open(opts) {
     if (!full && k.done) out.podium = (k.winners || []).filter((pid) => live.some((e) => e.pid === pid)).slice(0, 3).map((pid) => ({ title: I.programs[pid].title, author: who(I.programs[pid].by, nameOf, I.programs[pid].name) }));
     if (full) {
       out.updates = (k.updates || []).slice().reverse().map((u) => ({ id: u.id, text: u.x, at: u.at }));
+      out.followers = followers(k).length;
+      if (me) out.subscribed = following(k, me.id);
       if (k.bracket) out.bracket = k.bracket;
       if (me && k.by === me.id) out.removed = (k.removed || []).filter((x) => nameOf(x)).map((x) => ({ id: x, name: nameOf(x) }));
       const scored = live.filter((e) => typeof e.score === "number");
@@ -591,7 +596,7 @@ function open(opts) {
     let r = rooms.get(m.id);
     if (r) return r;
     if (!roomMaking.has(m.id)) roomMaking.set(m.id, readFiles(m.id).then(({ files }) => {
-      const room = { id: m.id, rev: 0, files: withHeaders(files, m.copy), log: [], people: new Map(), pv: 0, waiters: new Set(), idle: now() };
+      const room = { id: m.id, rev: 0, files: withHeaders(files, m.copy), log: [], people: new Map(), pv: 0, waiters: new Set(), idle: now(), chat: [], cseq: 0 };
       rooms.set(m.id, room);
       return room;
     }).finally(() => roomMaking.delete(m.id)));
@@ -613,9 +618,13 @@ function open(opts) {
     const r = Math.floor(Number(v.r)), c = Math.floor(Number(v.c));
     return r >= 0 && c >= 0 && r < 1e6 && c < 1e6 ? { f: v.f, r, c } : null;
   }
-  function roomView(room, m, rev, nameOf) {
+  // [2026-12-19] the chat of a room: the last CHAT_KEPT messages while the room is there (cs: the last one the page has)
+  const CHAT_KEPT = 100;
+  function roomView(room, m, rev, nameOf, cs) {
     const people = [...room.people.values()].map((p) => ({ ...who(p.id, nameOf), color: p.color, ...(p.cur ? { cur: p.cur } : {}) }));
-    const out = { rev: room.rev, pv: room.pv, people, v: (I.programs[m.id] || m).v, ...(room.saved ? { saved: room.saved } : {}) };
+    const out = { rev: room.rev, pv: room.pv, people, v: (I.programs[m.id] || m).v, ...(room.saved ? { saved: room.saved } : {}), cs: room.cseq };
+    const fresh = room.chat.filter((x) => x.seq > (cs === undefined ? room.cseq - 30 : cs));
+    if (fresh.length) out.chat = fresh.map((x) => ({ seq: x.seq, at: x.at, text: x.x, by: who(x.by, nameOf) }));
     if (rev !== undefined && rev < room.rev) out.ops = room.log.filter((e) => e.rev > rev).map((e) => ({ rev: e.rev, by: e.by, cid: e.cid, seq: e.seq, ops: e.ops }));
     return out;
   }
@@ -664,6 +673,8 @@ function open(opts) {
   // in the lists: not hidden (by its owner or a moderator), and its account is still there
   const listed = (m, nameOf) => !m.hidden && !m.mod && !!nameOf(m.by);
   // [2026-12-18] documentation: the entries, and the programs people send for them (scores-lab-docs.js)
+  // [2026-12-19] outside pictures, sounds, videos, scripts, styles and links in HTML programs: checked by hand (scores-lab-assets.js)
+  const ASSETS = require("./scores-lab-assets").open({ dir: DIR, now, log });
   const DOCS = require("./scores-lab-docs").open({ dir: DIR, now, log, I: () => I, listed, card, who, noteTo, lifted, watch, scriptText });
   const hot = (m, t) => (m.votes || 0) / Math.pow(Math.max(0, t - m.at) / 3600000 + HOT_OFFSET, HOT_GRAVITY);
   // the three lists, sorted again at most every 10 seconds
@@ -802,10 +813,11 @@ function open(opts) {
         here(room, me);
         // (fresh: nobody has changed it since the room was made: someone who was editing before a
         // restart puts back what they had, see /live/op restore)
+        const cs0 = url.searchParams.get("cs") === null ? undefined : Math.floor(Number(url.searchParams.get("cs")));
         if (url.searchParams.get("join")) return ok({ ...roomView(room, m, undefined, nameOf), files: room.files, ...(room.rev === 0 ? { fresh: true } : {}) });
         const rev = Math.floor(Number(url.searchParams.get("rev"))), pv = Math.floor(Number(url.searchParams.get("pv")));
         const behind = () => rev < room.rev && (room.log.length ? room.log[0].rev <= rev + 1 : false);
-        if (!(rev >= 0) || rev > room.rev || (rev < room.rev && !behind())) return ok({ reset: true, ...roomView(room, m, undefined, nameOf), files: room.files });
+        if (!(rev >= 0) || rev > room.rev || (rev < room.rev && !behind())) return ok({ reset: true, ...roomView(room, m, undefined, nameOf, cs0), files: room.files });
         if (rev === room.rev && !(pv < room.pv)) {
           await new Promise((done) => {
             const t = setTimeout(fin, LIVE_WAIT);
@@ -817,7 +829,7 @@ function open(opts) {
           if (room.gone || !I.programs[id] || !canEdit(I.programs[id], me)) return fail(403, "You can't edit this program (anymore).", { noAccess: true });
           here(room, me);
         }
-        return ok(roomView(room, m, rev, nameOf));
+        return ok(roomView(room, m, rev, nameOf, cs0));
       }
       // ---- [2026-12-17] programs' cards by id (?ids=a,b: up to 20), for program links in text.
       // A moderator-hidden or deleted program is left out ----
@@ -895,7 +907,19 @@ function open(opts) {
       }
       // ---- [2026-12-17] your notifications (and how many are new) ----
       if (c === "/notes/count") return ok({ unseen: me ? unseen(me.id) : 0 });
+      // [2026-12-19] find a person: ?q= some letters of a username or a display name; up to 8 accounts to pick from
+      if (c === "/people") {
+        if (!me) return fail(401, "Sign in to look people up.");
+        if (over("labpeople", "p" + me.id, 150, 60000)) return fail(429, "Too fast. Wait a moment.");
+        const q = String(url.searchParams.get("q") || "").trim().toLowerCase().replace(/^@/, "").slice(0, 30);
+        if (!q) return ok({ people: [] });
+        const ids = ctx.people ? ctx.people(q, 8) : [];
+        if (ids.length < 8) for (const k of Object.keys(P)) { const aid = Number(k); if (ids.length >= 8) break; if (!ids.includes(aid) && nameOf(aid) && P[k].display && String(P[k].display).toLowerCase().includes(q)) ids.push(aid); }
+        return ok({ people: ids.filter((x) => nameOf(x)).map((x) => who(x, nameOf)) });
+      }
       if (c === "/docs" || c.startsWith("/docs/")) return DOCS.get(c, url, ctx);
+      // the outside addresses a moderator said yes to (the runner lets an HTML program use the ones it names)
+      if (c === "/assets") return ok({ ok: ASSETS.approved() });
       if (c === "/notes") {
         if (!me) return fail(401, "Sign in to your D&K account to see your notifications.");
         // ([2026-12-17] 20 at a time, newest first: ?before=ID gives the ones after it. unread:
@@ -991,7 +1015,8 @@ function open(opts) {
       I.days[me.id] = [dayKey(at), madeToday(me.id) + 1];
       if (free) addBytes(me.id, size + (th.buf ? th.buf.length : 0));
       log("CODE LAB: made", id, FORMAT_NAMES[fmt], parent ? "(a spin-off of " + parent.id + ")" : "", "by", me.name, size + " bytes");
-      return ok({ program: view(meta, files, me, nameOf) });
+      const waitA = fmt === "html" ? ASSETS.scan(files, me, id) : [];
+      return ok({ program: view(meta, files, me, nameOf), ...(waitA.length ? { assets: waitA } : {}) });
     }
 
     // ---- contests ----
@@ -1036,6 +1061,18 @@ function open(opts) {
         if (!staff) notify("Contest to check: " + t.title, me.name + " posted a contest:\n" + String(t.desc).slice(0, 200), ADMIN_URL + "?labcontest=" + cid, "default");
         return ok({ contest: contestView(K[cid], me, nameOf, true) });
       }
+      // follow a contest's updates without entering, or stop (an entrant can stop too): { id, on }
+      if (c === "/contest/subscribe") {
+        if (!k || !ckOk(k) && !staff && k.by !== me.id) return fail(404, "That contest is gone.", { gone: true });
+        if (over("labcsub", pkey, 60, 3600000)) return fail(429, "Too fast. Wait a few minutes.");
+        const entered = k.entries.some((e) => e.by === me.id);
+        let subs = (k.subs || []).filter((x) => x !== me.id), muted = (k.muted || []).filter((x) => x !== me.id);
+        if (b.on) { if (!entered) subs.push(me.id); } else if (entered) muted.push(me.id);
+        if (subs.length > 5000) return fail(400, "That contest has all the followers it can have.");
+        K[k.id] = { ...k, subs, muted };
+        saveK();
+        return ok({ subscribed: following(K[k.id], me.id), followers: followers(K[k.id]).length });
+      }
       if (!k) return fail(404, "That contest is gone.", { gone: true });
       // the rest: the person running it, Digits and Kineto and the helpers
       if (!(staff || k.by === me.id)) return fail(403, "Only the person running this contest can do that.");
@@ -1073,7 +1110,8 @@ function open(opts) {
         const updates = [...(k.updates || []), { id: newId((x) => (k.updates || []).some((u) => u.id === x), 8), x: text, at: now() }].slice(-CONTEST_UPDATES_MAX);
         K[k.id] = { ...k, updates };
         saveK();
-        for (const e of k.entries.slice(0, 200)) if (nameOf(e.by)) noteTo(e.by, { k: "contest", by: me.id, name: me.name, con: k.id, ct: k.title, x: "posted an update on" });
+        // (the ones who entered, and the ones who follow its updates: [2026-12-19] /contest/subscribe)
+        for (const uid of followers(k).slice(0, 1000)) if (nameOf(uid)) noteTo(uid, { k: "contest", by: me.id, name: me.name, con: k.id, ct: k.title, x: "posted an update on" });
         return ok({ contest: contestView(K[k.id], me, nameOf, true) });
       }
       // take someone's entry out (and keep them out), or let them back in: { id, pid } / { id, user, undo: true }
@@ -1451,6 +1489,21 @@ function open(opts) {
     // ---- [2026-12-17] live editing: an edit { id, rev, cid, seq, ops, cur } made on version rev
     // of the room's text (cid: that page, seq: its count of edits), or where your cursor is now
     // { id, cur } ----
+    // [2026-12-19] a chat message to the others editing it: { id, text } (kept while the room is there, in memory)
+    if (c === "/live/chat") {
+      if (!canEdit(m, me)) return fail(403, "You can't edit this program (anymore).", { noAccess: true });
+      const room = rooms.get(id);
+      if (!room) return fail(409, "The live session ended. Opening it again…", { reset: true });
+      if (over("labchat", pkey, 40, 60000)) return fail(429, "Too fast. Wait a moment.");
+      const text = (staff ? (x) => x : (x) => F.clean(x, mentionOk))(oneLine(b.text));
+      if (!text) return fail(400, "Write something first.");
+      if (chars(text) > 300) return fail(400, "A message is up to 300 characters.");
+      room.chat.push({ seq: ++room.cseq, by: me.id, at: now(), x: text });
+      if (room.chat.length > CHAT_KEPT) room.chat.splice(0, room.chat.length - CHAT_KEPT);
+      here(room, me);
+      room.pv++; wake(room);
+      return ok({ cs: room.cseq });
+    }
     if (c === "/live/op" || c === "/live/cursor") {
       if (!canEdit(m, me)) return fail(403, "You can't edit this program (anymore).", { noAccess: true });
       const room = rooms.get(id);
@@ -1561,7 +1614,8 @@ function open(opts) {
       // ([2026-12-17] the others editing it live hear it was saved, and get the new version)
       const room = rooms.get(id);
       if (room) { room.saved = { v: I.programs[id].v, by: me.name, at: now() }; room.pv++; wake(room); }
-      return ok({ program: view(I.programs[id], null, me, nameOf) });
+      const waitS = m.format === "html" && filesChange ? ASSETS.scan(fi.files, me, id) : [];
+      return ok({ program: view(I.programs[id], null, me, nameOf), ...(waitS.length ? { assets: waitS } : {}) });
     }
 
     // ---- hide or show it in the lists: { id, hidden } (a program a moderator hid stays
@@ -1612,7 +1666,7 @@ function open(opts) {
     // but only in ways that can be undone: dismiss, hide (a post, a program, a comment) and approve or reject a picture all have
     // an Undo. Deleting a program, the no-limit list and everything else here stays with Digits and Kineto.
     const dev = role === "dev";
-    if (!dev && !["/reports", "/avatars", "/avatar", "/snapshot", "/report", "/unhide", "/creport", "/sreport", "/contests", "/contest"].includes(c)) return [403, { error: "Only Digits and Kineto can do that." }];
+    if (!dev && !["/reports", "/avatars", "/avatar", "/snapshot", "/report", "/unhide", "/creport", "/sreport", "/contests", "/contest", "/assets", "/asset"].includes(c)) return [403, { error: "Only Digits and Kineto can do that." }];
     // [2026-12-18] accounts with no limit on new programs: { name } to look, { name, on: true|false } to change
     if (c === "/unlimited") {
       if (b.name !== undefined) {
@@ -1785,6 +1839,12 @@ function open(opts) {
       saveReports("c");
       log("ADMIN", by, state, "Code Lab comment report", r.id);
       return [200, { ok: true, text: action === "delete" ? "The comment is taken down (Undo puts it back)." : "Dismissed." }];
+    }
+    // [2026-12-19] outside addresses (scores-lab-assets.js): the waiting ones and the last decided; { url, state: "ok"|"no"|"wait" } to decide (or undo)
+    if (c === "/assets") return [200, { ...ASSETS.list(), kinds: require("./scores-lab-assets").KINDS }];
+    if (c === "/asset") {
+      const r = ASSETS.decide(String(b.url || ""), String(b.state || ""), me);
+      return r.error ? [400, { error: r.error }] : [200, { ok: true, x: r.x }];
     }
     // [2026-12-19] contests people post wait here: Approve (public), Reject (the person is told, can edit and send it again),
     // and Undo (back to waiting)
