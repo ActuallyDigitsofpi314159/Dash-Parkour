@@ -252,15 +252,17 @@ test("no program limit: staff lift it for one account (by username), and put it 
   const on = await call("/api/admin/lab/unlimited", { name: "@Lab_Free", on: true }, hk);
   assert.strictEqual(on.code, 200);
   assert.deepStrictEqual(on.j.accounts.map((a) => a.name), ["Lab_Free"]);
+  // (these writes come fast, as a script's would: the bot check has its own test, so it's cleared between them)
+  const calm = () => S.LAB.bots.clear(Number(Object.keys(S.LAB.index().free)[0]));
   // past the hour and the day limits
-  for (let i = 0; i < L.LIMITS.createHour + 3; i++) assert.strictEqual((await make(k, { title: "f" + i })).code, 200, "free make " + i);
+  for (let i = 0; i < L.LIMITS.createHour + 3; i++) { calm(); assert.strictEqual((await make(k, { title: "f" + i })).code, 200, "free make " + i); }
   const me = (await make(k)).j.program.author.id;
   S.LAB.index().days[me] = [S.LAB.index().days[me][0], L.LIMITS.createDay + 5];
   assert.strictEqual((await make(k)).code, 200, "past the day too");
   // saves: past the hourly limit
   const sp = (await make(k, { title: "saver" })).j.program;
   let sv = sp.v, lastSave;
-  for (let i = 0; i < L.LIMITS.saveHour + 5; i++) { lastSave = await save(k, { id: sp.id, v: sv, files: { js: "rect(" + i + ", 1, 2, 3);\n" } }); assert.strictEqual(lastSave.code, 200, "free save " + i); sv = lastSave.j.program.v; }
+  for (let i = 0; i < L.LIMITS.saveHour + 5; i++) { calm(); lastSave = await save(k, { id: sp.id, v: sv, files: { js: "rect(" + i + ", 1, 2, 3);\n" } }); assert.strictEqual(lastSave.code, 200, "free save " + i); sv = lastSave.j.program.v; }
   // 50 MB of uploads a day, then it stops with a clear message (and starts again the next day)
   S.LAB.index().bytes[me] = [S.LAB.index().bytes[me][0], 50 * 1024 * 1024 - 10];
   const full = await make(k, { files: { js: "x".repeat(100) } });
@@ -1111,4 +1113,73 @@ test("against bots: a new account makes 10 programs a day with 5 MB; one address
     assert.ok(NOTES.slice(before).some((n) => /out of room/.test(n.title)), "a phone notice");
   } finally { S.LAB.setLabMax(0); }
   assert.strictEqual((await make(owner)).code, 200, "room again");
+});
+
+test("no program limit: a script-like account gets the normal limits back for a while; staff can clear it", async () => {
+  const k = await named("Lab_Script");
+  const hk = await kin();
+  assert.strictEqual((await call("/api/admin/lab/unlimited", { name: "Lab_Script", on: true }, hk)).code, 200);
+  const id = Number(Object.keys(S.LAB.index().free).find((x) => S.LAB.index().free[x]));
+  S.LAB.bots.clear(id);
+  // as a person works: fine, however many
+  let ok = 0;
+  for (let i = 0; i < 6; i++) { if ((await make(k, { title: "slow" + i })).code === 200) ok++; S.LAB.bots.clear(id); }
+  assert.strictEqual(ok, 6);
+  // a script: dozens in a few seconds. The flag comes, and then the normal limits (an hour's worth) stop it
+  let blocked = null, made = 0;
+  for (let i = 0; i < 60 && !blocked; i++) {
+    const r = await make(k, { title: "bot" + i });
+    if (r.code === 429) blocked = r; else made++;
+  }
+  assert.ok(blocked, "the limit came back");
+  assert.match(blocked.j.error, /looked like a script/);
+  assert.ok(made >= 15 && made < 45, "stopped after " + made);
+  assert.ok(S.LAB.bots.flagged(id));
+  // the admin page shows it, with the reason
+  const list = await call("/api/admin/lab/unlimited", {}, hk);
+  assert.ok(list.j.accounts.find((a) => a.name === "Lab_Script").script, "marked on the account");
+  assert.strictEqual(list.j.flags.length >= 1 && list.j.flags[0].name, "Lab_Script");
+  assert.ok(list.j.flags[0].why);
+  // everyone else is as before, and an unlisted account is never flagged
+  const other = await named("Lab_NotScript");
+  for (let i = 0; i < 5; i++) assert.strictEqual((await make(other, { title: "o" + i })).code, 200);
+  assert.strictEqual(S.LAB.bots.flagged(Number(S.LAB.index().programs && 0)), null);
+  // staff say it wasn't: the limit is off again right away
+  const cl = await call("/api/admin/lab/unlimited", { name: "Lab_Script", clear: true }, hk);
+  assert.strictEqual(cl.code, 200);
+  assert.strictEqual(cl.j.flags.length, 0);
+  assert.ok(cl.j.accounts.find((a) => a.name === "Lab_Script") && !cl.j.accounts.find((a) => a.name === "Lab_Script").script);
+  assert.strictEqual((await make(k, { title: "after clear" })).code, 200);
+  await call("/api/admin/lab/unlimited", { name: "Lab_Script", on: false }, hk);
+});
+
+test("guard: an address that keeps hitting a limit is slowed, then held off; staff and other addresses aren't", async () => {
+  const hk = await kin();
+  const ip = "203.0.113.77", other = "203.0.113.78";
+  const find = (addr, key) => fetch(base + "/api/find?q=zz", { headers: { "CF-Connecting-IP": addr, Origin: "https://digitsandkineto.com", ...(key ? { "X-DK-Key": key } : {}) } });
+  let held = null, last = 0;
+  for (let i = 0; i < 120 && !held; i++) {
+    const r = await find(ip);
+    last = r.status;
+    if (r.status === 429) { const j = await r.json(); if (j.wait) held = { j, retry: r.headers.get("retry-after") }; }
+  }
+  assert.ok(held, "held off after it kept going (last " + last + ")");
+  assert.ok(held.j.wait >= 1 && held.j.wait <= 60 && held.retry, "says for how long");
+  assert.match(held.j.error, /Wait/);
+  // everything from that address is held, not just the search
+  const board = await fetch(base + "/api/board/dash", { headers: { "CF-Connecting-IP": ip } });
+  assert.strictEqual(board.status, 429);
+  // another address is untouched, and so is staff from the held one
+  assert.strictEqual((await find(other)).status, 200);
+  assert.notStrictEqual((await fetch(base + "/api/board/dash", { headers: { "CF-Connecting-IP": ip, "X-DK-Key": hk } })).status, 429, "staff are never held off");
+  // staff see it and let it through
+  const st = await fetch(base + "/api/admin/guard", { method: "POST", headers: { "Content-Type": "application/json", "X-DK-Key": hk, Origin: "https://digitsandkineto.com" }, body: JSON.stringify({}) });
+  const sj = await st.json();
+  assert.ok(sj.held.some((x) => x.who === ip), "listed as held");
+  const un = await fetch(base + "/api/admin/guard", { method: "POST", headers: { "Content-Type": "application/json", "X-DK-Key": hk, Origin: "https://digitsandkineto.com" }, body: JSON.stringify({ unblock: ip }) });
+  assert.ok(!(await un.json()).held.some((x) => x.who === ip));
+  assert.notStrictEqual((await fetch(base + "/api/board/dash", { headers: { "CF-Connecting-IP": ip } })).status, 429, "let through (the search's own 10 seconds aside)");
+  // players can't see or change it
+  const pk = await named("Lab_GuardPeek");
+  assert.strictEqual((await call("/api/admin/guard", {}, pk)).code, 403);
 });

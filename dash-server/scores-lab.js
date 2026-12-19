@@ -494,7 +494,14 @@ function open(opts) {
     lists.at = 0;
     log("CODE LAB: deleted", m.id, "(" + m.title + ") by", by);
   }
-  const lifted = (id) => !!(I.free && I.free[id]);
+  // [2026-12-18] staff lifted the limit (I.free), but only while the account doesn't look like a script
+  // (scores-guard.js: bursts, machine-regular spacing, the same thing again and again): then the
+  // normal limits are back for a while (15 minutes, then 2 hours, then 24)
+  const BOT = require("./scores-guard").bots(now, log);
+  const listedFree = (id) => !!(I.free && I.free[id]);
+  const lifted = (id) => listedFree(id) && !BOT.flagged(id);
+  const watch = (id, kind, fp) => (listedFree(id) ? BOT.note(id, kind, typeof fp === "function" ? fp() : fp) : null);
+  const scriptText = (id) => { const f = BOT.flagged(id); return f ? "This account's limits are back for " + Math.max(1, Math.ceil((f.until - now()) / 60000)) + " minutes: what it was doing looked like a script (" + f.why + ")." : ""; };
   // [2026-12-18] an unlimited account: no count limits (makes, saves, docs sends) and no total-space cap,
   // but at most DAY_DATA bytes of code and pictures uploaded a day (kept on disk with the index)
   const DAY_DATA = 50 * 1024 * 1024;
@@ -629,7 +636,7 @@ function open(opts) {
   // in the lists: not hidden (by its owner or a moderator), and its account is still there
   const listed = (m, nameOf) => !m.hidden && !m.mod && !!nameOf(m.by);
   // [2026-12-18] documentation: the entries, and the programs people send for them (scores-lab-docs.js)
-  const DOCS = require("./scores-lab-docs").open({ dir: DIR, now, log, I: () => I, listed, card, who, noteTo });
+  const DOCS = require("./scores-lab-docs").open({ dir: DIR, now, log, I: () => I, listed, card, who, noteTo, lifted, watch, scriptText });
   const hot = (m, t) => (m.votes || 0) / Math.pow(Math.max(0, t - m.at) / 3600000 + HOT_OFFSET, HOT_GRAVITY);
   // the three lists, sorted again at most every 10 seconds
   const lists = { at: 0, recent: [], votes: [], hot: [] };
@@ -914,10 +921,11 @@ function open(opts) {
         parent = ID_RE.test(String(b.id || "")) && I.programs[String(b.id)];
         if (!parent) return fail(404, GONE, { gone: true });
       }
+      watch(me.id, "make", () => crypto.createHash("sha1").update(JSON.stringify(b.files || b.title || "")).digest("hex"));
       const free = lifted(me.id); // [2026-12-18] no limit on how many programs this account makes (not on space)
       const dayMax = fresh ? NEW_CREATE_DAY : LIMITS.createDay;
-      if (!free && madeToday(me.id) >= dayMax) return fail(429, "That's " + dayMax + " new programs today, the most for a day" + (fresh ? " for a new account" : "") + ". Try again tomorrow.");
-      if (!free && (over("labmake", pkey, LIMITS.createHour, 3600000) || ipOver("labmakeip", IP_LIMITS.createHour, 3600000))) return fail(429, "That's a lot of new programs. Wait a while.");
+      if (!free && madeToday(me.id) >= dayMax) return fail(429, scriptText(me.id) || "That's " + dayMax + " new programs today, the most for a day" + (fresh ? " for a new account" : "") + ". Try again tomorrow.");
+      if (!free && (over("labmake", pkey, LIMITS.createHour, 3600000) || ipOver("labmakeip", IP_LIMITS.createHour, 3600000))) return fail(429, scriptText(me.id) || "That's a lot of new programs. Wait a while.");
       if (!roomLeft()) return fail(507, FULL_TEXT, { noRoom: true });
       const fmt = parent ? parent.format : String(b.format || "");
       if (!FORMATS[fmt]) return fail(400, "Pick ProcessingJS, p5.js or HTML.");
@@ -1359,7 +1367,8 @@ function open(opts) {
     // version this editor has (another tab or device saved meanwhile: 409 with the version
     // now, nothing written) ----
     if (c === "/save") {
-      if (!lifted(me.id) && (over("labsave", pkey, LIMITS.saveHour, 3600000) || ipOver("labsaveip", IP_LIMITS.saveHour, 3600000))) return fail(429, "That's a lot of saves. Wait a few minutes.");
+      watch(me.id, "save", "");
+      if (!lifted(me.id) && (over("labsave", pkey, LIMITS.saveHour, 3600000) || ipOver("labsaveip", IP_LIMITS.saveHour, 3600000))) return fail(429, scriptText(me.id) || "That's a lot of saves. Wait a few minutes.");
       if (Number(b.v) !== m.v) return fail(409, "This program was saved from somewhere else meanwhile. Open it again to get that version.", { stale: true, v: m.v });
       const t = textsIn(b, m);
       if (t.error) return fail(400, t.error);
@@ -1462,11 +1471,15 @@ function open(opts) {
       if (b.name !== undefined) {
         const aid = idOf ? idOf(String(b.name)) : 0;
         if (!aid) return [404, { error: "No account with that username." }];
-        if (b.on === false) delete I.free[aid]; else I.free[aid] = { by: me.id, at: now() };
+        if (b.clear) BOT.clear(aid); // (staff say it wasn't a script: the limit is off again)
+        else if (b.on === false) { delete I.free[aid]; BOT.clear(aid); } else I.free[aid] = { by: me.id, at: now() };
         dirty = true;
         log("CODE LAB: no program limit for", nameOf(aid), "is", b.on === false ? "off" : "on", "(by", by + ")");
       }
-      return [200, { accounts: Object.keys(I.free).map((k) => ({ id: Number(k), name: nameOf(Number(k)) || "(gone)", at: I.free[k].at })) }];
+      return [200, {
+        accounts: Object.keys(I.free).map((k) => { const f = BOT.flagged(Number(k)); return { id: Number(k), name: nameOf(Number(k)) || "(gone)", at: I.free[k].at, ...(f ? { script: { until: f.until, why: f.why } } : {}) }; }),
+        flags: BOT.list().map((x) => ({ ...x, name: nameOf(x.id) || "(gone)" }))
+      }];
     }
     const sortR = (list) => list.sort((x, y) => (x.state === "open" ? 0 : 1) - (y.state === "open" ? 0 : 1) || y.at - x.at).slice(0, 100);
     // the reports: on programs, and on comments (open ones first, newest first, 100 of each)
@@ -1570,7 +1583,7 @@ function open(opts) {
     return [404, { error: "Not found." }];
   }
 
-  return { handle, admin, flush, load, relist: () => { lists.at = 0; }, contests: () => K, index: () => I, votes: () => V, reports: () => R, fileOf, thumbOf, used: (pid) => usedBy.get(pid) || 0, profiles: () => P, notes: () => NT, setLabMax: (n) => { labMax = n || LAB_MAX; } };
+  return { handle, admin, flush, load, relist: () => { lists.at = 0; }, contests: () => K, index: () => I, votes: () => V, reports: () => R, fileOf, thumbOf, used: (pid) => usedBy.get(pid) || 0, profiles: () => P, notes: () => NT, bots: BOT, setLabMax: (n) => { labMax = n || LAB_MAX; } };
 }
 
 module.exports = { open, FORMATS, SRC_MAX, BODY_MAX, LIMITS, IP_LIMITS, NEW_DAYS, NEW_CREATE_DAY, NEW_ACCOUNT_MAX, ACCOUNT_MAX, REPORT_REASONS, HOT_GRAVITY, HOT_OFFSET, header, stripHeader, unpack, jpegSize, thumbIn, canvasIn };

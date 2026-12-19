@@ -404,13 +404,19 @@ function ipOwners() {
   return m;
 }
 const OOPS = []; // [2026-12-09] the last 50 game errors (/api/oops), newest last
+// [2026-12-18] adaptive: scores-guard.js lowers a limit for an address or account that keeps hitting
+// limits, holds it off for a while if it doesn't stop, and cuts the sign-in and new-account limits
+// for everyone while many are hitting limits at once (an attack)
+const GUARD = require("./scores-guard").limits(() => Date.now());
 function over(kind, who, max, ms) {
   const k = kind + "|" + who, t = now();
   let b = buckets.get(k);
   if (!b || t - b.t > ms) b = { t, n: 0 };
   b.n++;
   buckets.set(k, b);
-  return b.n > max;
+  const hit = b.n > GUARD.adjust(kind, who, max);
+  if (hit) GUARD.strike(kind, who);
+  return hit;
 }
 // (only looks: true if `kind` has already had `max` within `ms`)
 function tooMany(kind, who, max, ms) { const b = buckets.get(kind + "|" + who); return !!b && now() - b.t <= ms && b.n >= max; }
@@ -1126,6 +1132,11 @@ async function handle(req, res) {
   const me = playerFor(req);
   const device = devOf(req);
   if (me) ipSeen(me, ip);
+  // [2026-12-18] an address or account that kept hitting limits is held off for a while (not staff)
+  if (!roleOf(me)) {
+    const w = Math.max(GUARD.wait(ip), me ? GUARD.wait("p" + me.id) : 0);
+    if (w) { res.setHeader("Retry-After", String(w)); return fail(429, "Too many requests from here. Wait " + (w >= 90 ? Math.ceil(w / 60) + " minutes" : w + " seconds") + " and try again.", { wait: w }); }
+  }
   // ([2026-12-15] a temp-banned or banned account: why, for the ban box)
   if (req.method === "GET" && p0 === "/api/me") {
     if (me) return ok({ player: pub(me), ...(lockLeft(me) ? { ban: banView(me.name, me.lock.until, me.lock.msgs) } : {}) });
@@ -1713,6 +1724,13 @@ async function handle(req, res) {
         return code === 200 ? ok(obj) : fail(code, obj.error);
       }
       return ok(await ACHAT.poll(me, b.after, Number(b.wait) || 0));
+    }
+    // [2026-12-18] who is being held off, how hard the site is being hit: Digits and Kineto
+    if (c === "/guard") {
+      const no = staffCheck("dev");
+      if (no !== null) return no;
+      if (b.unblock) { GUARD.unblock(String(b.unblock)); log("GUARD: let", String(b.unblock).slice(0, 60), "through again (by", me.name + ")"); }
+      return ok(GUARD.state());
     }
     // [2026-12-16] Code Lab's reports (scores-lab.js): Digits and Kineto
     if (c.startsWith("/lab/")) {

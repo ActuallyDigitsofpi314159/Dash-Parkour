@@ -28,7 +28,7 @@ const ENTRIES_MAX = 2000, PENDING_PER_ENTRY = 25, PENDING_PER_ACCOUNT = 10, SUBS
 const SUB_HOUR = 10, ENTRY_HOUR = 60;
 
 function open(o) {
-  const { dir, now, log, I, listed, card, who, noteTo } = o;
+  const { dir, now, log, I, listed, card, who, noteTo, lifted, watch, scriptText } = o;
   const FILE = path.join(dir, "docs.json.gz");
   const save = () => {
     const buf = zlib.gzipSync(Buffer.from(JSON.stringify(D)));
@@ -146,8 +146,9 @@ function open(o) {
     // send a program of yours as an entry's docs: { entry, pid }
     if (c === "/docs/submit") {
       if (!E) return fail(404, "There's no documentation entry like that.", { gone: true });
-      const free = !!(I().free && I().free[me.id]); // [2026-12-18] an account with no limits (its 50 MB a day of uploads is kept in scores-lab.js)
-      if (!free && over("labdocsub", pkey, SUB_HOUR, 3600000)) return fail(429, "That's a lot of submissions. Wait a while.");
+      watch(me.id, "docs", String(E.id || b.entry) + ":" + String(b.pid || ""));
+      const free = lifted(me.id); // [2026-12-18] an account with no limits unless it looks like a script (its 50 MB a day of uploads is kept in scores-lab.js)
+      if (!free && over("labdocsub", pkey, SUB_HOUR, 3600000)) return fail(429, scriptText(me.id) || "That's a lot of submissions. Wait a while.");
       const m = /^[a-z0-9]{12}$/.test(String(b.pid || "")) && I().programs[String(b.pid)];
       if (!m) return fail(404, "There's no program at that link (it may have been deleted).", { gone: true });
       if (m.by !== me.id) return fail(403, "You can only send your own programs.");
