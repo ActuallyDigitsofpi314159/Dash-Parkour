@@ -1,5 +1,6 @@
 "use strict";
-// The timed games for the D&K leaderboards: Generic Platformer and Path of Light.
+// The timed games for the D&K leaderboards: Generic Platformer, Path of Light and
+// [2026-12-19] Funny Physics 3D.
 //
 // The server times every level itself, from the moment the game says "go" until the
 // game says it touched the goal, and stops its clock while the game is paused. While a
@@ -74,6 +75,13 @@ function polGoal(lv, seed) {
   return null;
 }
 
+// ---- Funny Physics 3D (the Unity game): one level, y is up ----
+// (read from the game's scene, level0: the cube starts at FPH_START, and the portal is a
+// trigger ball of radius 1 at FPH_PORTAL.) The game's page hears the game through the DK
+// Web Bridge (a script in the Unity project) and sends its events like the other games.
+const FPH_START = [-3.22, 2.44, -0.7];
+const FPH_PORTAL = [41.9, 38.6, 190.2];
+
 // how each game is checked. Speeds are units a second; "slack" covers the internet's
 // delays (a position can arrive up to slackS seconds late) and the game's own pushes.
 const GAMES = {
@@ -117,6 +125,31 @@ const GAMES = {
       return Math.abs(p[0] - g.c[0]) <= d && Math.abs(p[1] - g.c[1]) <= d && Math.abs(p[2] - g.c[2]) <= d;
     },
     goalOf: (lv, seed) => polGoal(lv, seed).c
+  },
+  fph: {
+    name: "Funny Physics 3D",
+    levels: [1],
+    board: () => "fph",
+    spawn: () => FPH_START,
+    up: 1,
+    // the cube is pushed by a force (10, its mass 1, nothing slowing it in the air) and
+    // tumbles; its ramps throw it too. Generous, so a fast real run is never refused.
+    vH: 45,
+    vUp: 30, // a jump starts at 5 up; the ramps carry it higher
+    riseD: 12,
+    slackS: 1, slackD: 6,
+    stillD: 0.75, // (a paused game can still settle a little)
+    restartOnSpawn: false, // (a fall puts the cube back; the game's timer keeps going)
+    oneGo: false,
+    // the time on the board is the game's own timer (what the player saw), when it agrees
+    // with the server's clock: within a second (and 3% for a long run, for the internet)
+    gameClock: true,
+    // the cube (half 0.5: 0.87 to a corner) touching the portal's ball (1), and the
+    // portal's position arriving up to a frame late
+    atGoal(lv, seed, p) {
+      return Math.hypot(p[0] - FPH_PORTAL[0], p[1] - FPH_PORTAL[1], p[2] - FPH_PORTAL[2]) <= 1 + 0.87 + 1.5;
+    },
+    goalOf: () => FPH_PORTAL
   }
 };
 
@@ -140,4 +173,11 @@ function posOf(b) {
   return p.every((v) => Number.isFinite(v) && Math.abs(v) < 1e6) ? p : null;
 }
 
-module.exports = { GAMES, MIN_MS, rng, polRand, polGoal, GP_GOALS, minMs, reachable, posOf };
+// [2026-12-19] the game's own time, when it's close enough to the server's
+function gameClockMs(serverMs, gameMs) {
+  const g = Math.round(Number(gameMs));
+  if (!Number.isFinite(g) || g <= 0) return serverMs;
+  return Math.abs(g - serverMs) <= 1000 + serverMs * 0.03 ? g : serverMs;
+}
+
+module.exports = { GAMES, MIN_MS, rng, polRand, polGoal, GP_GOALS, FPH_START, FPH_PORTAL, minMs, reachable, posOf, gameClockMs };
