@@ -56,6 +56,33 @@ function open(o) {
     } catch (e) { log("CODE LAB: documentation: no seed (" + e.message + ")"); }
   }
 
+  // [2026-12-18] Programs to add as docs (scores-lab-docs-add.js), applied once each: an entry that
+  // isn't there is made, a blank one gets the program, one that has documentation keeps it. The
+  // key is kept, so a moderator who later clears or deletes an entry isn't overruled at restart.
+  try {
+    const add = require("./scores-lab-docs-add");
+    D.added = D.added || [];
+    if (!D.added.includes(add.key)) {
+      let made = 0, filled = 0;
+      for (const s of add.entries) {
+        if (!LIBS[s.lib] || !/^[a-z0-9]{12}$/.test(s.pid || "") || !slug(s.name)) continue;
+        const id = s.lib + "/" + slug(s.name);
+        let e = D.entries[id];
+        if (!e) {
+          if (Object.keys(D.entries).length >= ENTRIES_MAX) continue;
+          e = D.entries[id] = { id, lib: s.lib, cat: cut(String(s.cat || ""), CAT_MAX), name: cut(String(s.name), NAME_MAX), about: cut(String(s.about || ""), ABOUT_MAX) };
+          made++;
+        } else if (e.pid) continue;
+        else filled++;
+        e.pid = s.pid;
+        e.appr = { by: 0, at: now() };
+      }
+      D.added.push(add.key);
+      save();
+      log("CODE LAB: documentation: " + made + " entries made and " + filled + " blank ones filled from " + add.key);
+    }
+  } catch (e) { log("CODE LAB: documentation: nothing added (" + e.message + ")"); }
+
   // the program an entry shows: its approved one, while that one is still in the lists
   const docOf = (e, nameOf) => {
     const m = e.pid && I().programs[e.pid];

@@ -72,6 +72,19 @@ const entry = (id, key) => call("/api/lab/docs/entry?id=" + encodeURIComponent(i
 const submit = (key, e, pid) => call("/api/lab/docs/submit", { entry: e, pid }, key);
 const decide = (key, sid, approve, note) => call("/api/lab/docs/decide", { sid, approve, note }, key);
 
+test("docs: CoderGuy's documentation programs are added once (new entries made, blank ones filled, one with docs keeps its own)", () => {
+  const zlib = require("zlib");
+  const saved = JSON.parse(zlib.gunzipSync(fs.readFileSync(path.join(LAB_DIR, "docs.json.gz"))));
+  const add = require("./scores-lab-docs-add");
+  assert.ok(saved.added.includes(add.key));
+  assert.strictEqual(add.entries.length, 50);
+  for (const x of add.entries) assert.ok(saved.entries[x.lib + "/" + x.name.toLowerCase()], x.name + " is an entry");
+  assert.strictEqual(saved.entries["pjs/curvetightness"].pid, "f059bcj36b2a", "a new one");
+  assert.strictEqual(saved.entries["pjs/fill"].pid, "2dsj72jb9tq3", "a blank one");
+  assert.strictEqual(saved.entries["pjs/ellipse"].pid, "pgm6z7vcz0z1", "one that had docs keeps them");
+  assert.strictEqual(saved.entries["pjs/red"].pid, saved.entries["pjs/alpha"].pid, "one program, four entries");
+});
+
 test("docs: the entries come from the seed, blank until a program is approved", async () => {
   const r = await docs();
   assert.strictEqual(r.code, 200);
