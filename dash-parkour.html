@@ -28548,8 +28548,57 @@ function program() {
       }
       currentY += s * 1.5;
     }
-    goalsMinY = __p.min(-110, 570 - (lastRowY - initialY) - s * 0.6);
+    goalsMinY = __p.min(-110, 570 - (lastRowY - initialY) - s * 0.6 - (achBanOn() ? ACH_BAN_H : 0));
   }
+  // [v1.14] the "new achievements coming" banner: its height pushes the badges down
+  // (shown from Monday Dec 21 2026 through Jan 4 2027, by the player's own clock)
+  var ACH_BAN_FROM = new Date(2026, 11, 21, 0, 0, 0).getTime(),
+    ACH_BAN_TO = new Date(2027, 0, 5, 0, 0, 0).getTime();
+  var achBanOn = function achBanOn() {
+    var t = Date.now();
+    return t >= ACH_BAN_FROM && t < ACH_BAN_TO;
+  };
+  var ACH_BAN_H = 78;
+  // [v1.14] where the level goes "inside" the tower (1-BOSS, X-4's first part): a dark
+  // rect behind it hides the background, so it looks cut out of the tower
+  // (between its bottom body, top -550, and its top body, bottom -1405; a little into
+  // both so their rounded corners don't show the background)
+  var TOWER_CUTOUTS = [[3100, -977.5, 1000, 915]];
+  var towerCutouts = function towerCutouts() {
+    if (!(currentLevel === 3 || currentLevel === 15 && bossRemixStage === 0 && finalBossPhase !== 3)) {
+      return;
+    }
+    __p.noStroke();
+    __p.fill(72);
+    for (var i = 0; i < TOWER_CUTOUTS.length; i++) {
+      var c = TOWER_CUTOUTS[i];
+      __p.rect(c[0] - c[2] / 2, c[1] - c[3] / 2, c[2], c[3], 30);
+    }
+  };
+  var achSoonBanner = function achSoonBanner(cx, cy) {
+    uiThemeHold(function () {
+      var w = 470,
+        h = 52,
+        pulse = 0.6 + 0.4 * Math.sin(__p.millis() / 380);
+      __p.rectMode(__p.CORNER);
+      __p.noStroke();
+      for (var g = 5; g >= 1; g--) {
+        __p.fill(230, 40, 40, (16 + 10 * pulse) * (6 - g) / 5);
+        __p.rect(cx - w / 2 - g * 5, cy - h / 2 - g * 5, w + g * 10, h + g * 10, 16 + g * 5);
+      }
+      __p.fill(230, 40, 40);
+      __p.stroke(0);
+      __p.strokeWeight(4);
+      __p.rect(cx - w / 2, cy - h / 2, w, h, 16);
+      __p.noStroke();
+      __p.fill(255, 255, 255, 55 + 45 * pulse);
+      __p.rect(cx - w / 2 + 10, cy - h / 2 + 6, w - 20, 7, 4);
+      __p.stroke(255);
+      arcSize(11);
+      arcAlign(__p.CENTER);
+      arcText("NEW Achievements coming JAN. 4TH", cx, cy + 6);
+    });
+  };
   // [v1.1] the ring of a secret badge: a slowly turning rainbow
   var rainbowRing = function rainbowRing(x, y, d, w) {
     __p.noFill();
@@ -34262,6 +34311,20 @@ function program() {
       h: 300,
       r: 0
     }, {
+      // [v1.14] fill the gaps at the bottom-left (under the steps), so the arena is a rectangle
+      // (two blocks: their rounded corners sit inside the ground round them)
+      x: 800,
+      y: 475,
+      w: 1000,
+      h: 450,
+      r: 0
+    }, {
+      x: 1700,
+      y: 540,
+      w: 1000,
+      h: 320,
+      r: 0
+    }, {
       x: 3750,
       y: -345,
       w: 200,
@@ -36802,6 +36865,13 @@ function program() {
     // empty void with your position locked. Always start a level with it lowered.
     if (lvl.arenaY !== undefined) {
       lvl.arenaY = 0;
+    }
+    // [ADMIN] freecam goes back to the level's start on every new level
+    if (typeof ADM !== "undefined" && ADM && ADM.freecam) {
+      ADM.fc = {
+        x: lvl.spawn.x,
+        y: lvl.spawn.y
+      };
     }
 
     // Reset everything
@@ -51555,8 +51625,13 @@ function program() {
             // [v1.6] the same look as the other menus: moving graph paper, a white
             // header card with the progress bar along its bottom
             shopBackground();
+            // [v1.14] a glowing Dash-red banner above the badges: new ones are on the way
+            var achBanH = achBanOn() ? ACH_BAN_H : 0;
+            if (achBanH) {
+              achSoonBanner(__p.width / 2, startY - 22);
+            }
             // Draw all badges and classes
-            drawBadgesAndClasses(badgeClassOrder, 100, startY + 34, badgeSpacing, badgeWidth);
+            drawBadgesAndClasses(badgeClassOrder, 100, startY + 34 + achBanH, badgeSpacing, badgeWidth);
             __p.textAlign(__p.CENTER);
             __p.textSize(16);
             __p.fill(255);
@@ -53448,6 +53523,7 @@ function program() {
               }
             }
 
+            towerCutouts(); // [v1.14] the dark inside of the tower where the level goes through it
             holLevelPresents(); // [HOLIDAY 2026] (before the ground: some peek out from under it)
 
             // Draw and Update Enemies & Objects
