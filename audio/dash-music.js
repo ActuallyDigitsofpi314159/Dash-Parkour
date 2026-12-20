@@ -1901,4 +1901,49 @@
       } }
     ], holdBeats: 2, hold: function () { return [part('strings', mel(k, '[C4,E4,G4,C5]:8'), { vol: 0.22, rev: 0.6 })]; } });
   })();
+
+  /* ================================================================
+     [HOLIDAY 2026] THE EVENT'S CUTSCENE: C major, 112 BPM, about 24 seconds.
+     Santa Parkour Master's sleigh: the Dash motif on celesta over sleigh
+     bells and pizzicato, the Adventure Tune as the reindeer hide presents,
+     the motif again, and a "find all 20!" ending. It plays once and ends.
+     ================================================================ */
+  (function () {
+    var k = K('C4', 'major');
+    // --- intro (1 bar): sleigh bells shaking in, a glockenspiel sparkle down
+    var intro = section(1, [
+      part('sleigh', crescendo(drum('xxxxxxxxxxxxX.x.'), 0.3, 1.1), { vol: 0.6, pan: 0.2, rev: 0.15 }),
+      part('glock', mel(k, "5':1 3':1 1':1 6:1 5:1 3:1 1:1 .:5 5,:2 7,:2", { v: 0.55 }), { vol: 0.5, rev: 0.45 }),
+      part('strings', pad(prog('G7'), { lo: 55, hi: 72 }), { vol: 0.25, rev: 0.45 }),
+      part('pbass', mel(k, '5,,:12 .:4'), { vol: 0.6 })
+    ], { next: 'A' });
+    // --- A (8 bars): the Dash motif, the Adventure Tune, the motif again
+    var lead = bars(DASH1, DASH2, ADV[0], ADV[1], ADV[2], ADV[3], DASH1, DASH2);
+    var P = prog('C | Am | C | Am | C:2 F:2 | G7 | C | Am:2 G:2');
+    var A = section(8, [
+      part('celesta', mel(k, lead, { oct: 1, v: 0.85 }), { vol: 1.0, rev: 0.35, dly: 0.12, name: 'lead' }),
+      part('glock', cat(rest(32), mel(k, bars(ADV[0], ADV[1], ADV[2], ADV[3]), { oct: 2, v: 0.45 }), rest(32)), { vol: 0.45, rev: 0.4, pan: 0.3 }),
+      part('flute', cat(rest(96), mel(k, bars(shiftDeg(DASH1, -2), shiftDeg(DASH2, -2)), { oct: 1, v: 0.6 })), { vol: 0.6, rev: 0.35, pan: -0.2 }),
+      part('pizz', arp(P, '0 . 2 . 1 . 2 .', { lo: 55, hi: 74, n: 3, u: 2 }), { vol: 0.55, pan: -0.3 }),
+      part('strings', pad(P, { lo: 55, hi: 74 }), { vol: 0.28, rev: 0.45 }),
+      part('pbass', bass(P, 'R-.5-.R.R-.5-.8a', { lo: 36 }), { vol: 0.8 }),
+      part('sleigh', rep(drum('X.x.x.x.X.x.x.x.'), 8), { vol: 0.5, pan: 0.2, rev: 0.15 }),
+      part('kick', rep(drum('x.......x.......'), 8), { vol: 0.6 }),
+      part('brush', rep(drum('....x.......x...'), 8), { vol: 0.5, rev: 0.15 }),
+      part('bell', cat(drum('x', { m: 84 }), rest(63), drum('x', { m: 84 }), rest(63)), { vol: 0.7, rev: 0.5 })
+    ], { next: 'end' });
+    // --- end (2 bars): "find all 20 for a gift!" and the last chord rings
+    var Pe = prog('F:2 G:2 | C');
+    var end = section(2, [
+      part('celesta', mel(k, bars("5:2 6:1 7:1 1':4 .:2 5:2 1':4", "1':16"), { oct: 1, v: 0.9 }), { vol: 1.0, rev: 0.4, dly: 0.12, name: 'lead' }),
+      part('brass', mel(k, bars("[4,6]:2 [4,6]:1 [5,7]:1 [5,1']:4 .:2 [5,7]:2 [5,1']:4", "[3,5,1']:12 .:4"), { v: 0.7 }), { vol: 0.55, rev: 0.35 }),
+      part('strings', pad(Pe, { lo: 55, hi: 76 }), { vol: 0.32, rev: 0.5 }),
+      part('pbass', mel(k, bars('4,:4 .:4 5,:4 .:4', '1,:12 .:4')), { vol: 0.8 }),
+      part('sleigh', drum('X.x.x.x.X.x.x.x.|X...............'), { vol: 0.55, pan: 0.2, rev: 0.2 }),
+      part('timp', cat(rest(8), crescendo(drum('xxxxxxxx', { m: 43 }), 0.4, 1), drum('X', { m: 36 }), rest(15)), { vol: 0.6, rev: 0.4 }),
+      part('crash', cat(rest(16), drum('x')), { vol: 0.5, rev: 0.3 }),
+      part('glock', cat(rest(16), mel(k, "1:1 3:1 5:1 1':1 3':1 5':1 1'':10", { oct: 1, v: 0.5 })), { vol: 0.45, rev: 0.5 })
+    ]);
+    song('holCut', { bpm: 112, start: 'intro', sections: { intro: intro, A: A, end: end }, gain: 0.9 });
+  })();
 })();
