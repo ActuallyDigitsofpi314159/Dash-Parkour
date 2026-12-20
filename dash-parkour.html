@@ -27600,7 +27600,7 @@ function program() {
       description: "Every present, found.",
       tutorial: typeof holBadgeTutorial === "function" ? holBadgeTutorial() : "Find all 20 presents hidden in the levels.",
       rarity: "Legendary",
-      class: "Worlds",
+      class: "Events", // (its own section, under Worlds, listed once it's shown: see holBadgeSync)
       locked: typeof holAllFound === "function" ? !holAllFound() : true,
       shown: typeof holOn === "function" ? !holOn() : true
     },
@@ -28476,7 +28476,7 @@ function program() {
       var list = groupedAchievements[className] || [];
       var currentX = startX;
       // [v1.6] each section's name on a coloured tab
-      var tabCol = className === "General" ? __p.color(0, 120, 255) : className === "Obstacles" ? __p.color(235, 120, 0) : __p.color(0, 165, 80);
+      var tabCol = className === "General" ? __p.color(0, 120, 255) : className === "Obstacles" ? __p.color(235, 120, 0) : className === "Events" ? __p.color(214, 30, 42) : __p.color(0, 165, 80);
       var tabW = arcMeasureLine(className, s / 6.5) + 26;
       __p.fill(tabCol);
       __p.stroke(0);
@@ -48915,13 +48915,87 @@ function program() {
   };
   // ---------- the presents ----------
   // (lv: the level, 0 = 1-1; x, y: the middle of its bottom; c: its colour, see drawPresent)
+  // lv: the level (0 = 1-1, 15 = X-4; st: X-4's part), x, y: the middle of its bottom,
+  // on the ground under it; r: tilted to sit on a slope; ride: the level object (an
+  // enemy) it moves with; id: its own name (one that moves)
   var HOL_SPOTS = [
     { lv: 0, x: 2625, y: 565, c: 0 }, // 1-1: peeking out from under the slanted ground
-    { lv: 1, x: 6915, y: 450, c: 2 } // 1-2: between the 2-spike and the 3-spike, by the trampoline
+    { lv: 1, x: 6915, y: 450, c: 2 }, // 1-2: between the 2-spike and the 3-spike, by the trampoline
+    { lv: 2, x: 4222, y: 89, c: 1 }, // 1-3: under the slanted conveyor belt, at the start of the flat one
+    { lv: 3, x: 1964, y: -1050, c: 3 }, // 1-4: on the lava under the right conveyor belt
+    { lv: 4, x: 6228, y: 416, r: 60, c: 4 }, // 2-1: on the sharp end of the slanted ground
+    { lv: 5, id: "boing42", ride: 42, dx: 30, x: 10200, y: 403, c: 5 }, // 2-2: peeking out from under the Boing, going where it goes
+    { lv: 6, x: 9600, y: 500, c: 6 }, // 2-3: behind the Boing (staying put)
+    { lv: 7, x: 4320, y: -720, c: 0 }, // 2-4: left of the third trampoline
+    { lv: 8, x: 2542, y: 540, reach: 18, c: 1 }, // 3-1: under the slanted ground's tip (grabbed jumping over the pit)
+    { lv: 9, x: 4452, y: 450, c: 2 }, // 3-2: right left of the conveyor belt
+    { lv: 10, x: 8975, y: 445, r: 15, c: 3 }, // 3-3: between the first two rows of spikes on the slope
+    { lv: 11, x: 5482, y: 600, c: 4 }, // 3-4: the boss room's bottom right corner
+    { lv: 12, x: 13037, y: 173, r: 40, c: 5 }, // X-1: at the edge of the second slanted platform
+    { lv: 13, x: -9618, y: 570, c: 6 }, // X-2: in the corner of the two grounds
+    { lv: 14, x: -1730, y: 500, c: 0 }, // X-3: the far left end of the ground
+    { lv: 15, st: 0, x: 3946, y: -1050, c: 1 }, // X-4, 1st part: on top of the ground
+    { lv: 15, st: 1, x: 7150, y: 470, c: 2 }, // X-4, 2nd part: under the Boing (staying put)
+    { lv: 15, st: 2, x: 1070, y: -1350, c: 3 }, // X-4, 3rd part: the left end of the ground
+    { lv: 15, id: "pmFall", dyn: "fall", c: 4 }, // X-4, the Parkour Master: falls in each fall attack until you get it
+    { lv: 15, id: "vortex", dyn: "vortex", c: 5 } // X-4, the vortex: on the ring from its 3rd vulnerable stage on
   ];
   var HOL_PS = 34; // (how big one is)
   var holSpotId = function holSpotId(S) {
-    return S.lv + ":" + S.x + ":" + S.y;
+    return S.id ? S.lv + ":" + S.id : S.lv + ":" + S.x + ":" + S.y;
+  };
+  // ---------- a present only counts once the level is finished with it ----------
+  var holPend = {}; // (picked up in this go at the level)
+  var holPendN = function holPendN() {
+    var n = 0;
+    for (var k in holPend) {
+      if (holPend.hasOwnProperty(k)) {
+        n++;
+      }
+    }
+    return n;
+  };
+  var holCommit = function holCommit(lv) {
+    var F = holFound(),
+      any = false;
+    for (var k in holPend) {
+      if (holPend.hasOwnProperty(k) && holPend[k] === lv) {
+        F[k] = 1;
+        any = true;
+        delete holPend[k];
+      }
+    }
+    if (!any) {
+      return;
+    }
+    holSaveFound();
+    holSkinsOwned();
+    holBadgeSync();
+    if (holAllFound()) {
+      achToasts.push({ name: "Dashing All the Way", t: 0 });
+      sfx("achievement");
+    }
+  };
+  // where a present is now (one riding an enemy goes where it goes; null: not here)
+  var holSpotPos = function holSpotPos(S) {
+    if (S.ride === undefined) {
+      return { x: S.x, y: S.y, r: S.r || 0 };
+    }
+    // its enemy: they are numbered in the order of the level's objects (mpId)
+    var n = 0,
+      objs = lvl && lvl.objects || [];
+    for (var i = 0; i < S.ride && i < objs.length; i++) {
+      var tp = objs[i].type;
+      if (tp === "boing" || tp === "thorn" || tp === "zapp") {
+        n++;
+      }
+    }
+    var e = enemies[n];
+    if (e && !e.dead && e.size) {
+      S.lx = e.x + (S.dx || 0);
+      S.ly = e.y + e.size; // (by the tip of its body)
+    }
+    return { x: S.lx !== undefined ? S.lx : S.x, y: S.ly !== undefined ? S.ly : S.y, r: 0 };
   };
   // which have been found (/test: kept in this browser only, nothing goes into the save
   // or the D&K account, so the real event starts from nothing)
@@ -48965,6 +49039,112 @@ function program() {
     return { f: f, t: t };
   };
   var holGets = []; // presents being picked up (where they were)
+  var holDynSpot = function holDynSpot(id) {
+    for (var i = 0; i < HOL_SPOTS.length; i++) {
+      if (HOL_SPOTS[i].id === id) {
+        return HOL_SPOTS[i];
+      }
+    }
+    return null;
+  };
+  var holDynLeft = function holDynLeft(S) {
+    var sid = holSpotId(S);
+    return holOn() && !holFound()[sid] && holPend[sid] === undefined;
+  };
+  // X-4, the Parkour Master: in each of his fall attacks one present falls with the first
+  // wave and lands on the arena, until it's picked up (it goes when the attack ends)
+  var holFall = { on: false, n: 0 };
+  var holFallPresent = function holFallPresent() {
+    var S = holDynSpot("pmFall"),
+      B = bosses[3];
+    var atk = B && bossFight && currentLevel === 15 && (B.currentAttack === "parkourFall" || B.currentAttack === "parkourFallX");
+    if (!S || !atk || !holDynLeft(S)) {
+      holFall.on = false;
+      return;
+    }
+    var ay = lvl && lvl.arenaY || 0;
+    if (!holFall.on) {
+      if (B.attackTimer < 70) {
+        return;
+      }
+      holFall.on = true;
+      holFall.x = B.positions[[1, 3, 0, 4, 2][holFall.n++ % 5]] + 20; // (somewhere new each time)
+      holFall.ry = B.initialY - 350 - ay; // (up with the hazards; kept relative to the rising arena)
+      holFall.landed = false;
+    }
+    var A = bossArena[3].levels[bossRemixStage].objects[0];
+    var floor = A.y - A.h / 2;
+    if (!holFall.landed) {
+      holFall.ry += 1.8 * DT;
+      if (holFall.ry >= floor) {
+        holFall.ry = floor;
+        holFall.landed = true;
+      }
+    }
+    var x = holFall.x,
+      y = holFall.ry + ay;
+    __p.pushMatrix();
+    __p.translate(x, y);
+    __p.rotate(holFall.landed ? 0 : __p.sin(__p.frameCount * 6) * 12);
+    drawPresent(0, 0, HOL_PS, S.c);
+    __p.popMatrix();
+    if (holTouch(x, y - HOL_PS * 0.4, 4)) {
+      holFall.on = false;
+      holGot(S, holSpotId(S), x, y);
+    }
+  };
+  // X-4, the vortex: from its 3rd vulnerable stage on, one rides the touchpoints' ring
+  // (opposite the first of them) until it's picked up. Drawn with the touchpoints.
+  var holVtx = { lives: -1, a: 0 };
+  var holVortexPresent = function holVortexPresent() {
+    var S = holDynSpot("vortex"),
+      F = FinalPhase;
+    if (!S || !holDynLeft(S) || F.livesRemaining > 3 || !F.touchpoints || !F.touchpoints.length) {
+      return;
+    }
+    if (holVtx.lives !== F.livesRemaining) {
+      holVtx.lives = F.livesRemaining; // (a new stage: start across from the first touchpoint)
+      holVtx.a = F.touchpoints[0].angle + 180;
+    }
+    holVtx.a += 0.5 * DT;
+    var x = 300 + __p.cos(holVtx.a) * 250,
+      y = 300 + __p.sin(holVtx.a) * 250;
+    __p.pushStyle();
+    __p.noStroke();
+    __p.fill(255, 230, 120, 60 + 30 * __p.sin(__p.frameCount * 6));
+    __p.ellipse(x, y, 70, 70);
+    __p.pushMatrix();
+    __p.translate(x, y + HOL_PS * 0.4);
+    __p.rotate(__p.sin(__p.frameCount * 4) * 8);
+    drawPresent(0, 0, HOL_PS, S.c);
+    __p.popMatrix();
+    __p.popStyle();
+    if (p.health > 0 && !p.dead && F.vortexStability > 0 && !mpSpecOn() && holTouch(x, y, 6)) {
+      holGot(S, holSpotId(S), x, y, true);
+      spawnParticles(x, y, 40, "vortexEnergy", 10);
+    }
+  };
+  // a finished level: the presents picked up in it are yours
+  var holRecordTime0 = recordLevelTime;
+  recordLevelTime = function recordLevelTime(index) {
+    if (!MP.specRun && !DKV.on) {
+      holCommit(index);
+    }
+    return holRecordTime0.apply(this, arguments);
+  };
+  var holTouch = function holTouch(cx, cy, reach) {
+    var R = HOL_PS * 0.45 + (reach || 0);
+    return p && !p.dead && !p.deathTriggered && !p.spawning && !MP.spectating && !MP.specRun && !DKV.on && __p.abs(p.x - cx) < p.w / 2 + R && __p.abs(p.y - cy) < p.h / 2 + R;
+  };
+  // picked up: it's yours once you finish the level
+  var holGot = function holGot(S, sid, x, y, noAnim) {
+    holPend[sid] = S.lv;
+    var wc = holCount(__p.min(4, __p.floor(S.lv / 4) + 1));
+    (noAnim ? [] : holGets).push({ x: x, y: y, c: S.c, t: 0, txt: wc.f + holPendN() + " / " + wc.t, sub: "Finish the level to keep it!" });
+    holHudPulse = 1;
+    sfx("voucher");
+    sfx("skinPop");
+  };
   var holHudPulse = 0;
   // in a level, in the world's coordinates (drawn before the ground, so it can hide them)
   var holLevelPresents = function holLevelPresents() {
@@ -48974,33 +49154,29 @@ function program() {
     }
     var F = holFound();
     for (var i = 0; i < HOL_SPOTS.length; i++) {
-      var S = HOL_SPOTS[i];
-      if (S.lv !== currentLevel || F[holSpotId(S)] || __p.abs(S.x - (cam.x + 300)) > 600 + widePad) {
+      var S = HOL_SPOTS[i],
+        sid = holSpotId(S);
+      if (S.lv !== currentLevel || S.st !== undefined && S.st !== bossRemixStage || S.dyn || F[sid] || holPend[sid] !== undefined) {
+        continue;
+      }
+      var P = holSpotPos(S);
+      if (!P || __p.abs(P.x - (cam.x + 300)) > 600 + widePad) {
         continue;
       }
       var bob = __p.sin(__p.frameCount * 4 + i * 70) * 1.2;
       __p.pushMatrix();
-      __p.translate(S.x, S.y);
-      __p.rotate(__p.sin(__p.frameCount * 2.5 + i * 50) * 2);
+      __p.translate(P.x, P.y);
+      __p.rotate(P.r + __p.sin(__p.frameCount * 2.5 + i * 50) * 2);
       drawPresent(0, bob, HOL_PS, S.c);
       __p.popMatrix();
-      // picked up by touching it
-      if (p && !p.dead && !p.deathTriggered && !p.spawning && !MP.spectating && !MP.specRun && !DKV.on && __p.abs(p.x - S.x) < p.w / 2 + HOL_PS * 0.45 && __p.abs(p.y - (S.y - HOL_PS * 0.4)) < p.h / 2 + HOL_PS * 0.45) {
-        F[holSpotId(S)] = 1;
-        holSaveFound();
-        var wc = holCount(__p.min(4, __p.floor(S.lv / 4) + 1));
-        holGets.push({ x: S.x, y: S.y, c: S.c, t: 0, txt: wc.f + " / " + wc.t });
-        holHudPulse = 1;
-        sfx("voucher");
-        sfx("skinPop");
-        holSkinsOwned();
-        holBadgeSync();
-        if (holAllFound()) {
-          achToasts.push({ name: "Dashing All the Way", t: 0 });
-          sfx("achievement");
-        }
+      // picked up by touching it (its middle: up from its bottom, which way it's tilted)
+      var cx = P.x + __p.sin(P.r) * HOL_PS * 0.4,
+        cy = P.y - __p.cos(P.r) * HOL_PS * 0.4;
+      if (holTouch(cx, cy, S.reach)) {
+        holGot(S, sid, P.x, P.y);
       }
     }
+    holFallPresent();
     // the pickup: it hops up, its lid flies off in a burst of sparkles, and it shrinks away
     for (var g = holGets.length - 1; g >= 0; g--) {
       var G = holGets[g],
@@ -49036,6 +49212,10 @@ function program() {
         arcSize(14);
         __p.stroke(214, 30, 42, 255 * (1 - fxEase((t - 40) / 16)));
         arcText(G.txt, cx, cy - 26 - 22 * k);
+        if (G.sub) {
+          arcSize(9);
+          arcText(G.sub, cx, cy - 8 - 22 * k);
+        }
         arcAlign(__p.LEFT);
       }
       G.t += gameRealDT;
@@ -49735,6 +49915,8 @@ function program() {
     if (typeof badgeMap !== "undefined" && badgeMap) {
       fix(badgeMap["Dashing All the Way"]);
     }
+    // the Events section (under Worlds) is only there while it has a badge to show
+    badgeClassOrder = on ? ["General", "Obstacles", "Worlds", "Events"] : ["General", "Obstacles", "Worlds"];
     holBadgeSig = sig;
   };
 
@@ -50451,6 +50633,7 @@ function program() {
     }
   };
   var resetStats = function resetStats() {
+    holPend = {}; // [HOLIDAY 2026] presents picked up in a level you didn't finish go back
     cutsceneSkinBack();
     // Game over stats
     skullSize = 20000;
@@ -54767,6 +54950,7 @@ function program() {
                   __p.ellipse(tp.x, tp.y, tp.radius * 2 + pulse, tp.radius * 2 + pulse);
                 }
               }
+              holVortexPresent(); // [HOLIDAY 2026]
             } else {
               vortexCollapseSize = __p.lerp(vortexCollapseSize, 1000, dtLerp(0.1));
               tunnelSpeed = __p.lerp(tunnelSpeed, baseTunnelSpeed, dtLerp(0.2));
