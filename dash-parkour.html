@@ -28551,9 +28551,9 @@ function program() {
     goalsMinY = __p.min(-110, 570 - (lastRowY - initialY) - s * 0.6 - (achBanOn() ? ACH_BAN_H : 0));
   }
   // [v1.14] the "new achievements coming" banner: its height pushes the badges down
-  // (shown from Monday Dec 21 2026 through Jan 4 2027, by the player's own clock)
+  // (shown from Monday Dec 21 2026 until midnight going into Jan 4 2027, by the player's own clock)
   var ACH_BAN_FROM = new Date(2026, 11, 21, 0, 0, 0).getTime(),
-    ACH_BAN_TO = new Date(2027, 0, 5, 0, 0, 0).getTime();
+    ACH_BAN_TO = new Date(2027, 0, 4, 0, 0, 0).getTime();
   var achBanOn = function achBanOn() {
     var t = Date.now();
     return t >= ACH_BAN_FROM && t < ACH_BAN_TO;
