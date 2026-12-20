@@ -752,6 +752,22 @@ test("a ProcessingJS program's canvas: 400, 500 or 600 wide and high, kept by sp
   assert.strictEqual(p5.canvas, undefined, "p5.js and HTML make their own canvas");
 });
 
+test("Python programs: a # header, saved and read back, saved again without a second header", async () => {
+  const k = await named("Py_Maker");
+  const r = await make(k, { format: "py", files: { py: 'print("hi")\n' } });
+  assert.strictEqual(r.code, 200, JSON.stringify(r.j));
+  const p = r.j.program, y = new Date().getFullYear();
+  assert.strictEqual(p.format, "py");
+  assert.strictEqual(p.files.py, "# Copyright (c) " + y + " Py_Maker\n# Released under the MIT license: https://opensource.org/licenses/MIT\n" + 'print("hi")\n');
+  assert.strictEqual(p.size, Buffer.byteLength('print("hi")\n'), "the header doesn't count");
+  // the editor sends back what it got: no second header
+  const again = await save(k, { id: p.id, v: p.v, files: { py: p.files.py + "print(2)\n" } });
+  assert.strictEqual(again.code, 200, JSON.stringify(again.j));
+  const af = (await get(p.id, k)).j.program.files.py; assert.strictEqual((af.match(/Copyright/g) || []).length, 1);
+  assert.ok(af.endsWith('print("hi")\nprint(2)\n'));
+  assert.strictEqual((await make(k, { format: "py", files: { js: "x" } })).code, 200, "a missing py file is empty, like the others");
+});
+
 test("thumbnails: a JPEG of up to 250 x 250 with a save, served as an image", async () => {
   const k = await named("Thumb_Maker");
   const p = (await make(k, { thumb: dataUrl(jpeg(250, 250)) })).j.program;

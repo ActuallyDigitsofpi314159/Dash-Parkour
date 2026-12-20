@@ -50,8 +50,8 @@ const F = require("./scores-filter");
 const OT = require("./scores-ot"); // ([2026-12-17] live editing: merging edits made at the same time)
 
 // the formats and their files
-const FORMATS = { pjs: ["js"], p5: ["js"], html: ["html", "css", "js"] };
-const FORMAT_NAMES = { pjs: "ProcessingJS", p5: "p5.js", html: "HTML" };
+const FORMATS = { pjs: ["js"], p5: ["js"], html: ["html", "css", "js"], py: ["py"] }; // ([2026-12-19] py: Python, run in the browser by Pyodide)
+const FORMAT_NAMES = { pjs: "ProcessingJS", p5: "p5.js", html: "HTML", py: "Python" };
 const SRC_MAX = 1024 * 1024; // the source as typed (bytes)
 // (a request carries the source as JSON, which can be up to about twice as long: quotes and
 // new lines become two characters)
@@ -131,6 +131,7 @@ function newId(taken, n = 12) {
 // the rest. (Names are letters, numbers and _: they can't end a comment.)
 function header(kind, copy) {
   const lines = copy.map((c) => "Copyright (c) " + c.y + " " + c.n).concat(MIT);
+  if (kind === "py") return lines.map((l) => "# " + l).join("\n") + "\n"; // (Python's comments)
   return kind === "html" ? "<!--\n" + lines.map((l) => "  " + l).join("\n") + "\n-->\n" : "/*\n" + lines.map((l) => " * " + l).join("\n") + "\n */\n";
 }
 // a file as it comes back from the editor: the header taken off (also with Windows line ends)
@@ -147,9 +148,9 @@ function stripHeader(kind, s, copy) {
 const OWN_LINE = /^Copyright \(c\) \d{4} \w+$/;
 function stripAnyHeaders(kind, s) {
   for (let n = 0; n < 12; n++) {
-    const m = kind === "html" ? /^\s*<!--([\s\S]*?)-->[ \t]*(?:\r?\n)?/.exec(s) : /^\s*\/\*([\s\S]*?)\*\/[ \t]*(?:\r?\n)?/.exec(s);
+    const m = kind === "html" ? /^\s*<!--([\s\S]*?)-->[ \t]*(?:\r?\n)?/.exec(s) : kind === "py" ? /^\s*((?:#[^\n]*(?:\n|$))+)/.exec(s) : /^\s*\/\*([\s\S]*?)\*\/[ \t]*(?:\r?\n)?/.exec(s);
     if (!m) return s;
-    const lines = m[1].split(/\r?\n/).map((l) => l.replace(/^\s*\*?\s?/, "").trim()).filter(Boolean);
+    const lines = m[1].split(/\r?\n/).map((l) => (kind === "py" ? l.replace(/^\s*#\s?/, "") : l.replace(/^\s*\*?\s?/, "")).trim()).filter(Boolean);
     if (!lines.includes(MIT) || !lines.every((l) => l === MIT || OWN_LINE.test(l))) return s;
     s = s.slice(m[0].length);
   }
@@ -1034,7 +1035,7 @@ function open(opts) {
       if (!free && (over("labmake", pkey, LIMITS.createHour, 3600000) || ipOver("labmakeip", IP_LIMITS.createHour, 3600000))) return fail(429, scriptText(me.id) || "That's a lot of new programs. Wait a while.");
       if (!roomLeft()) return fail(507, FULL_TEXT, { noRoom: true });
       const fmt = parent ? parent.format : String(b.format || "");
-      if (!FORMATS[fmt]) return fail(400, "Pick ProcessingJS, p5.js or HTML.");
+      if (!FORMATS[fmt]) return fail(400, "Pick ProcessingJS, p5.js, HTML or Python.");
       const t = textsIn(parent && b.title === undefined ? { ...b, title: parent.title } : b, null);
       if (t.error) return fail(400, t.error);
       const cv = canvasIn(fmt, b.canvas, parent ? parent.canvas : undefined);
