@@ -912,7 +912,7 @@ function open(opts) {
         const name = nameOf(aid);
         if (!name) return fail(404, "There's no D&K account like that (or it's gone).", { gone: true });
         const mine = !!me && me.id === aid;
-        const arr = Object.values(I.programs).filter((m) => m.by === aid && (!m.mod || mine)).sort((a, b) => b.at - a.at);
+        const arr = Object.values(I.programs).filter((m) => m.by === aid && (!m.mod || mine)).sort(url.searchParams.get("sort") === "votes" ? (a, b) => (b.votes || 0) - (a.votes || 0) || b.at - a.at : (a, b) => b.at - a.at); // [2026-12-19] ?sort=votes: most votes first (otherwise newest first)
         return ok({ author: who(aid, nameOf), ...page(arr, url, nameOf) });
       }
       // ---- a program's spin-offs (direct ones, not hidden): most votes first ----
