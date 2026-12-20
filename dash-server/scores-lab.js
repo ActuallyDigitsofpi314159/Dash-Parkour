@@ -1024,7 +1024,7 @@ function open(opts) {
         const tops = new Set(top.map((x) => x.id));
         const replies = shown.filter((x) => x.re && tops.has(x.re)).sort((a, z) => a.at - z.at);
         const comments = top.map((x) => ({ ...cview(x, me, m.by, nameOf), replies: replies.filter((r) => r.re === x.id).map((r) => cview(r, me, m.by, nameOf)) }));
-        return ok({ comments, ...(C.lock ? { locked: true } : {}), ...(me && me.id === m.by ? { mine: true } : {}) });
+        return ok({ comments, ...(C.lock ? { locked: true } : {}), ...(me && me.id === m.by ? { mine: true } : {}), ...(me && ctx.role === "dev" ? { multiVote: true } : {}) });
       }
       return fail(404, "Not found.");
     }
@@ -1529,19 +1529,23 @@ function open(opts) {
       saveC(id, { ...C, list: C.list.map((z) => (z === x ? { ...x, del: { at: now(), by: me.name } } : z)) });
       return ok({ ok: true });
     }
-    // ---- vote on a comment: { id, cid, v } (1 up, -1 down, 0 take it back; one per account) ----
+    // ---- vote on a comment: { id, cid, v } (1 up, -1 down, 0 take it back; one per account).
+    // [2026-12-20] Digits and Kineto (devs) can vote on a comment as many times as they like: each 1 or -1 adds to their vote
+    // (up to 1000 either way), 0 takes all of theirs back. Programs' votes stay one each. ----
     if (c === "/comment/vote") {
       const C = cfOf(id), x = commentOf(C);
       if (!x) return fail(404, NO_COMMENT, { gone: true });
       const v = Number(b.v) > 0 ? 1 : Number(b.v) < 0 ? -1 : 0;
       if (v && x.by === me.id) return fail(403, "You can't vote on your own comment.", { own: true });
-      if (((x.v && x.v[me.id]) || 0) === v) return ok({ score: x.s || 0, myVote: v });
-      if (over("labcvote", pkey, LIMITS.commentVoteHour, 3600000) || ipOver("labcvoteip", IP_LIMITS.commentVoteHour, 3600000)) return fail(429, "That's a lot of votes. Wait a few minutes.");
+      const dev = ctx.role === "dev", had = (x.v && x.v[me.id]) || 0;
+      if (!dev && had === v) return ok({ score: x.s || 0, myVote: v });
+      if (!dev && (over("labcvote", pkey, LIMITS.commentVoteHour, 3600000) || ipOver("labcvoteip", IP_LIMITS.commentVoteHour, 3600000))) return fail(429, "That's a lot of votes. Wait a few minutes.");
       const votes = { ...(x.v || {}) };
-      if (v) votes[me.id] = v; else delete votes[me.id];
+      const now1 = dev ? Math.max(-1000, Math.min(1000, v ? had + v : 0)) : v;
+      if (now1) votes[me.id] = now1; else delete votes[me.id];
       const y = { ...x, v: votes, s: Object.values(votes).reduce((a, n) => a + n, 0) };
       saveC(id, { ...C, list: C.list.map((z) => (z === x ? y : z)) });
-      return ok({ score: y.s, myVote: v });
+      return ok({ score: y.s, myVote: now1 });
     }
     // ---- report a comment: { id, cid, note } (for Digits and Kineto: the admin page) ----
     if (c === "/comment/report") {

@@ -1488,3 +1488,23 @@ test("contests: the person running it sets the teams and who is on them; only pe
   assert.strictEqual((await call("/api/lab/contest/edit", { id: cid, mode: "solo" }, k)).j.contest.teams, undefined);
   await call("/api/lab/contest/delete", { id: cid }, k);
 });
+
+// ---------------- [2026-12-20] devs vote on comments as often as they like ----------------
+test("comment votes: a player has one; Digits and Kineto (devs) add as many as they like; programs stay one each", async () => {
+  const k = await kin(), a = await named("MV_Author"), b = await named("MV_Player");
+  const p = (await make(a, { title: "Multi vote" })).j.program;
+  const cm = (await call("/api/lab/comment", { id: p.id, text: "A comment to vote on" }, a)).j.comment;
+  for (let i = 0; i < 3; i++) assert.strictEqual((await call("/api/lab/comment/vote", { id: p.id, cid: cm.id, v: 1 }, b)).j.score, 1, "a player counts once");
+  const d1 = await call("/api/lab/comment/vote", { id: p.id, cid: cm.id, v: 1 }, k);
+  const d2 = await call("/api/lab/comment/vote", { id: p.id, cid: cm.id, v: 1 }, k);
+  assert.strictEqual(d2.j.score, 3, "1 + 2 from the dev");
+  assert.strictEqual(d2.j.myVote, 2);
+  assert.strictEqual((await call("/api/lab/comment/vote", { id: p.id, cid: cm.id, v: -1 }, k)).j.score, 2);
+  const list = (await call("/api/lab/comments?id=" + p.id, undefined, k)).j;
+  assert.strictEqual(list.multiVote, true, "the page is told");
+  assert.strictEqual((await call("/api/lab/comments?id=" + p.id, undefined, b)).j.multiVote, undefined);
+  assert.strictEqual((await call("/api/lab/comment/vote", { id: p.id, cid: cm.id, v: 0 }, k)).j.score, 1, "0 takes the dev's votes back");
+  // a program: one vote each, dev or not
+  assert.strictEqual((await call("/api/lab/vote", { id: p.id, on: true }, k)).code, 200);
+  assert.strictEqual((await call("/api/lab/vote", { id: p.id, on: true }, k)).j.votes, 1, "still one");
+});

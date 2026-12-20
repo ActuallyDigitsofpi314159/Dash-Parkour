@@ -22,7 +22,7 @@ const path = require("path");
 const zlib = require("zlib");
 const crypto = require("crypto");
 
-const LIBS = { pjs: "ProcessingJS", p5: "p5.js", html: "HTML and CSS" };
+const LIBS = { pjs: "ProcessingJS", p5: "p5.js", html: "HTML and CSS", py: "Python" };
 const NAME_MAX = 40, CAT_MAX = 40, ABOUT_MAX = 120, NOTE_MAX = 300;
 const ENTRIES_MAX = 2000, PENDING_PER_ENTRY = 25, PENDING_PER_ACCOUNT = 10, SUBS_KEPT = 3000;
 const SUB_HOUR = 10, ENTRY_HOUR = 60;
@@ -59,7 +59,7 @@ function open(o) {
   // [2026-12-18] Programs to add as docs (scores-lab-docs-add.js), applied once each: an entry that
   // isn't there is made, a blank one gets the program, one that has documentation keeps it. The
   // key is kept, so a moderator who later clears or deletes an entry isn't overruled at restart.
-  for (const file of ["./scores-lab-docs-add", "./scores-lab-docs-add2", "./scores-lab-docs-add3", "./scores-lab-docs-add4"]) try {
+  for (const file of ["./scores-lab-docs-add", "./scores-lab-docs-add2", "./scores-lab-docs-add3", "./scores-lab-docs-add4", "./scores-lab-docs-add5"]) try {
     const add = require(file);
     D.added = D.added || [];
     if (!D.added.includes(add.key)) {
@@ -255,7 +255,7 @@ function open(o) {
       // { lib, cat, name, about }
       if (c === "/docs/entry/new") {
         const lib = String(b.lib || "");
-        if (!LIBS[lib]) return fail(400, "Pick ProcessingJS, p5.js or HTML and CSS.");
+        if (!LIBS[lib]) return fail(400, "Pick ProcessingJS, p5.js, HTML and CSS or Python.");
         const t = entryIn(b, null);
         if (t.error) return fail(400, t.error);
         const id = lib + "/" + slug(t.name);
