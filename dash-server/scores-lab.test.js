@@ -1455,3 +1455,36 @@ test("text-direction overrides are taken out of display names and text (they tur
   const p = (await make(k, { title: "Title\u202e reversed", description: "d\u2067x" })).j.program;
   assert.ok(!/[\u202a-\u202e\u2066-\u2069]/.test(p.title + p.description));
 });
+
+// ---------------- [2026-12-19] contests with set teams ----------------
+test("contests: the person running it sets the teams and who is on them; only people on a team can enter, under that team", async () => {
+  const k = await kin(), a = await named("SetTeam_Anna"), b = await named("SetTeam_Ben"), c = await named("SetTeam_Cy");
+  assert.strictEqual((await call("/api/admin/helper", { name: "SetTeam_Anna", on: false }, k)).code, 200);
+  const none = await call("/api/lab/contest/new", { title: "Teams", mode: "set" }, k);
+  assert.strictEqual(none.code, 400, "a set-teams contest needs teams");
+  const ghost = await call("/api/lab/contest/new", { title: "Teams", mode: "set", teams: [{ name: "Red", members: ["Nobody_Here_At_All"] }] }, k);
+  assert.strictEqual(ghost.code, 400, "unknown account");
+  const dup = await call("/api/lab/contest/new", { title: "Teams", mode: "set", teams: [{ name: "Red", members: ["SetTeam_Anna"] }, { name: "Blue", members: ["settEam_anna"] }] }, k);
+  assert.strictEqual(dup.code, 400, "one team each");
+  const r = await call("/api/lab/contest/new", { title: "Teams", mode: "set", teams: [{ name: "Red", members: ["SetTeam_Anna", "@SetTeam_Ben"] }, { name: "Blue", members: [] }] }, k);
+  assert.strictEqual(r.code, 200, JSON.stringify(r.j));
+  const cid = r.j.contest.id;
+  assert.strictEqual(r.j.contest.teams.length, 2);
+  assert.deepStrictEqual(r.j.contest.teams[0].members.map((m) => m.name), ["SetTeam_Anna", "SetTeam_Ben"]);
+  const pa = (await make(a, { title: "A" })).j.program, pc = (await make(c, { title: "C" })).j.program;
+  const mine = await call("/api/lab/contest?id=" + cid, undefined, a);
+  assert.strictEqual(mine.j.contest.myTeam, "Red", "told which team they are on");
+  assert.strictEqual((await call("/api/lab/contest/enter", { id: cid, pid: pc.id }, c)).code, 403, "not on a team");
+  const en = await call("/api/lab/contest/enter", { id: cid, pid: pa.id, team: "Blue" }, a);
+  assert.strictEqual(en.code, 200, JSON.stringify(en.j));
+  assert.strictEqual(en.j.contest.myTeam, "Red", "the team is the one they were given, not the one they typed");
+  assert.strictEqual(en.j.contest.programs[0].team, "Red");
+  // moving someone relabels their entry
+  const ed = await call("/api/lab/contest/edit", { id: cid, teams: [{ name: "Green", members: ["SetTeam_Anna"] }, { name: "Blue", members: ["SetTeam_Cy"] }] }, k);
+  assert.strictEqual(ed.code, 200, JSON.stringify(ed.j));
+  assert.strictEqual(ed.j.contest.programs[0].team, "Green");
+  assert.strictEqual((await call("/api/lab/contest/enter", { id: cid, pid: pc.id }, c)).code, 200, "now on a team");
+  // switching to solo clears the teams
+  assert.strictEqual((await call("/api/lab/contest/edit", { id: cid, mode: "solo" }, k)).j.contest.teams, undefined);
+  await call("/api/lab/contest/delete", { id: cid }, k);
+});
