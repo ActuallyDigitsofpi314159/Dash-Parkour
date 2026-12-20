@@ -49139,8 +49139,14 @@ function program() {
   // picked up: it's yours once you finish the level
   var holGot = function holGot(S, sid, x, y, noAnim) {
     holPend[sid] = S.lv;
-    var wc = holCount(__p.min(4, __p.floor(S.lv / 4) + 1));
-    (noAnim ? [] : holGets).push({ x: x, y: y, c: S.c, t: 0, txt: wc.f + holPendN() + " / " + wc.t, sub: "Finish the level to keep it!" });
+    var wc = holCount(__p.min(4, __p.floor(S.lv / 4) + 1)),
+      wn = 0;
+    for (var pk in holPend) {
+      if (holPend.hasOwnProperty(pk) && __p.min(4, __p.floor(holPend[pk] / 4) + 1) === __p.min(4, __p.floor(S.lv / 4) + 1)) {
+        wn++;
+      }
+    }
+    (noAnim ? [] : holGets).push({ x: x, y: y, c: S.c, t: 0, txt: wc.f + wn + " / " + wc.t, sub: "Finish the level to save" });
     holHudPulse = 1;
     sfx("voucher");
     sfx("skinPop");
@@ -49234,6 +49240,14 @@ function program() {
     if (!c.t) {
       return;
     }
+    // (picked up in this go at the level: counted now, saved once the level is finished)
+    var pend = 0;
+    for (var pk in holPend) {
+      if (holPend.hasOwnProperty(pk) && __p.min(4, __p.floor(holPend[pk] / 4) + 1) === w) {
+        pend++;
+      }
+    }
+    c = { f: c.f + pend, t: c.t };
     holHudPulse = __p.max(0, holHudPulse - 0.03 * gameRealDT);
     var k = 1 + 0.45 * __p.sin(holHudPulse * 180) * holHudPulse;
     __p.pushMatrix();
@@ -49254,6 +49268,11 @@ function program() {
       __p.stroke(0, 150, 60);
     }
     arcText(c.f + " / " + c.t, 63, 153);
+    if (pend > 0) {
+      arcSize(9);
+      __p.stroke(214, 30, 42);
+      arcText("Finish the level to save", 24, 186);
+    }
   };
   // the world map: each area's count by its circle (only areas with presents in them)
   var holMapCount = function holMapCount(x, y, s, w) {
