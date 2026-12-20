@@ -49315,12 +49315,35 @@ function program() {
     }
     return r;
   };
+  // antlers and a glowing red nose on a Zapp (where it was drawn: x, y its top left)
+  var holReindeer = function holReindeer(z) {
+    var sz = z.size,
+      dir = __p.constrain((z.directionLerp === undefined ? 1 : z.directionLerp) * 2 - 1, -1, 1);
+    var x = z.x + sz * 0.5;
+    var hx = x + dir * sz * 0.12,
+      hy = z.y + sz * 0.12;
+    __p.pushStyle();
+    __p.stroke(120, 74, 36);
+    __p.strokeWeight(sz * 0.07);
+    __p.noFill();
+    for (var k = -1; k <= 1; k += 2) {
+      var bx0 = hx + k * sz * 0.16;
+      __p.line(bx0, hy, bx0 + k * sz * 0.1, hy - sz * 0.34);
+      __p.line(bx0 + k * sz * 0.05, hy - sz * 0.17, bx0 + k * sz * 0.22, hy - sz * 0.24);
+      __p.line(bx0 + k * sz * 0.08, hy - sz * 0.28, bx0 - k * sz * 0.03, hy - sz * 0.42);
+    }
+    __p.noStroke();
+    __p.fill(255, 40, 40, 70 + 40 * __p.sin(__p.frameCount * 8));
+    __p.ellipse(x + dir * sz * 0.52, z.y + sz * 0.36, sz * 0.36, sz * 0.36);
+    __p.fill(240, 20, 30);
+    __p.ellipse(x + dir * sz * 0.52, z.y + sz * 0.36, sz * 0.17, sz * 0.17);
+    __p.popStyle();
+  };
   var holZappDraw0 = Zapp.prototype.draw;
   Zapp.prototype.draw = function () {
     var r = holZappDraw0.apply(this, arguments);
-    if (holOn() && !this.holDeer) {
-      var dl = this.directionLerp || 0;
-      holHatOn(this.holHat || (this.holHat = { seed: __p.random(360) }), this.x + this.size * 0.5 + (dl - 0.5) * this.size * 0.12, this.y + this.size * 0.1, this.size * 0.62, (dl - 0.5) * 14, dl < 0.5 ? -1 : 1);
+    if (holOn()) {
+      holReindeer(this); // [2026-12-20] Zapp is a reindeer for the event (was a Santa hat)
     }
     return r;
   };
@@ -49817,28 +49840,8 @@ function program() {
     z.y = y - sz * 0.75;
     z.directionLerp = dir > 0 ? 1 : 0;
     z.legsLerp = run ? (__p.sin(__p.frameCount * 18 + sz) + 1) / 2 : 0.5;
-    z.holDeer = true; // (antlers, not a Santa hat)
     __p.pushStyle();
-    z.draw();
-    // antlers
-    var hx = x + dir * sz * 0.12,
-      hy = z.y + sz * 0.12;
-    __p.stroke(120, 74, 36);
-    __p.strokeWeight(sz * 0.07);
-    __p.noFill();
-    for (var k = -1; k <= 1; k += 2) {
-      var bx0 = hx + k * sz * 0.16;
-      __p.line(bx0, hy, bx0 + k * sz * 0.1, hy - sz * 0.34);
-      __p.line(bx0 + k * sz * 0.05, hy - sz * 0.17, bx0 + k * sz * 0.22, hy - sz * 0.24);
-      __p.line(bx0 + k * sz * 0.08, hy - sz * 0.28, bx0 - k * sz * 0.03, hy - sz * 0.42);
-    }
-    if (nose) {
-      __p.noStroke();
-      __p.fill(255, 40, 40, 70 + 40 * __p.sin(__p.frameCount * 8));
-      __p.ellipse(x + dir * sz * 0.52, z.y + sz * 0.36, sz * 0.36, sz * 0.36);
-      __p.fill(240, 20, 30);
-      __p.ellipse(x + dir * sz * 0.52, z.y + sz * 0.36, sz * 0.17, sz * 0.17);
-    }
+    z.draw(); // (a reindeer: see holReindeer)
     __p.popStyle();
   };
   // the sleigh (its bottom middle at x, y), "sc" big, flying right; with Santa Parkour
@@ -50078,10 +50081,10 @@ function program() {
       if (t > 150) {
         var a6 = fxBack(__p.min(1, (t - 150) / 24));
         __p.pushMatrix();
-        __p.translate(300, 528);
+        __p.translate(300, 498);
         __p.scale(a6);
         arcAlign(__p.CENTER);
-        arcSize(19);
+        arcSize(16);
         __p.stroke(0, 0, 0, 120);
         arcText("FIND ALL 20 FOR A GIFT!", 3, 3);
         __p.stroke(255, 225, 60);
@@ -50106,11 +50109,15 @@ function program() {
     }
     __p.popStyle();
     holCutForce = false;
-    // the black bars and the skip button (every time it plays)
+    // like the other cutscenes: 1:1 framing (pillarbox), the black bars sliding in, their SKIP
+    wideSideBars(0, 0, 0);
+    C.bars = C.bars || [600, -70];
+    C.bars[0] = __p.lerp(C.bars[0], 530, dtLerp(0.2));
+    C.bars[1] = __p.lerp(C.bars[1], 0, dtLerp(0.2));
     __p.noStroke();
     __p.fill(0);
-    __p.rect(L, -10, W, 70);
-    __p.rect(L, 560, W, 60);
+    __p.rect(-30 - widePad, C.bars[0], 660 + widePad * 2, 70);
+    __p.rect(-60 - widePad, C.bars[1], 660 + widePad * 2, 70);
     if (holCutCap) {
       arcAlign(__p.CENTER);
       arcSize(10);
@@ -50122,25 +50129,15 @@ function program() {
     if (!__p.mouseIsPressed) {
       C.free = true; // (the click that started it can't skip it)
     }
-    var kx = 500 + widePad,
-      ky = 566;
-    var onK = worldMouseX >= kx && worldMouseX <= kx + 80 && worldMouseY >= ky - 4 && worldMouseY <= ky + 34;
-    __p.noFill();
-    __p.stroke(onK ? 200 : 255);
-    __p.strokeWeight(5);
-    __p.rect(kx, ky, 80, 28, 16);
-    __p.fill(onK ? 200 : 255);
-    __p.noStroke();
-    __p.textAlign(__p.CENTER);
-    __p.textSize(18);
-    __p.text("SKIP", kx + 40, ky + 21);
-    __p.textAlign(__p.LEFT);
-    if (onK) {
-      __p.cursor(__p.HAND);
-      if (__p.mouseIsPressed && C.free && !transitionActive) {
-        C.skip = true;
-      }
+    var cf0 = cFrames;
+    cFrames = 0;
+    __p.pushStyle();
+    skipButton(500 + widePad, 545); // (the same button: a press sets cFrames to 10000)
+    __p.popStyle();
+    if (cFrames >= 10000 && C.free && !transitionActive) {
+      C.skip = true;
     }
+    cFrames = cf0;
     // the end (or skipped): the event is on, and back to the title screen
     if ((C.skip || T >= S[S.length - 1]) && !C.done && !transitionActive) {
       C.done = true;
