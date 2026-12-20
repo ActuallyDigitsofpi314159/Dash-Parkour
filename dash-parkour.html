@@ -27593,6 +27593,17 @@ function program() {
       locked: !achievementStates.parkourMaster,
       shown: !(lvlUnlock > 16)
     },
+    {
+      // [HOLIDAY 2026] hidden until the event's cutscene; holBadgeSync keeps it current
+      name: "Dashing All the Way",
+      img: imgs.holidayBadge,
+      description: "Every present, found.",
+      tutorial: typeof holBadgeTutorial === "function" ? holBadgeTutorial() : "Find all 20 presents hidden in the levels.",
+      rarity: "Legendary",
+      class: "Events", // (its own section, under Worlds, listed once it's shown: see holBadgeSync)
+      locked: typeof holAllFound === "function" ? !holAllFound() : true,
+      shown: typeof holOn === "function" ? !holOn() : true
+    },
     /*
     {
         name: "Lightwork",
@@ -28465,7 +28476,7 @@ function program() {
       var list = groupedAchievements[className] || [];
       var currentX = startX;
       // [v1.6] each section's name on a coloured tab
-      var tabCol = className === "General" ? __p.color(0, 120, 255) : className === "Obstacles" ? __p.color(235, 120, 0) : __p.color(0, 165, 80);
+      var tabCol = className === "General" ? __p.color(0, 120, 255) : className === "Obstacles" ? __p.color(235, 120, 0) : className === "Events" ? __p.color(214, 30, 42) : __p.color(0, 165, 80);
       var tabW = arcMeasureLine(className, s / 6.5) + 26;
       __p.fill(tabCol);
       __p.stroke(0);
@@ -28537,8 +28548,57 @@ function program() {
       }
       currentY += s * 1.5;
     }
-    goalsMinY = __p.min(-110, 570 - (lastRowY - initialY) - s * 0.6);
+    goalsMinY = __p.min(-110, 570 - (lastRowY - initialY) - s * 0.6 - (achBanOn() ? ACH_BAN_H : 0));
   }
+  // [v1.14] the "new achievements coming" banner: its height pushes the badges down
+  // (shown from Monday Dec 21 2026 until midnight going into Jan 4 2027, by the player's own clock)
+  var ACH_BAN_FROM = new Date(2026, 11, 21, 0, 0, 0).getTime(),
+    ACH_BAN_TO = new Date(2027, 0, 4, 0, 0, 0).getTime();
+  var achBanOn = function achBanOn() {
+    var t = Date.now();
+    return t >= ACH_BAN_FROM && t < ACH_BAN_TO;
+  };
+  var ACH_BAN_H = 78;
+  // [v1.14] where the level goes "inside" the tower (1-BOSS, X-4's first part): a dark
+  // rect behind it hides the background, so it looks cut out of the tower
+  // (between its bottom body, top -550, and its top body, bottom -1405; a little into
+  // both so their rounded corners don't show the background)
+  var TOWER_CUTOUTS = [[3100, -977.5, 1000, 915]];
+  var towerCutouts = function towerCutouts() {
+    if (!(currentLevel === 3 || currentLevel === 15 && bossRemixStage === 0 && finalBossPhase !== 3)) {
+      return;
+    }
+    __p.noStroke();
+    __p.fill(72);
+    for (var i = 0; i < TOWER_CUTOUTS.length; i++) {
+      var c = TOWER_CUTOUTS[i];
+      __p.rect(c[0] - c[2] / 2, c[1] - c[3] / 2, c[2], c[3], 30);
+    }
+  };
+  var achSoonBanner = function achSoonBanner(cx, cy) {
+    uiThemeHold(function () {
+      var w = 470,
+        h = 52,
+        pulse = 0.6 + 0.4 * Math.sin(__p.millis() / 380);
+      __p.rectMode(__p.CORNER);
+      __p.noStroke();
+      for (var g = 5; g >= 1; g--) {
+        __p.fill(230, 40, 40, (16 + 10 * pulse) * (6 - g) / 5);
+        __p.rect(cx - w / 2 - g * 5, cy - h / 2 - g * 5, w + g * 10, h + g * 10, 16 + g * 5);
+      }
+      __p.fill(230, 40, 40);
+      __p.stroke(0);
+      __p.strokeWeight(4);
+      __p.rect(cx - w / 2, cy - h / 2, w, h, 16);
+      __p.noStroke();
+      __p.fill(255, 255, 255, 55 + 45 * pulse);
+      __p.rect(cx - w / 2 + 10, cy - h / 2 + 6, w - 20, 7, 4);
+      __p.stroke(255);
+      arcSize(11);
+      arcAlign(__p.CENTER);
+      arcText("NEW Achievements coming JAN. 4TH", cx, cy + 6);
+    });
+  };
   // [v1.1] the ring of a secret badge: a slowly turning rainbow
   var rainbowRing = function rainbowRing(x, y, d, w) {
     __p.noFill();
@@ -34251,6 +34311,20 @@ function program() {
       h: 300,
       r: 0
     }, {
+      // [v1.14] fill the gaps at the bottom-left (under the steps), so the arena is a rectangle
+      // (two blocks: their rounded corners sit inside the ground round them)
+      x: 800,
+      y: 475,
+      w: 1000,
+      h: 450,
+      r: 0
+    }, {
+      x: 1700,
+      y: 540,
+      w: 1000,
+      h: 320,
+      r: 0
+    }, {
       x: 3750,
       y: -345,
       w: 200,
@@ -36791,6 +36865,13 @@ function program() {
     // empty void with your position locked. Always start a level with it lowered.
     if (lvl.arenaY !== undefined) {
       lvl.arenaY = 0;
+    }
+    // [ADMIN] freecam goes back to the level's start on every new level
+    if (typeof ADM !== "undefined" && ADM && ADM.freecam) {
+      ADM.fc = {
+        x: lvl.spawn.x,
+        y: lvl.spawn.y
+      };
     }
 
     // Reset everything
@@ -40690,6 +40771,39 @@ function program() {
         __p.rotate(q.rot);
         __p.text(q.txt, 0, 0);
         __p.popMatrix();
+      } else if (q.kind === "flake") {
+        // [HOLIDAY 2026] a six-armed snowflake
+        __p.pushMatrix();
+        __p.translate(q.x, q.y);
+        __p.rotate(q.rot);
+        __p.stroke(c[0], c[1], c[2], 255 * a);
+        __p.strokeWeight(__p.max(1, s * 0.14));
+        for (var fk = 0; fk < 6; fk++) {
+          __p.line(0, 0, 0, -s / 2);
+          __p.line(0, -s * 0.3, -s * 0.12, -s * 0.42);
+          __p.line(0, -s * 0.3, s * 0.12, -s * 0.42);
+          __p.rotate(60);
+        }
+        __p.popMatrix();
+      } else if (q.kind === "mint") {
+        // [HOLIDAY 2026] a peppermint: red and white swirl
+        __p.pushMatrix();
+        __p.translate(q.x, q.y);
+        __p.rotate(q.rot);
+        __p.noStroke();
+        __p.fill(255, 255, 255, 255 * a);
+        __p.ellipse(0, 0, s, s);
+        __p.fill(220, 30, 40, 255 * a);
+        for (var mk = 0; mk < 4; mk++) {
+          __p.arc(0, 0, s, s, mk * 90, mk * 90 + 45);
+        }
+        __p.fill(255, 255, 255, 255 * a);
+        __p.ellipse(0, 0, s * 0.3, s * 0.3);
+        __p.noFill();
+        __p.stroke(180, 20, 30, 200 * a);
+        __p.strokeWeight(__p.max(1, s * 0.08));
+        __p.ellipse(0, 0, s, s);
+        __p.popMatrix();
       } else if (q.kind === "bone") {
         __p.pushMatrix();
         __p.translate(q.x, q.y);
@@ -42035,6 +42149,12 @@ function program() {
       if (speed > 1.2 && dtEvery(3)) {
         var za = Math.random() * 360;
         fxPart({ kind: "spark", x: x + __p.random(-18, 18), y: y + __p.random(-20, 16), vx: -pl.vx * 0.15, vy: -pl.vy * 0.15, rot: za, len: __p.random(6, 12), w: 1.6, life: 8, col: Math.random() < 0.6 ? [255, 245, 90] : [160, 230, 255], glow: true });
+      }
+    } else if (sk === 26) {
+      // [HOLIDAY 2026] Santa Dash: snowflakes and peppermints
+      if (speed > 1 && dtEvery(4)) {
+        var mint = Math.random() < 0.4;
+        fxPart({ kind: mint ? "mint" : "flake", x: x + __p.random(-14, 14), y: y + __p.random(-14, 14), vx: -pl.vx * 0.12 + __p.random(-0.4, 0.4), vy: mint ? __p.random(-1.6, -0.6) : __p.random(0.1, 0.6), g: mint ? 0.12 : 0, drag: 0.97, rot: __p.random(360), vr: __p.random(-6, 6), size: mint ? __p.random(7, 10) : __p.random(6, 10), life: mint ? 34 : 46, fadeIn: 4, col: [255, 255, 255] });
       }
     } else if (sk === 16) {
       // ECH0: purple sparks drifting off him (they fade in, then out)
@@ -48830,28 +48950,134 @@ function program() {
   // their counters, and the Events skins (Santa Dash).
   // ===================================================================
   var HOL_LIVE = false;
-  var holOn = function holOn() {
+  // the event can be on here (the /test copy, or the main game once HOL_LIVE is on)
+  var holAvail = function holAvail() {
     return !!window.dashEventTest || HOL_LIVE && holNow() >= HOL_START && holNow() < HOL_END;
+  };
+  // [2026-12-20] and it is on for this save file once its cutscene has been watched (the
+  // event button plays it): before that the game is the normal game, sprites, music and
+  // all. (/test: kept in this browser, like the presents.) holCutForce: while the
+  // cutscene draws its sprites in their holiday looks.
+  var holCutForce = false;
+  var holWatchedK = null,
+    holWatchedV = false;
+  var holWatched = function holWatched() {
+    var k = holStoreKey() + "-on";
+    if (k !== holWatchedK) {
+      holWatchedK = k;
+      try {
+        holWatchedV = window.localStorage.getItem(k) === "1";
+      } catch (e) {
+        holWatchedV = false;
+      }
+    }
+    return holWatchedV;
+  };
+  var holSetWatched = function holSetWatched() {
+    holWatched();
+    holWatchedV = true;
+    try {
+      window.localStorage.setItem(holWatchedK, "1");
+    } catch (e) {}
+  };
+  var holOn = function holOn() {
+    return holCutForce || holAvail() && holWatched();
   };
   // ---------- the presents ----------
   // (lv: the level, 0 = 1-1; x, y: the middle of its bottom; c: its colour, see drawPresent)
+  // lv: the level (0 = 1-1, 15 = X-4; st: X-4's part), x, y: the middle of its bottom,
+  // on the ground under it; r: tilted to sit on a slope; ride: the level object (an
+  // enemy) it moves with; id: its own name (one that moves)
   var HOL_SPOTS = [
     { lv: 0, x: 2625, y: 565, c: 0 }, // 1-1: peeking out from under the slanted ground
-    { lv: 1, x: 6915, y: 450, c: 2 } // 1-2: between the 2-spike and the 3-spike, by the trampoline
+    { lv: 1, x: 6915, y: 450, c: 2 }, // 1-2: between the 2-spike and the 3-spike, by the trampoline
+    { lv: 2, x: 4222, y: 89, c: 1 }, // 1-3: under the slanted conveyor belt, at the start of the flat one
+    { lv: 3, x: 1964, y: -1050, c: 3 }, // 1-4: on the lava under the right conveyor belt
+    { lv: 4, x: 6228, y: 416, r: 60, c: 4 }, // 2-1: on the sharp end of the slanted ground
+    { lv: 5, id: "boing42", ride: 42, dx: 30, x: 10200, y: 403, c: 5 }, // 2-2: peeking out from under the Boing, going where it goes
+    { lv: 6, x: 9600, y: 500, c: 6 }, // 2-3: behind the Boing (staying put)
+    { lv: 7, x: 4320, y: -720, c: 0 }, // 2-4: left of the third trampoline
+    { lv: 8, x: 2542, y: 540, reach: 18, c: 1 }, // 3-1: under the slanted ground's tip (grabbed jumping over the pit)
+    { lv: 9, x: 4452, y: 450, c: 2 }, // 3-2: right left of the conveyor belt
+    { lv: 10, x: 8975, y: 445, r: 15, c: 3 }, // 3-3: between the first two rows of spikes on the slope
+    { lv: 11, x: 5482, y: 600, c: 4 }, // 3-4: the boss room's bottom right corner
+    { lv: 12, x: 13037, y: 173, r: 40, c: 5 }, // X-1: at the edge of the second slanted platform
+    { lv: 13, x: -9618, y: 570, c: 6 }, // X-2: in the corner of the two grounds
+    { lv: 14, x: -1730, y: 500, c: 0 }, // X-3: the far left end of the ground
+    { lv: 15, st: 0, x: 3946, y: -1050, c: 1 }, // X-4, 1st part: on top of the ground
+    { lv: 15, st: 1, x: 7150, y: 470, c: 2 }, // X-4, 2nd part: under the Boing (staying put)
+    { lv: 15, st: 2, x: 1070, y: -1350, c: 3 }, // X-4, 3rd part: the left end of the ground
+    { lv: 15, id: "pmFall", dyn: "fall", c: 4 }, // X-4, the Parkour Master: falls in each fall attack until you get it
+    { lv: 15, id: "vortex", dyn: "vortex", c: 5 } // X-4, the vortex: on the ring from its 3rd vulnerable stage on
   ];
   var HOL_PS = 34; // (how big one is)
   var holSpotId = function holSpotId(S) {
-    return S.lv + ":" + S.x + ":" + S.y;
+    return S.id ? S.lv + ":" + S.id : S.lv + ":" + S.x + ":" + S.y;
+  };
+  // ---------- a present only counts once the level is finished with it ----------
+  var holPend = {}; // (picked up in this go at the level)
+  var holPendN = function holPendN() {
+    var n = 0;
+    for (var k in holPend) {
+      if (holPend.hasOwnProperty(k)) {
+        n++;
+      }
+    }
+    return n;
+  };
+  var holCommit = function holCommit(lv) {
+    var F = holFound(),
+      any = false;
+    for (var k in holPend) {
+      if (holPend.hasOwnProperty(k) && holPend[k] === lv) {
+        F[k] = 1;
+        any = true;
+        delete holPend[k];
+      }
+    }
+    if (!any) {
+      return;
+    }
+    holSaveFound();
+    holSkinsOwned();
+    holBadgeSync();
+    if (holAllFound()) {
+      achToasts.push({ name: "Dashing All the Way", t: 0 });
+      sfx("achievement");
+    }
+  };
+  // where a present is now (one riding an enemy goes where it goes; null: not here)
+  var holSpotPos = function holSpotPos(S) {
+    if (S.ride === undefined) {
+      return { x: S.x, y: S.y, r: S.r || 0 };
+    }
+    // its enemy: they are numbered in the order of the level's objects (mpId)
+    var n = 0,
+      objs = lvl && lvl.objects || [];
+    for (var i = 0; i < S.ride && i < objs.length; i++) {
+      var tp = objs[i].type;
+      if (tp === "boing" || tp === "thorn" || tp === "zapp") {
+        n++;
+      }
+    }
+    var e = enemies[n];
+    if (e && !e.dead && e.size) {
+      S.lx = e.x + (S.dx || 0);
+      S.ly = e.y + e.size; // (by the tip of its body)
+    }
+    return { x: S.lx !== undefined ? S.lx : S.x, y: S.ly !== undefined ? S.ly : S.y, r: 0 };
   };
   // which have been found (/test: kept in this browser only, nothing goes into the save
   // or the D&K account, so the real event starts from nothing)
-  var holFoundMap = null;
+  var holFoundMap = null,
+    holFoundK = null; // (which save file's they are)
   var holStoreKey = function holStoreKey() {
     var n = window.__dashFile || 1; // (the save file being played, as dashFileNo)
     return "dashparkour-holiday-test" + (n > 1 ? "-" + n : "");
   };
   var holFound = function holFound() {
-    if (!holFoundMap) {
+    if (!holFoundMap || holFoundK !== holStoreKey()) {
+      holFoundK = holStoreKey();
       try {
         holFoundMap = JSON.parse(window.localStorage.getItem(holStoreKey()) || "{}") || {};
       } catch (e) {
@@ -48883,6 +49109,118 @@ function program() {
     return { f: f, t: t };
   };
   var holGets = []; // presents being picked up (where they were)
+  var holDynSpot = function holDynSpot(id) {
+    for (var i = 0; i < HOL_SPOTS.length; i++) {
+      if (HOL_SPOTS[i].id === id) {
+        return HOL_SPOTS[i];
+      }
+    }
+    return null;
+  };
+  var holDynLeft = function holDynLeft(S) {
+    var sid = holSpotId(S);
+    return holOn() && !holFound()[sid] && holPend[sid] === undefined;
+  };
+  // X-4, the Parkour Master: in each of his fall attacks one present falls with the first
+  // wave and lands on the arena, until it's picked up (it goes when the attack ends)
+  var holFall = { on: false, n: 0 };
+  var holFallPresent = function holFallPresent() {
+    var S = holDynSpot("pmFall"),
+      B = bosses[3];
+    var atk = B && bossFight && currentLevel === 15 && (B.currentAttack === "parkourFall" || B.currentAttack === "parkourFallX");
+    if (!S || !atk || !holDynLeft(S)) {
+      holFall.on = false;
+      return;
+    }
+    var ay = lvl && lvl.arenaY || 0;
+    if (!holFall.on) {
+      if (B.attackTimer < 70) {
+        return;
+      }
+      holFall.on = true;
+      holFall.x = B.positions[[1, 3, 0, 4, 2][holFall.n++ % 5]] + 20; // (somewhere new each time)
+      holFall.ry = B.initialY - 350 - ay; // (up with the hazards; kept relative to the rising arena)
+      holFall.landed = false;
+    }
+    var A = bossArena[3].levels[bossRemixStage].objects[0];
+    var floor = A.y - A.h / 2;
+    if (!holFall.landed) {
+      holFall.ry += 1.8 * DT;
+      if (holFall.ry >= floor) {
+        holFall.ry = floor;
+        holFall.landed = true;
+      }
+    }
+    var x = holFall.x,
+      y = holFall.ry + ay;
+    __p.pushMatrix();
+    __p.translate(x, y);
+    __p.rotate(holFall.landed ? 0 : __p.sin(__p.frameCount * 6) * 12);
+    drawPresent(0, 0, HOL_PS, S.c);
+    __p.popMatrix();
+    if (holTouch(x, y - HOL_PS * 0.4, 4)) {
+      holFall.on = false;
+      holGot(S, holSpotId(S), x, y);
+    }
+  };
+  // X-4, the vortex: from its 3rd vulnerable stage on, one rides the touchpoints' ring
+  // (opposite the first of them) until it's picked up. Drawn with the touchpoints.
+  var holVtx = { lives: -1, a: 0 };
+  var holVortexPresent = function holVortexPresent() {
+    var S = holDynSpot("vortex"),
+      F = FinalPhase;
+    if (!S || !holDynLeft(S) || F.livesRemaining > 3 || !F.touchpoints || !F.touchpoints.length) {
+      return;
+    }
+    if (holVtx.lives !== F.livesRemaining) {
+      holVtx.lives = F.livesRemaining; // (a new stage: start across from the first touchpoint)
+      holVtx.a = F.touchpoints[0].angle + 180;
+    }
+    holVtx.a += 0.5 * DT;
+    var x = 300 + __p.cos(holVtx.a) * 250,
+      y = 300 + __p.sin(holVtx.a) * 250;
+    __p.pushStyle();
+    __p.noStroke();
+    __p.fill(255, 230, 120, 60 + 30 * __p.sin(__p.frameCount * 6));
+    __p.ellipse(x, y, 70, 70);
+    __p.pushMatrix();
+    __p.translate(x, y + HOL_PS * 0.4);
+    __p.rotate(__p.sin(__p.frameCount * 4) * 8);
+    drawPresent(0, 0, HOL_PS, S.c);
+    __p.popMatrix();
+    __p.popStyle();
+    if (p.health > 0 && !p.dead && F.vortexStability > 0 && !mpSpecOn() && holTouch(x, y, 6)) {
+      holGot(S, holSpotId(S), x, y, true);
+      spawnParticles(x, y, 40, "vortexEnergy", 10);
+    }
+  };
+  // a finished level: the presents picked up in it are yours
+  var holRecordTime0 = recordLevelTime;
+  recordLevelTime = function recordLevelTime(index) {
+    if (!MP.specRun && !DKV.on) {
+      holCommit(index);
+    }
+    return holRecordTime0.apply(this, arguments);
+  };
+  var holTouch = function holTouch(cx, cy, reach) {
+    var R = HOL_PS * 0.45 + (reach || 0);
+    return p && !p.dead && !p.deathTriggered && !p.spawning && !MP.spectating && !MP.specRun && !DKV.on && __p.abs(p.x - cx) < p.w / 2 + R && __p.abs(p.y - cy) < p.h / 2 + R;
+  };
+  // picked up: it's yours once you finish the level
+  var holGot = function holGot(S, sid, x, y, noAnim) {
+    holPend[sid] = S.lv;
+    var wc = holCount(__p.min(4, __p.floor(S.lv / 4) + 1)),
+      wn = 0;
+    for (var pk in holPend) {
+      if (holPend.hasOwnProperty(pk) && __p.min(4, __p.floor(holPend[pk] / 4) + 1) === __p.min(4, __p.floor(S.lv / 4) + 1)) {
+        wn++;
+      }
+    }
+    (noAnim ? [] : holGets).push({ x: x, y: y, c: S.c, t: 0, txt: wc.f + wn + " / " + wc.t, sub: "Finish the level to save" });
+    holHudPulse = 1;
+    sfx("voucher");
+    sfx("skinPop");
+  };
   var holHudPulse = 0;
   // in a level, in the world's coordinates (drawn before the ground, so it can hide them)
   var holLevelPresents = function holLevelPresents() {
@@ -48892,27 +49230,29 @@ function program() {
     }
     var F = holFound();
     for (var i = 0; i < HOL_SPOTS.length; i++) {
-      var S = HOL_SPOTS[i];
-      if (S.lv !== currentLevel || F[holSpotId(S)] || __p.abs(S.x - (cam.x + 300)) > 600 + widePad) {
+      var S = HOL_SPOTS[i],
+        sid = holSpotId(S);
+      if (S.lv !== currentLevel || S.st !== undefined && S.st !== bossRemixStage || S.dyn || F[sid] || holPend[sid] !== undefined) {
+        continue;
+      }
+      var P = holSpotPos(S);
+      if (!P || __p.abs(P.x - (cam.x + 300)) > 600 + widePad) {
         continue;
       }
       var bob = __p.sin(__p.frameCount * 4 + i * 70) * 1.2;
       __p.pushMatrix();
-      __p.translate(S.x, S.y);
-      __p.rotate(__p.sin(__p.frameCount * 2.5 + i * 50) * 2);
+      __p.translate(P.x, P.y);
+      __p.rotate(P.r + __p.sin(__p.frameCount * 2.5 + i * 50) * 2);
       drawPresent(0, bob, HOL_PS, S.c);
       __p.popMatrix();
-      // picked up by touching it
-      if (p && !p.dead && !p.deathTriggered && !p.spawning && !MP.spectating && !MP.specRun && !DKV.on && __p.abs(p.x - S.x) < p.w / 2 + HOL_PS * 0.45 && __p.abs(p.y - (S.y - HOL_PS * 0.4)) < p.h / 2 + HOL_PS * 0.45) {
-        F[holSpotId(S)] = 1;
-        holSaveFound();
-        var wc = holCount(__p.min(4, __p.floor(S.lv / 4) + 1));
-        holGets.push({ x: S.x, y: S.y, c: S.c, t: 0, txt: wc.f + " / " + wc.t });
-        holHudPulse = 1;
-        sfx("voucher");
-        sfx("skinPop");
+      // picked up by touching it (its middle: up from its bottom, which way it's tilted)
+      var cx = P.x + __p.sin(P.r) * HOL_PS * 0.4,
+        cy = P.y - __p.cos(P.r) * HOL_PS * 0.4;
+      if (holTouch(cx, cy, S.reach)) {
+        holGot(S, sid, P.x, P.y);
       }
     }
+    holFallPresent();
     // the pickup: it hops up, its lid flies off in a burst of sparkles, and it shrinks away
     for (var g = holGets.length - 1; g >= 0; g--) {
       var G = holGets[g],
@@ -48948,6 +49288,10 @@ function program() {
         arcSize(14);
         __p.stroke(214, 30, 42, 255 * (1 - fxEase((t - 40) / 16)));
         arcText(G.txt, cx, cy - 26 - 22 * k);
+        if (G.sub) {
+          arcSize(9);
+          arcText(G.sub, cx, cy - 8 - 22 * k);
+        }
         arcAlign(__p.LEFT);
       }
       G.t += gameRealDT;
@@ -48966,6 +49310,14 @@ function program() {
     if (!c.t) {
       return;
     }
+    // (picked up in this go at the level: counted now, saved once the level is finished)
+    var pend = 0;
+    for (var pk in holPend) {
+      if (holPend.hasOwnProperty(pk) && __p.min(4, __p.floor(holPend[pk] / 4) + 1) === w) {
+        pend++;
+      }
+    }
+    c = { f: c.f + pend, t: c.t };
     holHudPulse = __p.max(0, holHudPulse - 0.03 * gameRealDT);
     var k = 1 + 0.45 * __p.sin(holHudPulse * 180) * holHudPulse;
     __p.pushMatrix();
@@ -48986,6 +49338,11 @@ function program() {
       __p.stroke(0, 150, 60);
     }
     arcText(c.f + " / " + c.t, 63, 153);
+    if (pend > 0) {
+      arcSize(9);
+      __p.stroke(214, 30, 42);
+      arcText("Finish the level to save", 24, 186);
+    }
   };
   // the world map: each area's count by its circle (only areas with presents in them)
   var holMapCount = function holMapCount(x, y, s, w) {
@@ -49103,7 +49460,8 @@ function program() {
   };
   // along the top edge of the title screen, the world map and the other menus (above the buttons)
   var holMenuLights = function holMenuLights() {
-    if (!holOn() || scene === "game" || cutsceneIs || logoIs) {
+    holBadgeSync();
+    if (!holOn() || scene === "game" || scene === "holCut" || cutsceneIs || logoIs) {
       return;
     }
     var x1 = -widePad - 8,
@@ -49124,13 +49482,16 @@ function program() {
     __p.rect(x1, y - th * 0.4, w, th * 1.1, th * 0.55);
     __p.fill(252);
     __p.rect(x1, y - th * 0.75, w, th * 1.15, th * 0.6);
-    var bumps = __p.max(1, __p.round(w / (th * 2.4)));
+    // (the counts come from the cap's shape, w / th, rounded first: Emerald Guard's caps are
+    // exactly 10 thick, and the float or the hover's growing flipped floor(2.0) between 1 and 2)
+    var ratio = Math.round(w / th * 100) / 100;
+    var bumps = __p.max(1, __p.round(ratio / 2.4));
     for (var i = 0; i < bumps; i++) {
       var bxx = x1 + w * (i + 0.5) / bumps;
       var r = th * (1.1 + ((Math.sin((seed + i) * 12.9898) * 43758.5453) % 1 + 1) % 1 * 0.7);
       __p.ellipse(bxx, y - th * 0.55, __p.min(r * 1.8, w / bumps * 1.3), r);
     }
-    var drips = __p.max(1, __p.floor(w / (th * 5)));
+    var drips = __p.max(1, __p.floor(ratio / 5));
     for (i = 0; i < drips; i++) {
       var dxx = x1 + w * (i + 0.35 + seed % 3 * 0.1) / (drips + 0.3);
       var dl = th * (0.9 + (seed + i * 7) % 4 * 0.25);
@@ -49223,12 +49584,35 @@ function program() {
     }
     return r;
   };
+  // antlers and a glowing red nose on a Zapp (where it was drawn: x, y its top left)
+  var holReindeer = function holReindeer(z) {
+    var sz = z.size,
+      dir = __p.constrain((z.directionLerp === undefined ? 1 : z.directionLerp) * 2 - 1, -1, 1);
+    var x = z.x + sz * 0.5;
+    var hx = x + dir * sz * 0.12,
+      hy = z.y + sz * 0.12;
+    __p.pushStyle();
+    __p.stroke(120, 74, 36);
+    __p.strokeWeight(sz * 0.07);
+    __p.noFill();
+    for (var k = -1; k <= 1; k += 2) {
+      var bx0 = hx + k * sz * 0.16;
+      __p.line(bx0, hy, bx0 + k * sz * 0.1, hy - sz * 0.34);
+      __p.line(bx0 + k * sz * 0.05, hy - sz * 0.17, bx0 + k * sz * 0.22, hy - sz * 0.24);
+      __p.line(bx0 + k * sz * 0.08, hy - sz * 0.28, bx0 - k * sz * 0.03, hy - sz * 0.42);
+    }
+    __p.noStroke();
+    __p.fill(255, 40, 40, 70 + 40 * __p.sin(__p.frameCount * 8));
+    __p.ellipse(x + dir * sz * 0.52, z.y + sz * 0.36, sz * 0.36, sz * 0.36);
+    __p.fill(240, 20, 30);
+    __p.ellipse(x + dir * sz * 0.52, z.y + sz * 0.36, sz * 0.17, sz * 0.17);
+    __p.popStyle();
+  };
   var holZappDraw0 = Zapp.prototype.draw;
   Zapp.prototype.draw = function () {
     var r = holZappDraw0.apply(this, arguments);
     if (holOn()) {
-      var dl = this.directionLerp || 0;
-      holHatOn(this.holHat || (this.holHat = { seed: __p.random(360) }), this.x + this.size * 0.5 + (dl - 0.5) * this.size * 0.12, this.y + this.size * 0.1, this.size * 0.62, (dl - 0.5) * 14, dl < 0.5 ? -1 : 1);
+      holReindeer(this); // [2026-12-20] Zapp is a reindeer for the event (was a Santa hat)
     }
     return r;
   };
@@ -49413,7 +49797,8 @@ function program() {
   // It grows a little, wobbles and sparkles when the mouse is on it
   // (words: "EVENT" over it and SOON / the days left under it, where there's room)
   var holEventButton = function holEventButton(key, x, y, s, words) {
-    if (holPhase() === "over") {
+    var mode = holBtnMode();
+    if (!mode) {
       return;
     }
     var on = !holDropOpen() && !holDrop.block && !transitionActive && dropDownGoToY === dropDownInitialY && __p.abs(holDrop.mx - x) < s / 2 && __p.abs(holDrop.my - y) < s / 2;
@@ -49430,7 +49815,10 @@ function program() {
     __p.strokeWeight(s / 30);
     __p.fill(255, 228, 242);
     __p.rect(-s / 2, -s / 2, s, s, s * 0.22);
-    if (imgs.holidayBadge && imgs.holidayBadge.width) {
+    if (mode === "done") {
+      // [2026-12-20] every present found: it comes back as a present
+      drawPresent(0, s * 0.34, s * 0.7, 1);
+    } else if (imgs.holidayBadge && imgs.holidayBadge.width) {
       __p.imageMode(__p.CENTER);
       __p.image(imgs.holidayBadge, 0, 0, s * 0.96, s * 0.96);
       __p.imageMode(__p.CORNER);
@@ -49471,7 +49859,12 @@ function program() {
     if (on) {
       __p.cursor(__p.HAND);
       if (__p.mouseIsPressed) {
-        holDrop.go = dropDownVisibleY;
+        if (mode === "start") {
+          holStartCut(); // [2026-12-20] the event starts with its cutscene
+        } else {
+          holDrop.kind = mode;
+          holDrop.go = dropDownVisibleY;
+        }
         holDrop.block = true;
       }
     }
@@ -49479,6 +49872,9 @@ function program() {
   // the drop-down (drawn last; any click closes it)
   var holEventDrop = function holEventDrop() {
     holDrop.y = __p.lerp(holDrop.y, holDrop.go, dtLerp(0.1));
+    if (holDrop.kind === "done") {
+      return holDoneDrop();
+    }
     if (holDrop.go !== -450 && __p.mouseIsPressed && !holDrop.block) {
       holDrop.go = -450;
       holDrop.block = true; // (and the press that closed it does nothing else)
@@ -49524,6 +49920,538 @@ function program() {
     arcSize(s / 45);
     arcText("- Click to continue -", x + s / 2, y + s / 1.1);
     arcAlign(__p.LEFT);
+  };
+
+  // ===================================================================
+  // [2026-12-20] the event starts with a cutscene (the event button plays it). Until then
+  // the game is the normal game; after it the snow, lights, hats and presents are on for
+  // this save file until the event ends. Once every present is found the button comes
+  // back as a present, with a card that can play the cutscene again.
+  // ===================================================================
+  // what the event button does: "teaser" (the drop-down about it), "start" (the
+  // cutscene), "done" (every present found: the card), or "" (hidden while you hunt)
+  var holBtnMode = function holBtnMode() {
+    if (holPhase() === "over") {
+      return "";
+    }
+    if (!holAvail() || holPhase() === "soon") {
+      return "teaser";
+    }
+    if (!holWatched()) {
+      return "start";
+    }
+    return holAllFound() ? "done" : "";
+  };
+  var holAllFound = function holAllFound() {
+    var c = holCount(0);
+    return HOL_SPOTS.length >= 20 && c.t >= 20 && c.f >= c.t;
+  };
+  // the presents still hidden in a level (0 = 1-1)
+  var holLvlLeft = function holLvlLeft(lv) {
+    var F = holFound(),
+      n = 0;
+    for (var i = 0; i < HOL_SPOTS.length; i++) {
+      if (HOL_SPOTS[i].lv === lv && !F[holSpotId(HOL_SPOTS[i])]) {
+        n++;
+      }
+    }
+    return n;
+  };
+  // the badge's "Left:" list, like Parkour Master's ("1-2, area 2, X-4 (3)")
+  var holLeftText = function holLeftText() {
+    var out = [];
+    for (var a = 0; a < 4; a++) {
+      var an = a === 3 ? "X" : a + 1 + "",
+        miss = [];
+      for (var q = 0; q < 4; q++) {
+        var n = holLvlLeft(a * 4 + q);
+        if (n > 0) {
+          miss.push(an + "-" + (q + 1) + (n > 1 ? " (" + n + ")" : ""));
+        }
+      }
+      out.push(miss.length === 4 && !/\(/.test(miss.join("")) ? "area " + an : miss.join(" "));
+    }
+    return out.filter(function (x) {
+      return x;
+    }).join(", ");
+  };
+  var holBadgeTutorial = function holBadgeTutorial() {
+    var base = "Find all 20 presents hidden in the levels.";
+    var left = holLeftText();
+    return left ? base + " Left: " + left : base;
+  };
+  var holBadgeSig = "";
+  var holBadgeSync = function holBadgeSync() {
+    var on = holOn() && !holCutForce,
+      all = holAllFound();
+    var sig = holStoreKey() + (on ? 1 : 0) + (all ? 1 : 0) + holCount(0).f;
+    if (sig === holBadgeSig) {
+      return;
+    }
+    var fix = function fix(b) {
+      if (b && b.name === "Dashing All the Way") {
+        b.shown = !on;
+        b.locked = !all;
+        b.tutorial = holBadgeTutorial();
+        b.img = imgs.holidayBadge;
+      }
+    };
+    if (typeof achievements !== "undefined") {
+      for (var i = 0; i < achievements.length; i++) {
+        fix(achievements[i]);
+      }
+    }
+    if (typeof badgeMap !== "undefined" && badgeMap) {
+      fix(badgeMap["Dashing All the Way"]);
+    }
+    // the Events section (under Worlds) is only there while it has a badge to show
+    badgeClassOrder = on ? ["General", "Obstacles", "Worlds", "Events"] : ["General", "Obstacles", "Worlds"];
+    holBadgeSig = sig;
+  };
+
+  // ---------- the card once every present is found ----------
+  var holDoneDrop = function holDoneDrop() {
+    var x = 100,
+      y = holDrop.y,
+      s = 400;
+    var bx = x + s * 0.2,
+      by = y + s * 0.66,
+      bw = s * 0.6,
+      bh = s * 0.11;
+    var onB = holDrop.y > -60 && holDrop.mx > bx && holDrop.mx < bx + bw && holDrop.my > by && holDrop.my < by + bh;
+    if (holDrop.go !== -450 && __p.mouseIsPressed && !holDrop.block) {
+      holDrop.go = -450;
+      holDrop.block = true;
+      if (onB) {
+        holStartCut(); // (the button: the cutscene again)
+      }
+    }
+    if (holDrop.y < -440) {
+      return;
+    }
+    __p.fill(255);
+    __p.stroke(0, 90, 210);
+    __p.strokeWeight(s / 20);
+    __p.rect(x, y, s, s, s / 15);
+    for (var i = 0; i < 5; i++) {
+      drawPresent(x + s * (0.14 + i * 0.18), y + s * 0.95 + __p.sin(__p.frameCount * 4 + i * 60) * 3, s * 0.13, i);
+    }
+    arcAlign(__p.CENTER);
+    __p.stroke(0);
+    arcSize(s / 31);
+    arcText("Holiday 2026 Event:", x + s / 2, y + s / 12);
+    __p.stroke(214, 30, 42);
+    arcSize(s / 25);
+    arcText("Dashing All the Way!", x + s / 2, y + s / 6.4);
+    __p.stroke(0);
+    __p.strokeWeight(s / 100);
+    __p.line(x + s * 0.14, y + s / 4.3, x + s * 0.86, y + s / 4.3);
+    __p.stroke(0, 140, 50);
+    arcSize(s / 30);
+    arcText("You found all 20 presents!", x + s / 2, y + s * 0.33);
+    __p.stroke(40);
+    arcSize(s / 42);
+    arcText("Santa Dash and the Dashing\nAll the Way badge are yours.\nMerry Christmas!", x + s / 2, y + s * 0.42);
+    // the button
+    __p.noStroke();
+    __p.fill(0, 0, 0, 40);
+    __p.rect(bx + 3, by + 4, bw, bh, bh / 2);
+    __p.stroke(0);
+    __p.strokeWeight(s / 100);
+    __p.fill(onB ? __p.color(240, 50, 60) : __p.color(214, 30, 42));
+    __p.rect(bx, by, bw, bh, bh / 2);
+    __p.stroke(255);
+    arcSize(s / 38);
+    arcText("WATCH THE CUTSCENE AGAIN", x + s / 2, by + bh * 0.68);
+    __p.stroke(214, 30, 42);
+    arcSize(s / 46);
+    arcText("Ends in " + holCountdown(), x + s / 2, y + s * 0.84);
+    arcAlign(__p.LEFT);
+    if (onB) {
+      __p.cursor(__p.HAND);
+    }
+  };
+
+  // ---------- the cutscene ----------
+  // Santa Parkour Master's sleigh, pulled by Zapps with antlers, flies through the areas
+  // while his reindeer tuck presents into hard-to-reach places. Then: find all 20!
+  var HOL_CUT_SHOTS = [0, 330, 640, 930, 1110, 1400]; // (frames: area 1, 2, 3, X, the end)
+  var holCut = null;
+  var holStartCut = function holStartCut() {
+    if (transitionActive) {
+      return;
+    }
+    holCut = { t: 0, skip: false, done: false, free: false, deer: null };
+    holDrop.go = -450;
+    transitionActive = true;
+    sceneButtonFrames = 0;
+    sceneToTransition = "holCut";
+    worldSubScreenTo = 0;
+  };
+  // a path through keyframes [t, x, y, hop]: straight between them, in an arc of "hop" up
+  var holPath = function holPath(keys, t) {
+    if (t <= keys[0][0]) {
+      return { x: keys[0][1], y: keys[0][2], dir: 1, air: false };
+    }
+    for (var i = 0; i < keys.length - 1; i++) {
+      var a = keys[i],
+        b = keys[i + 1];
+      if (t < b[0]) {
+        var u = (t - a[0]) / (b[0] - a[0]);
+        return { x: __p.lerp(a[1], b[1], u), y: __p.lerp(a[2], b[2], u) - (b[3] || 0) * 4 * u * (1 - u), dir: b[1] < a[1] ? -1 : 1, air: (b[3] || 0) > 0, u: u };
+      }
+    }
+    var L = keys[keys.length - 1];
+    return { x: L[1], y: L[2], dir: 1, air: false };
+  };
+  // a Zapp as a reindeer: feet at (x, y), "sz" big, facing dir, legs galloping
+  var holDeer = function holDeer(z, x, y, sz, dir, run, nose) {
+    z.size = sz;
+    z.x = x - sz * 0.5;
+    z.y = y - sz * 0.75;
+    z.directionLerp = dir > 0 ? 1 : 0;
+    z.legsLerp = run ? (__p.sin(__p.frameCount * 18 + sz) + 1) / 2 : 0.5;
+    __p.pushStyle();
+    z.draw(); // (a reindeer: see holReindeer)
+    __p.popStyle();
+  };
+  // the sleigh (its bottom middle at x, y), "sc" big, flying right; with Santa Parkour
+  // Master and a sack of presents in it and three reindeer ahead of it
+  var holSleigh = function holSleigh(C, x, y, sc) {
+    if (!C.deer) {
+      C.deer = [new Zapp(0, 0, 40, 0, 1), new Zapp(0, 0, 40, 0, 1), new Zapp(0, 0, 40, 0, 1)];
+    }
+    var tm = __p.frameCount;
+    __p.pushStyle();
+    // the reins, then the reindeer
+    for (var i = 2; i >= 0; i--) {
+      var rx = x + (100 + i * 62) * sc,
+        ry = y - 22 * sc + __p.sin(tm * 9 + i * 70) * 6 * sc;
+      __p.stroke(90, 50, 20);
+      __p.strokeWeight(2.5 * sc);
+      __p.line(x + 58 * sc, y - 40 * sc, rx - 8 * sc, ry - 16 * sc);
+      holDeer(C.deer[i], rx, ry, 42 * sc, 1, true, i === 2);
+    }
+    // the sack of presents (behind him)
+    __p.noStroke();
+    drawPresent(x - 60 * sc, y - 70 * sc, 26 * sc, 3);
+    drawPresent(x - 36 * sc, y - 76 * sc, 22 * sc, 5);
+    __p.fill(130, 86, 44);
+    __p.ellipse(x - 48 * sc, y - 52 * sc, 62 * sc, 54 * sc);
+    __p.fill(150, 102, 56);
+    __p.ellipse(x - 56 * sc, y - 60 * sc, 22 * sc, 14 * sc);
+    // Santa Parkour Master
+    parkMast(x + 4 * sc, y - 62 * sc + __p.sin(tm * 5) * 2 * sc, 64 * sc);
+    // the sleigh
+    __p.stroke(0);
+    __p.strokeWeight(3 * sc);
+    __p.fill(214, 30, 42);
+    __p.beginShape();
+    __p.vertex(x - 80 * sc, y - 62 * sc);
+    __p.bezierVertex(x - 74 * sc, y - 20 * sc, x - 66 * sc, y, x - 40 * sc, y);
+    __p.vertex(x + 34 * sc, y);
+    __p.bezierVertex(x + 62 * sc, y, x + 70 * sc, y - 30 * sc, x + 66 * sc, y - 50 * sc);
+    __p.bezierVertex(x + 64 * sc, y - 62 * sc, x + 52 * sc, y - 60 * sc, x + 52 * sc, y - 50 * sc);
+    __p.vertex(x + 40 * sc, y - 34 * sc);
+    __p.vertex(x - 56 * sc, y - 34 * sc);
+    __p.bezierVertex(x - 60 * sc, y - 46 * sc, x - 64 * sc, y - 58 * sc, x - 80 * sc, y - 62 * sc);
+    __p.endShape(__p.CLOSE);
+    __p.noFill();
+    __p.stroke(255, 205, 50);
+    __p.strokeWeight(4 * sc);
+    __p.line(x - 60 * sc, y - 12 * sc, x + 46 * sc, y - 12 * sc);
+    // the runners
+    __p.stroke(255, 205, 50);
+    __p.strokeWeight(4 * sc);
+    __p.line(x - 40 * sc, y, x - 40 * sc, y + 14 * sc);
+    __p.line(x + 26 * sc, y, x + 26 * sc, y + 14 * sc);
+    __p.beginShape();
+    __p.vertex(x - 76 * sc, y + 14 * sc);
+    __p.vertex(x + 58 * sc, y + 14 * sc);
+    __p.bezierVertex(x + 76 * sc, y + 14 * sc, x + 80 * sc, y - 4 * sc, x + 70 * sc, y - 6 * sc);
+    __p.endShape();
+    __p.popStyle();
+  };
+  // a sparkle trail behind the sleigh
+  var holSleighDust = function holSleighDust(x, y, sc) {
+    if (dtEvery(2)) {
+      fxPart({ kind: Math.random() < 0.5 ? "flake" : "dot", x: x - 80 * sc + __p.random(-6, 6), y: y + __p.random(-10, 14) * sc, vx: -__p.random(0.5, 1.5), vy: __p.random(0.2, 0.8), drag: 0.98, vr: __p.random(-4, 4), size: __p.random(4, 8) * sc, life: 50, col: HOL_BULBS[__p.floor(__p.random(HOL_BULBS.length))] });
+    }
+  };
+  var holCutGround = function holCutGround(x, y, w, h) {
+    __p.noStroke();
+    __p.fill(150);
+    __p.rect(x, y, w, h, 12);
+    __p.fill(170);
+    __p.rect(x + 6, y + 6, w - 12, 6, 3);
+  };
+  var holCutSpikes = function holCutSpikes(x, y, n) {
+    __p.noStroke();
+    __p.fill(185);
+    for (var q = 0; q < n; q++) {
+      __p.triangle(x + q * 20, y, x + 10 + q * 20, y - 26, x + 20 + q * 20, y);
+    }
+  };
+  var holCutCap = null;
+  var holCutCaption = function holCutCaption(txt, a) {
+    holCutCap = { txt: txt, a: a }; // (drawn on the black bar, after it)
+  };
+  var holCutDraw = function holCutDraw() {
+    var C = holCut || (holCut = { t: 0, skip: false, done: false, free: false, deer: null });
+    if (!transitionActive) {
+      C.t += DT; // (it starts once the wipe has gone)
+    }
+    var T = C.t,
+      S = HOL_CUT_SHOTS;
+    var shot = 0;
+    while (shot < S.length - 2 && T >= S[shot + 1]) {
+      shot++;
+    }
+    var t = T - S[shot],
+      len = S[shot + 1] - S[shot];
+    holCutForce = true;
+    __p.pushStyle();
+    var L = -widePad - 20,
+      W = wideW + 40;
+    if (shot === 0) {
+      // Area 1: the sleigh flies over; a present drops from the sack into a little pit
+      worldBackground(T * 0.5, 0, 1);
+      var sx = __p.lerp(-260 - widePad, 760 + widePad, t / 300),
+        sy = 170 + __p.sin(t * 3) * 10;
+      holSleighDust(sx, sy, 1);
+      holSleigh(C, sx, sy, 1);
+      var rel = 0.52 * 300; // (when it leaves the sack)
+      if (t > rel) {
+        var u = __p.min(1, (t - rel) / 55);
+        var px = __p.lerp(__p.lerp(-260 - widePad, 760 + widePad, rel / 300) - 48, 430, u),
+          py = __p.lerp(sy - 60, 504, u * u);
+        __p.pushMatrix();
+        __p.translate(px, py);
+        __p.rotate((1 - u) * 300);
+        drawPresent(0, 0, 34, 0);
+        __p.popMatrix();
+      }
+      holCutGround(L, 470, 400 + widePad + 20, 140);
+      holCutGround(460, 470, 160 + widePad, 140);
+      holCutGround(400, 506, 60, 100);
+      holCutSpikes(150, 470, 3);
+      holCutCaption("Santa Parkour Master is out with his reindeer...", __p.constrain(t / 30, 0, 1));
+    } else if (shot === 1) {
+      // Area 2: a reindeer runs in with a present, jumps up the platforms and leaves it
+      // up on the highest ledge, behind the spikes
+      worldBackground(T * 0.5, 0, 2);
+      var sx2 = __p.lerp(-200 - widePad, 760 + widePad, t / len);
+      holSleigh(C, sx2, 118, 0.5);
+      holCutGround(L, 470, W, 140);
+      holCutGround(240, 340, 120, 26);
+      holCutGround(420, 190, 150 + widePad, 26);
+      holCutSpikes(150, 470, 3);
+      holCutSpikes(440, 190, 3);
+      var k2 = [[0, -60 - widePad, 470, 0], [70, 120, 470, 0], [100, 230, 470, 60], [130, 290, 340, 90], [175, 470, 190, 120], [200, 535, 190, 0], [215, 535, 190, 0], [270, 700 + widePad, 470, 60]];
+      var r2 = holPath(k2, t);
+      var drop = t >= 205;
+      if (drop) {
+        drawPresent(545, 190, 30, 2);
+      }
+      if (!C.z2) {
+        C.z2 = new Zapp(0, 0, 40, 0, 1);
+      }
+      holDeer(C.z2, r2.x, r2.y, 46, r2.dir, t < 200 || t > 215);
+      if (!drop) {
+        drawPresent(r2.x - 4, r2.y - 30, 26, 2);
+      }
+      holCutCaption("...hiding presents all over the Parkour Challenge...", __p.constrain(t / 30, 0, 1));
+    } else if (shot === 2) {
+      // Area 3: a reindeer bounces up a stack of platforms and tucks one away in the corner
+      worldBackground(T * 0.5, 0, 3);
+      holCutGround(L, 470, W, 140);
+      holCutGround(300, 380, 100, 24);
+      holCutGround(170, 270, 90, 24);
+      holCutGround(30, 160, 70, 22);
+      holCutGround(460, 300, 120, 24);
+      var k3 = [[0, 700 + widePad, 470, 0], [60, 440, 470, 0], [95, 350, 380, 110], [130, 215, 270, 110], [165, 68, 160, 110], [190, 62, 160, 0], [205, 62, 160, 0], [250, 300, 470, 120], [290, 700 + widePad, 470, 40]];
+      var r3 = holPath(k3, t);
+      var drop3 = t >= 195;
+      if (drop3) {
+        drawPresent(52, 160, 28, 4);
+      }
+      if (!C.z3) {
+        C.z3 = new Zapp(0, 0, 40, 0, 1);
+      }
+      holDeer(C.z3, r3.x, r3.y, 40, r3.dir, !r3.air);
+      if (!drop3) {
+        drawPresent(r3.x - 3, r3.y - 26, 24, 4);
+      }
+      var sx3 = __p.lerp(760 + widePad, -260 - widePad, t / len);
+      __p.pushMatrix();
+      __p.translate(sx3 * 2, 0);
+      __p.scale(-1, 1); // (flying back the other way, high up)
+      holSleigh(C, sx3, 140, 0.55);
+      __p.popMatrix();
+      holCutCaption("...in places you might never think to look...", __p.constrain(t / 30, 0, 1));
+    } else if (shot === 3) {
+      // Area X: the sleigh dives through the dark, presents tumbling out of the sack
+      worldBackground(T * 0.5, 0, 4);
+      var u4 = t / len;
+      var sx4 = __p.lerp(-220 - widePad, 760 + widePad, u4),
+        sy4 = __p.lerp(470, 120, u4) + __p.sin(t * 4) * 8;
+      for (var q = 0; q < 4; q++) {
+        var tq = t - (25 + q * 30);
+        if (tq > 0) {
+          var x0 = __p.lerp(-220 - widePad, 760 + widePad, (25 + q * 30) / len) - 48;
+          var y0 = __p.lerp(470, 120, (25 + q * 30) / len) - 60;
+          __p.pushMatrix();
+          __p.translate(x0 - tq * 0.8, y0 + tq * 1.2 + tq * tq * 0.03);
+          __p.rotate(tq * (q % 2 ? 6 : -6));
+          drawPresent(0, 0, 30, q + 1);
+          __p.popMatrix();
+        }
+      }
+      holSleighDust(sx4, sy4, 1);
+      holSleigh(C, sx4, sy4, 1);
+      holCutCaption("...all the way to Area X!", __p.constrain(t / 30, 0, 1));
+    } else {
+      // the end: a snowy night; he pulls up and tells you
+      __p.background(18, 26, 62);
+      __p.noStroke();
+      __p.fill(250, 246, 220);
+      __p.ellipse(480, 130, 90, 90);
+      __p.fill(18, 26, 62);
+      __p.ellipse(505, 118, 80, 80);
+      for (var f = 0; f < 60; f++) {
+        var fx = ((f * 97.3 + __p.sin(T * 1.5 + f * 40) * 12) % (W + 20) + W + 20) % (W + 20) + L - 10;
+        var fy = ((f * 61.7 + T * (0.6 + f % 5 * 0.15)) % 640 + 640) % 640 - 20;
+        __p.fill(255, 255, 255, 150 + f % 3 * 35);
+        __p.ellipse(fx, fy, 3 + f % 3, 3 + f % 3);
+      }
+      holCutGround(L, 470, W, 140);
+      __p.fill(250);
+      __p.rect(L, 462, W, 16, 8);
+      var arrive = fxEase(__p.min(1, t / 90));
+      var sx5 = __p.lerp(-260 - widePad, 210, arrive),
+        sy5 = __p.lerp(140, 330, arrive) + __p.sin(t * 3) * 6;
+      holSleigh(C, sx5, sy5, 1);
+      if (t > 100) {
+        var a5 = fxEase(__p.min(1, (t - 100) / 20));
+        // his speech bubble
+        __p.stroke(0);
+        __p.strokeWeight(4);
+        __p.fill(255, 255, 255, 255 * a5);
+        __p.rect(20, 110, 380, 100, 18);
+        __p.noStroke();
+        __p.triangle(196, 206, 222, 206, 214, 240 - 18 * (1 - a5));
+        arcAlign(__p.CENTER);
+        arcSize(13);
+        __p.stroke(214, 30, 42, 255 * a5);
+        arcText("Ho ho ho!", 210, 140);
+        __p.stroke(0, 0, 0, 255 * a5);
+        arcSize(9);
+        arcText("I've hidden 20 presents all\nover the Parkour Challenge!", 210, 166);
+        arcAlign(__p.LEFT);
+      }
+      if (t > 150) {
+        var a6 = fxBack(__p.min(1, (t - 150) / 24));
+        __p.pushMatrix();
+        __p.translate(300, 498);
+        __p.scale(a6);
+        arcAlign(__p.CENTER);
+        arcSize(16);
+        __p.stroke(0, 0, 0, 120);
+        arcText("FIND ALL 20 FOR A GIFT!", 3, 3);
+        __p.stroke(255, 225, 60);
+        arcText("FIND ALL 20 FOR A GIFT!", 0, 0);
+        arcAlign(__p.LEFT);
+        __p.popMatrix();
+      }
+      // fade out at the end
+      var fo = __p.constrain((t - (len - 45)) / 40, 0, 1);
+      if (fo > 0) {
+        __p.noStroke();
+        __p.fill(0, 255 * fo);
+        __p.rect(L, -20, W, 640);
+      }
+    }
+    // a quick dip to black between the shots
+    var edge = __p.min(t, len - t);
+    if (shot > 0 && t < 14 || shot < S.length - 2 && len - t < 14) {
+      __p.noStroke();
+      __p.fill(0, 255 * (1 - __p.constrain(edge / 14, 0, 1)));
+      __p.rect(L, -20, W, 640);
+    }
+    __p.popStyle();
+    holCutForce = false;
+    // like the other cutscenes: 1:1 framing (pillarbox), the black bars sliding in, their SKIP
+    wideSideBars(0, 0, 0);
+    C.bars = C.bars || [600, -70];
+    C.bars[0] = __p.lerp(C.bars[0], 530, dtLerp(0.2));
+    C.bars[1] = __p.lerp(C.bars[1], 0, dtLerp(0.2));
+    __p.noStroke();
+    __p.fill(0);
+    __p.rect(-30 - widePad, C.bars[0], 660 + widePad * 2, 70);
+    __p.rect(-60 - widePad, C.bars[1], 660 + widePad * 2, 70);
+    if (holCutCap) {
+      arcAlign(__p.CENTER);
+      arcSize(10);
+      __p.stroke(255, 255, 255, 255 * holCutCap.a);
+      arcText(holCutCap.txt, 300, 40);
+      arcAlign(__p.LEFT);
+      holCutCap = null;
+    }
+    if (!__p.mouseIsPressed) {
+      C.free = true; // (the click that started it can't skip it)
+    }
+    var cf0 = cFrames;
+    cFrames = 0;
+    __p.pushStyle();
+    skipButton(500 + widePad, 545); // (the same button: a press sets cFrames to 10000)
+    __p.popStyle();
+    if (cFrames >= 10000 && C.free && !transitionActive) {
+      C.skip = true;
+    }
+    cFrames = cf0;
+    // the end (or skipped): the event is on, and back to the title screen
+    if ((C.skip || T >= S[S.length - 1]) && !C.done && !transitionActive) {
+      C.done = true;
+      holSetWatched();
+      holSkinsOwned();
+      holBadgeSync();
+      transitionActive = true;
+      sceneButtonFrames = 0;
+      sceneToTransition = "title";
+      worldSubScreenTo = 0;
+    }
+  };
+
+  // ---------- a present on a level's button while one is still hidden in it ----------
+  var holLvlBtn0 = levelSelectButton;
+  levelSelectButton = function levelSelectButton(x, y, baseSize, level) {
+    var r = holLvlBtn0(x, y, baseSize, level);
+    if (holOn() && holLvlLeft((worldSubScreen - 1) * 4 + level - 1) > 0) {
+      var cs = buttonStates[level] ? buttonStates[level].size : baseSize;
+      var rx = x - cs + baseSize + cs * 2.3,
+        ry = y - cs / 2;
+      __p.pushMatrix();
+      __p.translate(rx - cs * 0.16, ry + cs * 0.14 + __p.sin(__p.frameCount * 4 + level * 70) * 2);
+      __p.rotate(10 + __p.sin(__p.frameCount * 3 + level * 50) * 4);
+      drawPresent(0, 0, cs * 0.34, level);
+      __p.popMatrix();
+    }
+    return r;
+  };
+  // ---------- each area's screen: its presents found, under the AREA title ----------
+  var holAreaHead = function holAreaHead(w) {
+    if (!holOn()) {
+      return;
+    }
+    var c = holCount(w);
+    if (!c.t) {
+      return;
+    }
+    drawPresent(34, 154, 26, c.f >= c.t ? 1 : 0);
+    arcAlign(__p.LEFT);
+    arcSize(14);
+    __p.stroke(c.f >= c.t ? __p.color(0, 150, 60) : w === 4 ? __p.color(255) : __p.color(0));
+    arcText(c.f + " / " + c.t, 56, 148);
   };
 
   // [v1.9] the intro's "world's greatest players tried" (t: frames into the scene).
@@ -49794,6 +50722,7 @@ function program() {
     }
   };
   var resetStats = function resetStats() {
+    holPend = {}; // [HOLIDAY 2026] presents picked up in a level you didn't finish go back
     cutsceneSkinBack();
     // Game over stats
     skullSize = 20000;
@@ -50642,6 +51571,9 @@ function program() {
 
         uiThemeBegin(); // [v1.6] Dark Mode for the menus
         switch (scene) {
+          case "holCut":
+            holCutDraw(); // [HOLIDAY 2026] the event's cutscene
+            break;
           case "title":
             //[
             holEventPre(); // [HOLIDAY 2026]
@@ -50693,8 +51625,13 @@ function program() {
             // [v1.6] the same look as the other menus: moving graph paper, a white
             // header card with the progress bar along its bottom
             shopBackground();
+            // [v1.14] a glowing Dash-red banner above the badges: new ones are on the way
+            var achBanH = achBanOn() ? ACH_BAN_H : 0;
+            if (achBanH) {
+              achSoonBanner(__p.width / 2, startY - 22);
+            }
             // Draw all badges and classes
-            drawBadgesAndClasses(badgeClassOrder, 100, startY + 34, badgeSpacing, badgeWidth);
+            drawBadgesAndClasses(badgeClassOrder, 100, startY + 34 + achBanH, badgeSpacing, badgeWidth);
             __p.textAlign(__p.CENTER);
             __p.textSize(16);
             __p.fill(255);
@@ -51445,6 +52382,7 @@ function program() {
               }
               __p.rect(-10, 105, lineW, 12, 10);
               __p.popMatrix();
+              holAreaHead(worldSubScreen); // [HOLIDAY 2026] presents found here
               if (worldSubScreen === 1) {
                 boss1Graphic(140 + __p.sin(__p.frameCount * 1.5) * 10, 350, 300);
               }
@@ -52585,6 +53523,7 @@ function program() {
               }
             }
 
+            towerCutouts(); // [v1.14] the dark inside of the tower where the level goes through it
             holLevelPresents(); // [HOLIDAY 2026] (before the ground: some peek out from under it)
 
             // Draw and Update Enemies & Objects
@@ -54106,6 +55045,7 @@ function program() {
                   __p.ellipse(tp.x, tp.y, tp.radius * 2 + pulse, tp.radius * 2 + pulse);
                 }
               }
+              holVortexPresent(); // [HOLIDAY 2026]
             } else {
               vortexCollapseSize = __p.lerp(vortexCollapseSize, 1000, dtLerp(0.1));
               tunnelSpeed = __p.lerp(tunnelSpeed, baseTunnelSpeed, dtLerp(0.2));
@@ -60240,6 +61180,10 @@ function program() {
       }
       return CUTSCENE_TRACKS[cutsceneName] || "";
     }
+    if (scene === "holCut") {
+      // [HOLIDAY 2026] the event's cutscene (its own song once there is one)
+      return window.DASH_SONGS && window.DASH_SONGS.holCut ? "holCut" : "title";
+    }
     if (scene === "Shop") {
       return "shop";
     }
@@ -60270,7 +61214,7 @@ function program() {
   var dashMusicTick = function dashMusicTick() {
     // [HOLIDAY 2026] the songs' Christmas versions (sleigh bells, celesta, chimes) during the event
     if (window.DashAudio) {
-      window.DashAudio.holiday = holOn();
+      window.DashAudio.holiday = holOn() || scene === "holCut";
     }
     window.dashMusic(dashMusicTrack());
     // what the dynamic songs follow
