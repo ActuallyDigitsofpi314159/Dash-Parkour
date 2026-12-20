@@ -49467,7 +49467,7 @@ function program() {
   // event starts (Dec 21, on this device's clock; /test too). From then the Events row shows
   // Santa Dash locked, like a boss skin, until all 20 presents are found.
   var holEventStarted = function holEventStarted() {
-    return holOn() && (!!window.dashEventTest || holNow() >= HOL_START); // (/test: early)
+    return holOn() && holNow() >= HOL_START;
   };
   var holSkinsOwned = function holSkinsOwned() {
     if (skins[26]) {
