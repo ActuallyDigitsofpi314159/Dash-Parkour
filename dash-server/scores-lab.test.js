@@ -883,6 +883,15 @@ test("subpages: one at a time, only its owner posts, subscribers hear about each
   assert.strictEqual((await call("/api/lab/sub/subscribe", { id: ownerId, on: true }, f)).j.subscribed, true);
   r = await call("/api/lab/sub/post", { text: "Version 2 is out!" }, k);
   assert.strictEqual(r.j.sub.posts[0].text, "Version 2 is out!");
+  // edit an update: only the owner, the text changes and it says edited
+  const pid = r.j.sub.posts[0].id;
+  r = await call("/api/lab/sub/edit", { pid, text: "Version 2 is out now!" }, k);
+  assert.strictEqual(r.code, 200, JSON.stringify(r.j));
+  assert.strictEqual(r.j.sub.posts[0].text, "Version 2 is out now!");
+  assert.ok(r.j.sub.posts[0].edited, "marked edited");
+  assert.strictEqual((await call("/api/lab/sub/edit", { pid, text: "x" }, g)).code, 404, "not their subpage");
+  assert.strictEqual((await call("/api/lab/sub/edit", { pid, text: "" }, k)).code, 400, "needs text");
+  assert.strictEqual((await call("/api/lab/sub/edit", { pid: "nope", text: "y" }, k)).code, 404);
   const n = (await call("/api/lab/notes", undefined, f)).j.notes[0];
   assert.strictEqual(n.kind, "sub");
   assert.strictEqual(n.owner, "Sub_Owner");

@@ -570,7 +570,7 @@ function open(opts) {
     const isStaff = role === "dev" || role === "helper";
     const m = sub.pid ? I.programs[sub.pid] : null;
     const prog = m && m.by === owner && (!m.mod || (me && me.id === owner)) ? m : null;
-    return { id: sub.id, title: prog ? prog.title : sub.title, ...(sub.pid ? { pid: sub.pid, program: prog ? card(prog, nameOf) : null } : {}), at: sub.at, owner: who(owner, nameOf), posts: sub.posts.filter((x) => !x.mod || isStaff || (me && me.id === owner)).slice(-100).reverse().map((x) => ({ id: x.id, text: x.x, at: x.at, ...(x.mod ? { hidden: true, ...(isStaff ? { hiddenBy: x.mod.by } : {}) } : {}) })), ...(isStaff ? { staff: true } : {}), subs: Object.keys(sub.subs || {}).length, ...(me && sub.subs && sub.subs[me.id] ? { subscribed: true } : {}), ...(me && me.id === owner ? { mine: true } : {}) };
+    return { id: sub.id, title: prog ? prog.title : sub.title, ...(sub.pid ? { pid: sub.pid, program: prog ? card(prog, nameOf) : null } : {}), at: sub.at, owner: who(owner, nameOf), posts: sub.posts.filter((x) => !x.mod || isStaff || (me && me.id === owner)).slice(-100).reverse().map((x) => ({ id: x.id, text: x.x, at: x.at, ...(x.up ? { edited: x.up } : {}), ...(x.mod ? { hidden: true, ...(isStaff ? { hiddenBy: x.mod.by } : {}) } : {}) })), ...(isStaff ? { staff: true } : {}), subs: Object.keys(sub.subs || {}).length, ...(me && sub.subs && sub.subs[me.id] ? { subscribed: true } : {}), ...(me && me.id === owner ? { mine: true } : {}) };
   }
   // a spin-off's parent, as it is now (or as it was, once it's deleted)
   function parentView(m, nameOf) {
@@ -1375,6 +1375,21 @@ function open(opts) {
         const x = { id: newId((k) => pr.sub.posts.some((y) => y.id === k), 10), x: ci.x, ...(ci.raw ? { raw: ci.raw } : {}), at: now() };
         pr.sub.posts = pr.sub.posts.concat(x).slice(-SUB_POSTS_MAX);
         for (const to of Object.keys(pr.sub.subs || {})) if (nameOf(Number(to))) noteTo(Number(to), { k: "sub", by: me.id, name: me.name, owner: me.id, sub: pr.sub.title, ...(pr.sub.pid ? { pid: pr.sub.pid, title: pr.sub.title } : {}), x: ci.x.slice(0, 140) });
+        profilesDirty = true;
+        return ok({ sub: subView(me.id, pr.sub, me, nameOf, ctx.role) });
+      }
+      // [2026-12-19] edit one of your updates: { pid, text } (the same checks as a new post; the old text is kept
+      // for moderators like a comment's, and the time it was posted stays)
+      if (c === "/sub/edit") {
+        const x = pr.sub.posts.find((y) => y.id === String(b.pid || ""));
+        if (!x) return fail(404, "That update is gone.", { gone: true });
+        if (over("labcedit", pkey, LIMITS.commentEditHour, 3600000)) return fail(429, "That's a lot of edits. Wait a while.");
+        const ci = commentIn(b.text);
+        if (ci.error) return fail(400, ci.error.replace("A comment", "An update"));
+        if (chars(manyLines(b.text)) > SUB_POST_MAX) return fail(400, "A post is up to " + SUB_POST_MAX + " characters.");
+        const y = { ...x, x: ci.x, up: now(), hist: (x.hist || []).concat(x.raw || x.x).slice(-5) };
+        if (ci.raw) y.raw = ci.raw; else delete y.raw;
+        pr.sub.posts = pr.sub.posts.map((z) => (z === x ? y : z));
         profilesDirty = true;
         return ok({ sub: subView(me.id, pr.sub, me, nameOf, ctx.role) });
       }
