@@ -277,3 +277,25 @@ test("tidy: a copyright header written into a program's file twice (or once more
   const b = (await get(q.id, k)).j.program.files.js;
   assert.strictEqual((b.match(/Copyright \(c\)/g) || []).length, 2, "another person's header (not a repeat) stays: " + b);
 });
+
+test("docs: a documented entry still takes new ones; its program says which entry it documents", async () => {
+  const k = await kin(), first = await named("Docs_First"), second = await named("Docs_Second");
+  const a = (await make(first, { title: "First go" })).j.program, b = (await make(second, { title: "A better one" })).j.program;
+  const program = (id) => call("/api/lab/program?id=" + id);
+  assert.strictEqual((await program(a.id)).j.program.docFor, undefined);
+  await submit(first, "pjs/scale", a.id);
+  let waiting = (await call("/api/lab/docs/pending", undefined, k)).j.pending.find((x) => x.program.id === a.id);
+  assert.strictEqual(waiting.current, undefined, "blank: nothing to replace");
+  await decide(k, waiting.id, true);
+  assert.deepStrictEqual((await program(a.id)).j.program.docFor, { id: "pjs/scale", name: "scale" });
+  const r = await submit(second, "pjs/scale", b.id);
+  assert.strictEqual(r.code, 200, JSON.stringify(r.j));
+  assert.strictEqual(r.j.state, "pending");
+  assert.strictEqual(r.j.entry.doc.id, a.id, "the old one shows until the new one is approved");
+  waiting = (await call("/api/lab/docs/pending", undefined, k)).j.pending.find((x) => x.program.id === b.id);
+  assert.strictEqual(waiting.current, a.id);
+  await decide(k, waiting.id, true);
+  assert.strictEqual((await entry("pjs/scale")).j.entry.doc.id, b.id);
+  assert.strictEqual((await program(a.id)).j.program.docFor, undefined);
+});
+

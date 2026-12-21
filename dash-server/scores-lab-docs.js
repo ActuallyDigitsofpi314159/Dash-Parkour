@@ -173,7 +173,7 @@ function open(o) {
     if (c === "/docs/pending") {
       if (!staff) return fail(403, "Only Digits and Kineto and the helpers can see what's waiting.");
       const list = Object.values(D.subs).filter((s) => s.state === "pending").sort((a, z) => a.at - z.at).slice(0, 200);
-      return ok({ pending: list.map((s) => ({ ...subView(s, nameOf), entryName: (D.entries[s.entry] || {}).name || s.entry, lib: (D.entries[s.entry] || {}).lib })), staff: true });
+      return ok({ pending: list.map((s) => ({ ...subView(s, nameOf), entryName: (D.entries[s.entry] || {}).name || s.entry, lib: (D.entries[s.entry] || {}).lib, ...((D.entries[s.entry] || {}).pid ? { current: D.entries[s.entry].pid } : {}) })), staff: true });
     }
     return fail(404, "Not found.");
   }
@@ -330,7 +330,10 @@ function open(o) {
     log("CODE LAB: documentation: " + turned + " repeat submissions turned down, " + swapped + " entries took a better program");
   }
 
-  return { get, post, entries: () => D.entries, subs: () => D.subs, isDoc: (pid) => Object.values(D.entries).some((e) => e.pid === pid) };
+  // [2026-12-21] the entry a program is the documentation of, so its page can offer to send a better one
+  const entryFor = (pid) => { const e = Object.values(D.entries).find((x) => x.pid === pid); return e ? { id: e.id, name: e.name } : null; };
+
+  return { get, post, entryFor, entries: () => D.entries, subs: () => D.subs, isDoc: (pid) => Object.values(D.entries).some((e) => e.pid === pid) };
 }
 
 module.exports = { open, LIBS };

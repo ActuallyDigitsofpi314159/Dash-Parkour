@@ -900,7 +900,8 @@ function open(opts) {
         const m = ID_RE.test(id) && I.programs[id];
         if (!m) return fail(404, GONE, { gone: true });
         const { files } = await readFiles(id);
-        return ok({ program: view(m, files, me, nameOf) });
+        const docFor = !m.hidden && !m.mod && DOCS.entryFor(m.id);
+        return ok({ program: { ...view(m, files, me, nameOf), ...(docFor ? { docFor } : {}) } });
       }
       // ---- [2026-12-17] live editing: ?id=&join=1 to come in (the files as they are now), then
       // ?id=&rev=&pv= again and again: it answers when there are new edits (since rev), or
