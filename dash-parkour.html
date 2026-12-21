@@ -48674,7 +48674,7 @@ function program() {
   var HOL_START = new Date(2026, 11, 21, 0, 0, 0).getTime();
   var HOL_END = new Date(2027, 0, 2, 0, 0, 0).getTime(); // (the end of January 1)
   var holNow = function holNow() {
-    return Date.now() + (window.__holShift || 0); // (__holShift: for testing)
+    return Date.now() + (window.dashEventTest && window.__holShift || 0); // (__holShift: for testing, /test only)
   };
   // "soon" (before it starts), "on", or "over"
   var holPhase = function holPhase() {
@@ -48975,7 +48975,7 @@ function program() {
   // event runs. Santa hats, snow in the levels, lights on the menus, the presents and
   // their counters, and the Events skins (Santa Dash).
   // ===================================================================
-  var HOL_LIVE = false;
+  var HOL_LIVE = true; // [2026-12-20] on in the main game (from Dec 21, for a save once its cutscene is watched)
   // the event can be on here (the /test copy, or the main game once HOL_LIVE is on)
   var holAvail = function holAvail() {
     return !!window.dashEventTest || HOL_LIVE && holNow() >= HOL_START && holNow() < HOL_END;
@@ -49099,7 +49099,8 @@ function program() {
     holFoundK = null; // (which save file's they are)
   var holStoreKey = function holStoreKey() {
     var n = window.__dashFile || 1; // (the save file being played, as dashFileNo)
-    return "dashparkour-holiday-test" + (n > 1 ? "-" + n : "");
+    // ([2026-12-20] the main game's own, so nothing done on /test counts there)
+    return (window.dashEventTest ? "dashparkour-holiday-test" : "dashparkour-holiday") + (n > 1 ? "-" + n : "");
   };
   var holFound = function holFound() {
     if (!holFoundMap || holFoundK !== holStoreKey()) {
@@ -49134,8 +49135,34 @@ function program() {
       }
     } catch (e) {}
   };
-  // [v1.14] the event in the save code (see SAVE_TEMPLATE_Y): presents, started, earned
+  // [v1.14] the event in the save code (see SAVE_TEMPLATE_Y): presents, started, earned.
+  // ([2026-12-20] /test and the main game share saves, so each has its own 22 bits of the
+  // number: /test bits 0 to 21, the main game bits 22 to 43. The other's are kept as they came.)
+  var HOL_BITS_K = Math.pow(2, 22);
+  var holOtherBits = 0;
+  var holSplit = function holSplit(n) {
+    n = Math.max(0, Math.floor(+n || 0));
+    var lo = n % HOL_BITS_K,
+      hi = Math.floor(n / HOL_BITS_K) % HOL_BITS_K;
+    return window.dashEventTest ? { own: lo, other: hi } : { own: hi, other: lo };
+  };
+  var holJoin = function holJoin(own, other) {
+    return window.dashEventTest ? own + other * HOL_BITS_K : other + own * HOL_BITS_K;
+  };
+  var holOrBits = function holOrBits(a, b) {
+    var n = 0;
+    for (var i = 0; i < 22; i++) {
+      var p = Math.pow(2, i);
+      if (Math.floor(a / p) % 2 === 1 || Math.floor(b / p) % 2 === 1) {
+        n += p;
+      }
+    }
+    return n;
+  };
   var holSaveBits = function holSaveBits() {
+    return holJoin(holOwnBits(), holOtherBits);
+  };
+  var holOwnBits = function holOwnBits() {
     var F = holFound(),
       n = 0;
     for (var i = 0; i < HOL_SPOTS.length && i < 20; i++) {
@@ -49153,7 +49180,9 @@ function program() {
   };
   // (merge: add to this device's, for another device's progress; else the code's replace them)
   var holLoadBits = function holLoadBits(n, merge) {
-    n = Math.max(0, Math.floor(+n || 0));
+    var sp = holSplit(n);
+    holOtherBits = merge ? holOrBits(holOtherBits, sp.other) : sp.other;
+    n = sp.own;
     var bit = function (i) {
       return Math.floor(n / Math.pow(2, i)) % 2 === 1;
     };
