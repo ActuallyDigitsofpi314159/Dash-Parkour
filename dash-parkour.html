@@ -27516,6 +27516,19 @@ function program() {
   SAVE_TEMPLATE_X.mpModes = 0;
   var SaveX = makeSaveSystem(SAVE_TEMPLATE_X);
   var mpModesPlayed = 0; // [v1.10] (bits as above)
+  // [v1.14] The 1.14 layout ("uuuuu..."): the 1.10 layout plus "holiday", the holiday event in
+  // one number: bits 0 to 19 the presents found (in HOL_SPOTS order), bit 20 the event started
+  // for this save (its cutscene watched), bit 21 Santa Dash and the badge earned (kept after
+  // the event). (A "uuuu" code's body never starts with "u", as above.) Older codes still load,
+  // and leave this device's event progress as it is.
+  var SAVE_TEMPLATE_Y = {};
+  for (var KeyY in SAVE_TEMPLATE_X) {
+    if (SAVE_TEMPLATE_X.hasOwnProperty(KeyY)) {
+      SAVE_TEMPLATE_Y[KeyY] = SAVE_TEMPLATE_X[KeyY];
+    }
+  }
+  SAVE_TEMPLATE_Y.holiday = 0;
+  var SaveY = makeSaveSystem(SAVE_TEMPLATE_Y);
   achievementStates.fullHouse = false; // [v1.10] (after the older layouts: saved in mpModes)
   // Read either kind of code; null if it isn't one.
   var savedPlayerName = "";
@@ -27523,6 +27536,9 @@ function program() {
     str = String(str || "").replace(/^\s+|\s+$/g, "");
     if (!str) {
       return null;
+    }
+    if (str.slice(0, 5) === "uuuuu") {
+      return SaveY.load(str.slice(5)); // [v1.14]
     }
     if (str.slice(0, 4) === "uuuu") {
       return SaveX.load(str.slice(4)); // [v1.10]
@@ -28150,12 +28166,13 @@ function program() {
     data.speedruns = packTimes(levelTimes);
     data.mpModes = (mpModesPlayed & 15) + (achievementStates.fullHouse ? 16 : 0); // [v1.10]
     delete data.fullHouse; // (in mpModes)
+    data.holiday = typeof holSaveBits === "function" ? holSaveBits() : 0; // [v1.14]
     return data;
   };
   var generateSaveString = function generateSaveString() {
     var dataToPack = exportLiveGlobalsToObj();
     dataToPack.playerName = savePlayerName();
-    return "uuuu" + SaveX.save(dataToPack); // [v1.10] (the newest layout)
+    return "uuuuu" + SaveY.save(dataToPack); // [v1.14] (the newest layout)
   };
   var applyLoadedDataToGlobals = function applyLoadedDataToGlobals(data) {
     if (data === null || data === undefined) {
@@ -28233,8 +28250,13 @@ function program() {
         window.localStorage.setItem("dashparkour-mp-name", data.playerName);
       } catch (e) {}
     }
+    // [v1.14] the holiday event's presents, start and reward (a code from before 1.14: this
+    // device's stay as they are)
+    if (typeof data.holiday === "number") {
+      holLoadBits(data.holiday, false);
+    }
     syncSkinAndAchievementStates();
-    holSkinsOwned(); // [HOLIDAY 2026] (Santa Dash: not from the save)
+    holSkinsOwned(); // [HOLIDAY 2026] (Santa Dash: from the save once earned, see holWon)
     initAchievements();
     groupBadges();
   };
@@ -48279,9 +48301,13 @@ function program() {
     if (mpm & 16) {
       achievementStates.fullHouse = true;
     }
+    if (typeof d.holiday === "number" && typeof holLoadBits === "function") {
+      holLoadBits(d.holiday, true); // [v1.14] (the presents either one has)
+    }
     syncSkinAndAchievementStates();
     // [2026-12-17] (Santa Dash: never from another device's save, only from the event's rule.
     // A save from /test, where it's had from the start, gave it to players on the main game)
+    // ([v1.14] or once earned: holWon, in the save code's holiday bits)
     if (typeof holSkinsOwned === "function") {
       holSkinsOwned();
     }
@@ -49091,6 +49117,74 @@ function program() {
       window.localStorage.setItem(holStoreKey(), JSON.stringify(holFound()));
     } catch (e) {}
   };
+  // [v1.14] Santa Dash and the badge, once earned: kept (in the save code too) after the event
+  var holWon = function holWon() {
+    try {
+      return window.localStorage.getItem(holStoreKey() + "-won") === "1";
+    } catch (e) {
+      return false;
+    }
+  };
+  var holSetWon = function holSetWon(v) {
+    try {
+      if (v) {
+        window.localStorage.setItem(holStoreKey() + "-won", "1");
+      } else {
+        window.localStorage.removeItem(holStoreKey() + "-won");
+      }
+    } catch (e) {}
+  };
+  // [v1.14] the event in the save code (see SAVE_TEMPLATE_Y): presents, started, earned
+  var holSaveBits = function holSaveBits() {
+    var F = holFound(),
+      n = 0;
+    for (var i = 0; i < HOL_SPOTS.length && i < 20; i++) {
+      if (F[holSpotId(HOL_SPOTS[i])]) {
+        n += Math.pow(2, i);
+      }
+    }
+    if (holWatched()) {
+      n += Math.pow(2, 20);
+    }
+    if (holWon()) {
+      n += Math.pow(2, 21);
+    }
+    return n;
+  };
+  // (merge: add to this device's, for another device's progress; else the code's replace them)
+  var holLoadBits = function holLoadBits(n, merge) {
+    n = Math.max(0, Math.floor(+n || 0));
+    var bit = function (i) {
+      return Math.floor(n / Math.pow(2, i)) % 2 === 1;
+    };
+    var F = holFound();
+    if (!merge) {
+      for (var k in F) {
+        if (F.hasOwnProperty(k)) {
+          delete F[k];
+        }
+      }
+    }
+    for (var i = 0; i < HOL_SPOTS.length && i < 20; i++) {
+      if (bit(i)) {
+        F[holSpotId(HOL_SPOTS[i])] = 1;
+      }
+    }
+    holSaveFound();
+    if (bit(20)) {
+      holSetWatched();
+    } else if (!merge) {
+      holWatched();
+      holWatchedV = false;
+      try {
+        window.localStorage.removeItem(holWatchedK);
+      } catch (e) {}
+    }
+    if (bit(21) || !merge) {
+      holSetWon(bit(21) || merge && holWon());
+    }
+    holBadgeSig = ""; // (the badge looks again)
+  };
   // { f: found, t: there } for a world (1 .. 4), or every world (0)
   var holCount = function holCount(w) {
     var F = holFound(),
@@ -49764,7 +49858,11 @@ function program() {
   var holSkinsOwned = function holSkinsOwned() {
     if (skins[26]) {
       var c = holCount(0);
-      skins[26].owned = holEventStarted() && HOL_SPOTS.length >= 20 && c.t >= 20 && c.f >= c.t;
+      var all = holEventStarted() && HOL_SPOTS.length >= 20 && c.t >= 20 && c.f >= c.t;
+      if (all && !holWon()) {
+        holSetWon(true); // [v1.14] earned: kept after the event (and in the save code)
+      }
+      skins[26].owned = all || holWon() && holNow() >= HOL_START;
     }
     if (typeof currentSkin === "number" && skins[currentSkin] && skins[currentSkin].area === "E" && !skins[currentSkin].owned) {
       currentSkin = 0; // (anyone wearing it without having earned it goes back to the default skin)
@@ -49982,8 +50080,9 @@ function program() {
   };
   var holBadgeSig = "";
   var holBadgeSync = function holBadgeSync() {
-    var on = holOn() && !holCutForce,
-      all = holAllFound();
+    var won = holWon() && holNow() >= HOL_START; // [v1.14] (earned: kept after the event)
+    var on = holOn() && !holCutForce || won,
+      all = holAllFound() || won;
     var sig = holStoreKey() + (on ? 1 : 0) + (all ? 1 : 0) + holCount(0).f;
     if (sig === holBadgeSig) {
       return;
