@@ -56,6 +56,14 @@ function open(o) {
     } catch (e) { log("CODE LAB: documentation: no seed (" + e.message + ")"); }
   }
 
+  // [2026-12-20] Entries for things Code Lab doesn't have, taken out once (only while they are blank).
+  D.added = D.added || [];
+  if (!D.added.includes("remove-git-1")) {
+    for (const id of ["html/commits", "html/branches", "html/pull-requests", "html/readme-files"]) if (D.entries[id] && !D.entries[id].pid) delete D.entries[id];
+    D.added.push("remove-git-1");
+    save();
+  }
+
   // [2026-12-18] Programs to add as docs (scores-lab-docs-add.js), applied once each: an entry that
   // isn't there is made, a blank one gets the program, one that has documentation keeps it. The
   // key is kept, so a moderator who later clears or deletes an entry isn't overruled at restart.

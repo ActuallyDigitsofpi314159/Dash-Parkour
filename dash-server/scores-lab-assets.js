@@ -16,6 +16,9 @@ const URL_MAX = 300, WAIT_MAX = 400, PER_PROGRAM = 30, KEPT = 3000;
 // links that need no check (and what the policy already allows for scripts and styles)
 const FREE_LINK = /^(?:[a-z0-9-]+\.)*(?:digitsandkineto\.com|khanacademy\.org|github\.com)$/;
 const FREE_CODE = /^(?:cdn\.jsdelivr\.net|fonts\.googleapis\.com|fonts\.gstatic\.com|[a-z0-9-]+\.github\.io)$/;
+// [2026-12-20] what needs no check: Google Fonts, whatever names it; scripts and styles from FREE_CODE; links to FREE_LINK or FREE_CODE
+const FONTS = /^fonts\.(?:googleapis|gstatic)\.com$/;
+const isFree = (h, kind) => FONTS.test(h) || (kind === "link" ? FREE_LINK.test(h) || FREE_CODE.test(h) : (kind === "script" || kind === "style") && FREE_CODE.test(h));
 
 function open(o) {
   const { dir, now, log } = o;
@@ -43,7 +46,7 @@ function open(o) {
       if (!u) return;
       kind = kind || kindOf(u);
       const h = host(u);
-      if (kind === "link" ? FREE_LINK.test(h) : (kind === "script" || kind === "style") && FREE_CODE.test(h)) return;
+      if (isFree(h, kind)) return;
       if (!out.has(u)) out.set(u, kind);
     };
     const html = String(files && files.html || ""), css = String(files && files.css || ""), js = String(files && files.js || "");
@@ -92,7 +95,7 @@ function open(o) {
   }
   const approved = () => Object.values(A.u).filter((x) => x.state === "ok").map((x) => ({ u: x.url, k: x.kind }));
   const list = () => {
-    const all = Object.values(A.u);
+    const all = Object.values(A.u).filter((x) => x.state !== "wait" || !isFree(host(x.url), x.kind)); // (ones written down before they were free)
     return {
       waiting: all.filter((x) => x.state === "wait").sort((a, z) => a.at - z.at).slice(0, 200),
       decided: all.filter((x) => x.state !== "wait").sort((a, z) => (z.decided ? z.decided.at : 0) - (a.decided ? a.decided.at : 0)).slice(0, 60)
