@@ -27618,7 +27618,7 @@ function program() {
       rarity: "Legendary",
       class: "Events", // (its own section, under Worlds, listed once it's shown: see holBadgeSync)
       locked: typeof holAllFound === "function" ? !holAllFound() : true,
-      shown: typeof holOn === "function" ? !holOn() : true
+      shown: typeof holShowEvent === "function" ? !holShowEvent() : true
     },
     /*
     {
@@ -49884,6 +49884,12 @@ function program() {
   var holEventStarted = function holEventStarted() {
     return holOn() && holNow() >= HOL_START;
   };
+  // [2026-12-20] Santa Dash (locked) and the badge are on screen while the event runs, from
+  // Dec 21, whether or not this save's event is on yet; after the event only for those who
+  // earned them (kept unlocked). Never before Dec 21.
+  var holShowEvent = function holShowEvent() {
+    return holNow() >= HOL_START && (holAvail() || holWon());
+  };
   var holSkinsOwned = function holSkinsOwned() {
     if (skins[26]) {
       var c = holCount(0);
@@ -50110,7 +50116,7 @@ function program() {
   var holBadgeSig = "";
   var holBadgeSync = function holBadgeSync() {
     var won = holWon() && holNow() >= HOL_START; // [v1.14] (earned: kept after the event)
-    var on = holOn() && !holCutForce || won,
+    var on = holShowEvent() || won,
       all = holAllFound() || won;
     var sig = holStoreKey() + (on ? 1 : 0) + (all ? 1 : 0) + holCount(0).f;
     if (sig === holBadgeSig) {
@@ -52193,7 +52199,7 @@ function program() {
             // ([2026-12-17] from the day the event starts, locked until earned; before it, not at all)
             var eventOwned = [];
             for (var eo = 0; eo < HOL_EVENT_SKINS.length; eo++) {
-              if (skins[HOL_EVENT_SKINS[eo]] && holEventStarted()) {
+              if (skins[HOL_EVENT_SKINS[eo]] && holShowEvent()) {
                 eventOwned.push(HOL_EVENT_SKINS[eo]);
               }
             }
