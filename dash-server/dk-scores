@@ -6,6 +6,9 @@
 #                                dash-16 (X-4), dash-a1 dash-a2 dash-a3 dash-ax (areas),
 #                                dash-total (full game), dash-play (playtime, all time),
 #                                dash-play7 (last 7 days); hidden players marked)
+#   dk-scores event              DASH's holiday event: how many started it, presents per
+#                                person on average, how many beat it (one per account; a
+#                                device that was never signed in counts as one)
 #   dk-scores pending            DASH runs waiting for review, with their links
 #   dk-scores approve ID         put a waiting DASH run on its board, or approve a password
 #                                reset (that device can then choose a new password)
@@ -64,6 +67,9 @@ case "${1:-}" in
     j="$(get /status)" || { echo "${R}The scores server isn't answering.${N} Try: sudo systemctl restart dk-scores"; exit 1; }
     echo "${B}D&K scores${N}"
     printf '%s' "$j" | jq -r '"  Players: \(.players)  (\(.hidden) hidden)\n  Games going on: Wumpus Hunt \(.runs), Maze Man 2 \(.mazeRuns // 0), Generic Platformer and Path of Light \(.timedRuns // 0)\n  DASH runs waiting for review: \(.pending // 0)  (dk-scores pending)\n  DASH playtime kept for devices with no name yet: \(.playDevices // 0)\n  Boards: " + ([.boards | to_entries[] | "\(.key) (\(.value))"] | join(", "))' ;;
+  event|holiday)
+    # [2026-12-21] DASH's holiday event: an account counts once; a device counts once only if it was never signed in
+    get /holiday | jq -r '"  DASH holiday event (Dashing All the Way)\n  People who started it: \(.people)  (\(.accounts) accounts, \(.devices) devices never signed in)\n  Presents per person: \(.avg) of 20 on average\n  Beat it (all 20, Santa Dash): \(.won)\n  How many found each number:\n" + ([.found | to_entries[] | select(.value > 0) | "    \(.key) presents: \(.value)"] | join("\n"))' ;;
   top)
     get "/board?b=${2:-wumpus}" | jq -r "$when"' .time as $t | .dur as $u | .rows | to_entries[] | "  \(.key + 1 | tostring | (" " * (3 - length)) + .).  \(.value.name)\(if .value.hide then " (hidden)" else "" end)  \(if $t then (.value.s | secs) elif $u then (.value.s | hm) else .value.s end)  \(.value.at | when)"' ;;
   pending)

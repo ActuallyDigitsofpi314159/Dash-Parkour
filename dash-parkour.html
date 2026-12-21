@@ -28585,15 +28585,25 @@ function program() {
   // rect behind it hides the background, so it looks cut out of the tower
   // (between its bottom body, top -550, and its top body, bottom -1405; a little into
   // both so their rounded corners don't show the background)
+  // [2026-12-21] and inside 3-BOSS's frame (and X-4's 3-BOSS part): from the inner faces of
+  // its walls, top and floor (into them by 20, never past their outer faces: nothing pokes
+  // out where the level goes in and out). Lighter (was 72) so the Thorns (70) show on it.
   var TOWER_CUTOUTS = [[3100, -977.5, 1000, 915]];
+  var BOSS3_CUTOUTS = [[3000, -675, 5040, 2590]];
   var towerCutouts = function towerCutouts() {
-    if (!(currentLevel === 3 || currentLevel === 15 && bossRemixStage === 0 && finalBossPhase !== 3)) {
+    var list = null;
+    if (currentLevel === 3 || currentLevel === 15 && bossRemixStage === 0 && finalBossPhase !== 3) {
+      list = TOWER_CUTOUTS;
+    } else if (currentLevel === 11 || currentLevel === 15 && bossRemixStage === 2 && finalBossPhase !== 3) {
+      list = BOSS3_CUTOUTS;
+    }
+    if (!list) {
       return;
     }
     __p.noStroke();
-    __p.fill(72);
-    for (var i = 0; i < TOWER_CUTOUTS.length; i++) {
-      var c = TOWER_CUTOUTS[i];
+    __p.fill(118);
+    for (var i = 0; i < list.length; i++) {
+      var c = list[i];
       __p.rect(c[0] - c[2] / 2, c[1] - c[3] / 2, c[2], c[3], 30);
     }
   };
@@ -40702,10 +40712,15 @@ function program() {
     }
     return o;
   };
-  var fxPartsRun = function fxPartsRun() {
+  // back: [2026-12-21] the ones made with back: true (drawn behind the players, before them);
+  // without it, the rest (over them)
+  var fxPartsRun = function fxPartsRun(back) {
     var ctx = __p.externals.context;
     for (var i = fxParts.length - 1; i >= 0; i--) {
       var q = fxParts[i];
+      if (!q.back !== !back) {
+        continue;
+      }
       q.t += DT;
       if (q.cx !== undefined) {
         // [v1.7] swirling round a spot: turning by "da" while the distance goes r0 -> r1
@@ -42174,9 +42189,12 @@ function program() {
       }
     } else if (sk === 26) {
       // [HOLIDAY 2026] Santa Dash: snowflakes and peppermints
+      // ([2026-12-21] dropped behind him, under him, and falling to the ground to settle
+      // there; drawn behind the players)
       if (speed > 1 && dtEvery(4)) {
         var mint = Math.random() < 0.4;
-        fxPart({ kind: mint ? "mint" : "flake", x: x + __p.random(-14, 14), y: y + __p.random(-14, 14), vx: -pl.vx * 0.12 + __p.random(-0.4, 0.4), vy: mint ? __p.random(-1.6, -0.6) : __p.random(0.1, 0.6), g: mint ? 0.12 : 0, drag: 0.97, rot: __p.random(360), vr: __p.random(-6, 6), size: mint ? __p.random(7, 10) : __p.random(6, 10), life: mint ? 34 : 46, fadeIn: 4, col: [255, 255, 255] });
+        var bk = (pl.vx || 0) > 0.3 ? -1 : (pl.vx || 0) < -0.3 ? 1 : __p.random(-1, 1) < 0 ? -1 : 1;
+        fxPart({ kind: mint ? "mint" : "flake", back: true, x: x + bk * __p.random(14, 24), y: y + __p.random(4, 14), vx: -pl.vx * 0.1 + bk * __p.random(0, 0.5), vy: mint ? __p.random(-1.4, -0.4) : __p.random(0.4, 1), g: mint ? 0.25 : 0.07, drag: 0.97, rot: __p.random(360), vr: mint ? __p.random(-6, 6) : __p.random(-2, 2), size: mint ? __p.random(7, 10) : __p.random(6, 10), life: mint ? 60 : 70, fadeIn: 4, bounce: mint ? 0.3 : 0.1, col: [255, 255, 255] });
       }
     } else if (sk === 16) {
       // ECH0: purple sparks drifting off him (they fade in, then out)
@@ -48677,7 +48695,13 @@ function program() {
     return Date.now() + (window.dashEventTest && window.__holShift || 0); // (__holShift: for testing, /test only)
   };
   // "soon" (before it starts), "on", or "over"
+  // [2026-12-21] the Khan Academy build has no event at all (compress.py turns this on there):
+  // no event button, presents, hats, Santa Dash or badge
+  var HOL_KA = false;
   var holPhase = function holPhase() {
+    if (HOL_KA) {
+      return "over";
+    }
     if (window.dashEventTest) {
       return "on"; // ([2026-12-16] the /test copy: the event is on now)
     }
@@ -48978,7 +49002,7 @@ function program() {
   var HOL_LIVE = true; // [2026-12-20] on in the main game (from Dec 21, for a save once its cutscene is watched)
   // the event can be on here (the /test copy, or the main game once HOL_LIVE is on)
   var holAvail = function holAvail() {
-    return !!window.dashEventTest || HOL_LIVE && holNow() >= HOL_START && holNow() < HOL_END;
+    return !HOL_KA && (!!window.dashEventTest || HOL_LIVE && holNow() >= HOL_START && holNow() < HOL_END);
   };
   // [2026-12-20] and it is on for this save file once its cutscene has been watched (the
   // event button plays it): before that the game is the normal game, sprites, music and
@@ -49120,6 +49144,9 @@ function program() {
   };
   // [v1.14] Santa Dash and the badge, once earned: kept (in the save code too) after the event
   var holWon = function holWon() {
+    if (HOL_KA) {
+      return false;
+    }
     try {
       return window.localStorage.getItem(holStoreKey() + "-won") === "1";
     } catch (e) {
@@ -50113,8 +50140,36 @@ function program() {
     var left = holLeftText();
     return left ? base + " Left: " + left : base;
   };
+  // [2026-12-21] the event's stats on the Pi (dk-scores event, the admin Stats tab): how many
+  // presents this player has found and whether they won, sent when it changes (and once when
+  // the game opens). Under their account when signed in, else under this device. The main
+  // game only (/test's progress is its own), and only once the event is on for the save.
+  var holRepSig = "",
+    holRepAt = 0;
+  var holReport = function holReport() {
+    if (HOL_KA || window.dashEventTest || !(window.DKScores && window.DKScores.call)) {
+      return;
+    }
+    var won = holWon() && holNow() >= HOL_START;
+    if (!(holOn() && !holCutForce) && !won) {
+      return;
+    }
+    var f = won ? 20 : holCount(0).f;
+    var who = window.DKScores.player ? window.DKScores.player.name : "";
+    var sig = holStoreKey() + "|" + f + "|" + won + "|" + who;
+    var t = Date.now();
+    if (sig === holRepSig || t - holRepAt < 5000) {
+      return;
+    }
+    holRepSig = sig;
+    holRepAt = t;
+    window.DKScores.call("/dash/holiday", { f: f, w: won }).catch(function () {
+      holRepSig = ""; // (tried again in a while)
+    });
+  };
   var holBadgeSig = "";
   var holBadgeSync = function holBadgeSync() {
+    holReport();
     var won = holWon() && holNow() >= HOL_START; // [v1.14] (earned: kept after the event)
     var on = holShowEvent() || won,
       all = holAllFound() || won;
@@ -50148,10 +50203,11 @@ function program() {
     var x = 100,
       y = holDrop.y,
       s = 400;
-    var bx = x + s * 0.2,
-      by = y + s * 0.66,
-      bw = s * 0.6,
-      bh = s * 0.11;
+    var bx = x + s * 0.1,
+      by = y + s * 0.595,
+      bw = s * 0.8,
+      bh = s * 0.12; // [2026-12-21] wider and higher, so its words fit inside it and the
+    // countdown under it stays clear of the presents
     var onB = holDrop.y > -60 && holDrop.mx > bx && holDrop.mx < bx + bw && holDrop.my > by && holDrop.my < by + bh;
     if (holDrop.go !== -450 && __p.mouseIsPressed && !holDrop.block) {
       holDrop.go = -450;
@@ -50181,7 +50237,7 @@ function program() {
     __p.strokeWeight(s / 100);
     __p.line(x + s * 0.14, y + s / 4.3, x + s * 0.86, y + s / 4.3);
     __p.stroke(0, 140, 50);
-    arcSize(s / 30);
+    arcSize(s / 36);
     arcText("You found all 20 presents!", x + s / 2, y + s * 0.33);
     __p.stroke(40);
     arcSize(s / 42);
@@ -50195,11 +50251,11 @@ function program() {
     __p.fill(onB ? __p.color(240, 50, 60) : __p.color(214, 30, 42));
     __p.rect(bx, by, bw, bh, bh / 2);
     __p.stroke(255);
-    arcSize(s / 38);
-    arcText("WATCH THE CUTSCENE AGAIN", x + s / 2, by + bh * 0.68);
+    arcSize(s / 48);
+    arcText("WATCH THE CUTSCENE AGAIN", x + s / 2, by + bh * 0.66);
     __p.stroke(214, 30, 42);
     arcSize(s / 46);
-    arcText("Ends in " + holCountdown(), x + s / 2, y + s * 0.84);
+    arcText("Ends in " + holCountdown(), x + s / 2, y + s * 0.79);
     arcAlign(__p.LEFT);
     if (onB) {
       __p.cursor(__p.HAND);
@@ -54440,6 +54496,7 @@ function program() {
             }
             admDrawWorld(); // [ADMIN] rainbow trails (under every player)
             withPlayerClock(function () {
+              fxPartsRun(true); // [2026-12-21] the particles behind the players (Santa Dash's trail)
               mpDrawGhosts(); // [MP] other players
               if (!p.dead && !mpSpecOn() && !admDrawPlayer()) {
                 mpLocalTint();
