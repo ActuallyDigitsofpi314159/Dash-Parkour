@@ -65,7 +65,7 @@ const rnd = () => crypto.randomBytes(6).readUIntBE(0, 6) / 2 ** 48; // [0, 1), u
 const now = () => Date.now();
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
-const FILES = { players: path.join(DATA_DIR, "players.json"), boards: path.join(DATA_DIR, "boards.json"), denied: path.join(DATA_DIR, "denied.json"), play: path.join(DATA_DIR, "play.json"), review: path.join(DATA_DIR, "review.json"), saves: path.join(DATA_DIR, "saves.json"), resets: path.join(DATA_DIR, "resets.json"), banned: path.join(DATA_DIR, "banned.json"), reports: path.join(DATA_DIR, "reports.json"), bugs: path.join(DATA_DIR, "bugs.json"), daily: path.join(DATA_DIR, "daily.json"), deleted: path.join(DATA_DIR, "deleted.json"), aero: path.join(DATA_DIR, "aero.json") };
+const FILES = { players: path.join(DATA_DIR, "players.json"), boards: path.join(DATA_DIR, "boards.json"), denied: path.join(DATA_DIR, "denied.json"), play: path.join(DATA_DIR, "play.json"), review: path.join(DATA_DIR, "review.json"), saves: path.join(DATA_DIR, "saves.json"), resets: path.join(DATA_DIR, "resets.json"), banned: path.join(DATA_DIR, "banned.json"), reports: path.join(DATA_DIR, "reports.json"), bugs: path.join(DATA_DIR, "bugs.json"), daily: path.join(DATA_DIR, "daily.json"), deleted: path.join(DATA_DIR, "deleted.json"), aero: path.join(DATA_DIR, "aero.json"), holiday: path.join(DATA_DIR, "holiday.json") };
 const RECS_DIR = path.join(DATA_DIR, "recs");
 // [2026-12-16] DK Code Lab's programs (scores-lab.js): their own files in DATA_DIR/lab, not here.
 // (Its reports' phone notices open the admin page at CODELAB_ADMIN: Code Lab is on the test
@@ -119,6 +119,10 @@ function writeJson(f, data) {
 // bugs: { list: { id: { id, at, by, pid, text, game, where, ua, state, decidedBy, decidedAt } } }
 //   ([2026-12-12] /bugreport in DASH: a signed-in player's bug, for the admin page's Bugs tab;
 //   kept 60 days)
+// holiday: { p: { playerId: rec }, dev: { device: rec } }   ([2026-12-21] DASH's holiday event, for
+//   the Stats tab and dk-scores event: rec { f: presents found 0-20, w: won (Santa Dash),
+//   at }. One per account; a device only while it's never been signed in (its record joins
+//   the account's the first time it reports signed in). The main game only, not /test.)
 // daily: { used: { day: n } }   ([2026-12-12] the accounts used each day, kept once a day is
 //   counted: play.json keeps each player's days for only PLAY_DAYS days)
 // players[id].lock: { until, at, by, secs }   ([2026-12-12] a temp ban, see tempBan)
@@ -127,7 +131,7 @@ function writeJson(f, data) {
 //   for 30 days so Digits and Kineto can put it back if asked; then gone for good)
 // saves: { playerId: { game: { d, v, at } } }   (each player's game progress: the same on every
 //   device signed in to the name; v counts up with each change)
-const DB = { players: readJson(FILES.players, { next: 1, list: {} }), boards: readJson(FILES.boards, {}), denied: readJson(FILES.denied, {}), play: readJson(FILES.play, {}), review: readJson(FILES.review, { list: {} }), saves: readJson(FILES.saves, {}), resets: readJson(FILES.resets, { list: {} }), banned: readJson(FILES.banned, { names: {} }), reports: readJson(FILES.reports, { list: {} }), bugs: readJson(FILES.bugs, { list: {} }), daily: readJson(FILES.daily, { used: {} }), deleted: readJson(FILES.deleted, { list: {} }), aero: readJson(FILES.aero, { runs: {} }) };
+const DB = { players: readJson(FILES.players, { next: 1, list: {} }), boards: readJson(FILES.boards, {}), denied: readJson(FILES.denied, {}), play: readJson(FILES.play, {}), review: readJson(FILES.review, { list: {} }), saves: readJson(FILES.saves, {}), resets: readJson(FILES.resets, { list: {} }), banned: readJson(FILES.banned, { names: {} }), reports: readJson(FILES.reports, { list: {} }), bugs: readJson(FILES.bugs, { list: {} }), daily: readJson(FILES.daily, { used: {} }), deleted: readJson(FILES.deleted, { list: {} }), aero: readJson(FILES.aero, { runs: {} }), holiday: readJson(FILES.holiday, { p: {}, dev: {} }) };
 // [2026-12-21] account profiles, online status and profile settings (scores-profile.js)
 const PROFILE = require("./scores-profile").open({ DB, save: (w) => save(w), now: () => Date.now(), roleOf: (p) => roleOf(p), lockLeft: (p) => lockLeft(p),
   idOfName: (lc) => idOfName(lc), games: { dash: "DASH Parkour", wumpus: "Wumpus Hunt", maze: "Maze Man 2", gp: "Generic Platformer", pol: "Path of Light", aero: "Aero 2000", fph: "Funny Physics 3D" },
@@ -1449,6 +1453,23 @@ async function handle(req, res) {
     return ok({ ok: true, added, all: rec.all, counts, counted: !!me });
   }
 
+  // [2026-12-21] DASH's holiday event: { f: presents found (0-20), w: won } (the main game sends
+  // it when it changes, and when it opens during the event). Kept as the most found.
+  if (p0 === "/api/dash/holiday") {
+    if (!me && !device) return fail(400, "Who is playing?");
+    if (over("hol", me ? "p" + me.id : device, 20, 60000)) return fail(429, "Too fast.");
+    const f = Math.max(0, Math.min(20, Math.floor(Number(b.f) || 0))), w = b.w === true, H = DB.holiday, t = now();
+    const put = (r) => { r = r || { f: 0, w: false, at: 0 }; r.f = Math.max(r.f, f); r.w = r.w || w; r.at = t; return r; };
+    if (me) {
+      let r = put(H.p[me.id]);
+      const d = device && H.dev[device];
+      if (d) { r.f = Math.max(r.f, d.f); r.w = r.w || d.w; delete H.dev[device]; }
+      H.p[me.id] = r;
+    } else H.dev[device] = put(H.dev[device]);
+    save("holiday");
+    return ok({ ok: true });
+  }
+
   // ---- Wumpus Hunt ----
   if (p0 === "/api/wumpus/start") {
     const mode = String(b.mode || "");
@@ -2156,6 +2177,16 @@ function usedSnap(t) {
   if (ch) save("daily");
 }
 setInterval(() => usedSnap(now()), 3600000).unref();
+// [2026-12-21] DASH's holiday event: each account counts once, and each device that was never
+// signed in counts once. people: how many started it (sent anything); avg: presents per person;
+// won: how many found all 20 (Santa Dash); found: how many people have each count (0-20)
+function holidayStats() {
+  const H = DB.holiday, mine = Object.entries(H.p).filter(([id]) => DB.players.list[id]).map(([, r]) => r), recs = mine.concat(Object.values(H.dev));
+  const found = Array(21).fill(0);
+  let sum = 0;
+  for (const r of recs) { sum += r.f; found[r.f]++; }
+  return { people: recs.length, accounts: mine.length, devices: Object.keys(H.dev).length, avg: recs.length ? Math.round((sum / recs.length) * 10) / 10 : 0, won: recs.filter((r) => r.w).length, found };
+}
 // q(name): a search parameter; post: sent with POST; by: who, for the log. Gives [code, obj].
 function adminCmd(a, b, q, post, by) {
   const R = (code, obj) => [code, obj];
@@ -2192,9 +2223,10 @@ function adminCmd(a, b, q, post, by) {
     return R(200, {
       accounts: list.length, withEmail: list.filter((p) => p.email).length, beatDash: list.filter((p) => p.dashWon).length, helpers: list.filter((p) => p.helper).length, hidden: list.filter((p) => p.hide).length,
       banned: Object.keys(DB.banned.names).length, tempBanned: list.filter((p) => lockLeft(p)).length, bugsOpen: Object.values(DB.bugs.list).filter((e) => e.state === "open").length, waiting: Object.values(DB.review.list).filter((e) => e.pid).length, reportsOpen: Object.values(DB.reports.list).filter((e) => e.state === "open").length,
-      going: { wumpus: runs.size, maze: mazeRuns.size, timed: timedRuns.size }, days, games, boards, oops: OOPS.length
+      going: { wumpus: runs.size, maze: mazeRuns.size, timed: timedRuns.size }, days, games, boards, oops: OOPS.length, holiday: holidayStats()
     });
   }
+  if (a === "/holiday") return R(200, holidayStats());
   if (a === "/board") {
     const board = String(q("b") || "wumpus");
     if (!BOARDS[board]) return R(404, { error: "No such board: " + Object.keys(BOARDS).join(", ") });

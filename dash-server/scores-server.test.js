@@ -2272,3 +2272,35 @@ test("Friends and messages: requests, DMs only between friends, filtered, privat
   assert.strictEqual((await soc("/request", { name: "Pal_Ben" }, a)).code, 200);
   assert.deepStrictEqual((await soc("/me", undefined, b)).j.incoming, []);
 });
+
+// ---------------- [2026-12-21] DASH's holiday event stats ----------------
+test("DASH holiday event: one per account, a device only until it signs in", async () => {
+  const before = (await adm("/holiday")).j;
+  const d1 = "dev_" + crypto.randomBytes(12).toString("hex"), d2 = "dev_" + crypto.randomBytes(12).toString("hex");
+  const send = (b, dev, key) => callDev("/api/dash/holiday", b, dev, key);
+  assert.strictEqual((await call("/api/dash/holiday", { f: 3 })).code, 400, "nobody");
+  // two guest devices
+  assert.strictEqual((await send({ f: 4 }, d1)).code, 200);
+  assert.strictEqual((await send({ f: 2 }, d1)).code, 200); // (kept as the most found)
+  assert.strictEqual((await send({ f: 99 }, d2)).code, 200); // (at most 20)
+  let h = (await adm("/holiday")).j;
+  assert.strictEqual(h.people, before.people + 2);
+  assert.strictEqual(h.devices, before.devices + 2);
+  assert.strictEqual(h.found[4], before.found[4] + 1);
+  assert.strictEqual(h.found[20], before.found[20] + 1);
+  // the first device signs in: its record becomes the account's (still one person)
+  const n = await call("/api/name", { name: "Holly_Jolly", pass: PW });
+  assert.strictEqual((await send({ f: 1 }, d1, n.j.key)).code, 200);
+  h = (await adm("/holiday")).j;
+  assert.strictEqual(h.people, before.people + 2);
+  assert.strictEqual(h.accounts, before.accounts + 1);
+  assert.strictEqual(h.devices, before.devices + 1);
+  assert.strictEqual(h.found[4], before.found[4] + 1, "the device's 4 came along");
+  // the same account on another device: still one person
+  assert.strictEqual((await send({ f: 20, w: true }, "dev_" + crypto.randomBytes(12).toString("hex"), n.j.key)).code, 200);
+  h = (await adm("/holiday")).j;
+  assert.strictEqual(h.people, before.people + 2);
+  assert.strictEqual(h.won, before.won + 1);
+  assert.strictEqual(h.avg, Math.round(((before.avg * before.people) + 40) / (before.people + 2) * 10) / 10);
+  assert.ok("holiday" in (await adm("/stats")).j);
+});

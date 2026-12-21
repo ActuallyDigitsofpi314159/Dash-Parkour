@@ -468,6 +468,11 @@ def main():
         sources.append(src)
     # the loader looks for this exact text to put the save code in
     game = sources[3]
+    # [2026-12-21] no holiday event on Khan Academy (see HOL_KA in the game)
+    ka_off = "var HOL_KA = false;" if not strip else "var HOL_KA=false"
+    if ka_off not in game:
+        sys.exit("The game program must contain  var HOL_KA = false;  (the KA build turns the event off with it).")
+    game = game.replace(ka_off, ka_off.replace("false", "true"), 1)
     if PLACEHOLDER not in game:
         tight = PLACEHOLDER.replace(" = ", "=")
         if tight in game:
