@@ -1,3 +1,4 @@
 # Keys that may SSH into the Pi from outside the house (dash-party remote on). Public keys only:
 # safe to keep on GitHub. One per line.
 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDthsQkZMV3ZLfyJ23oh+6MASUiiC3CnV/P/dE+cDJCs kineto-mac-dk-pi
+ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPX3DumTK0KJLNhedji0xNFQkURViZZeHIwR92bJIYX4 joshu-pc-claude

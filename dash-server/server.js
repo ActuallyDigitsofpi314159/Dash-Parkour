@@ -1473,6 +1473,7 @@ const CMD_OUT_DIR = process.env.CMD_OUT_DIR || "/var/lib/dash-party-out";
 const CMD_OK = {
   status: /^$/, once: /^$/, stats: /^$/, errors: /^$/, log: /^$/, bans: /^$/, restart: /^$/, fix: /^$/, update: /^$/,
   history: /^(\d{1,6})?$/, unban: /^[A-Za-z0-9 _.-]{1,30}$/, notify: /^(on|off|test)?$/, turn: /^(guide|off)?$/,
+  remote: /^(on|off)?$/, // [2026-12-20] SSH from outside and the keys that may log in (remote-keys.pub)
 };
 function cmdParse(line) {
   const w = String(line || "").trim().replace(/^dash-party\b\s*/i, "").split(/\s+/).filter(Boolean);
@@ -1498,7 +1499,7 @@ function consolePage(res) {
 <div id="quick"></div>
 <form id="f" class="row"><input id="c" autocomplete="off" spellcheck="false" placeholder="a command, like: history 12" autocapitalize="off"><button class="go" id="b" type="submit">Run</button></form>
 <div id="state"></div><div id="out"></div>
-<p><small>Allowed here: status, stats, errors, log, history [N], bans, unban NAME, notify [on|off|test], turn [guide|off], fix, restart, update. Relay setup has its own page (it is on <a href="/cloudflare" style="color:#7ab8ff">/cloudflare</a>).</small></p>
+<p><small>Allowed here: status, stats, errors, log, history [N], bans, unban NAME, notify [on|off|test], turn [guide|off], remote [on|off], fix, restart, update. Relay setup has its own page (it is on <a href="/cloudflare" style="color:#7ab8ff">/cloudflare</a>).</small></p>
 <script>
 var $=function(i){return document.getElementById(i)},out=$("out"),st=$("state"),busy=false,id="",from=0,fails=0;
 try{$("u").value=sessionStorage.getItem("dashUser")||""}catch(e){}

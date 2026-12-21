@@ -35,6 +35,7 @@ run() { # run ID WORDS...
     history) case "$a" in ""|[0-9]*) dash-party history "$(printf '%s' "$a" | tr -cd 0-9)" ;; *) echo "Use: history, or history NUMBER" ;; esac ;;
     unban) [ -n "$a" ] && dash-party unban "$a" || echo "Use: unban NAME" ;;
     notify) case "$a" in ""|on|off|test) dash-party notify "$a" ;; *) echo "Use: notify on, notify off or notify test" ;; esac ;;
+    remote) case "$a" in ""|on|off) dash-party remote "$a" ;; *) echo "Use: remote, remote on or remote off" ;; esac ;;
     turn) case "$a" in ""|guide|off) dash-party turn "$a" ;; *) echo "From here: turn, turn guide or turn off. (Setting it up is on the /cloudflare page.)" ;; esac ;;
     update)
       local h; h="$(setup_home)"
