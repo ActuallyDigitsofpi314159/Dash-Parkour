@@ -440,7 +440,7 @@ remote() {
         case "$line" in ssh-ed25519\ *|ssh-rsa\ *|ecdsa-sha2-*) ;; *) continue ;; esac
         S grep -qxF -- "$line" "$ak" || { printf '%s\n' "$line" | S tee -a "$ak" >/dev/null; n=$((n + 1)); }
       done < <(S cat "$keys")
-      echo "${G}✓${N} Kineto's key can log in as $u ($n added)"
+      echo "${G}✓${N} The keys in remote-keys.pub can log in as $u ($n added)"
       # 2. SSH: logins through the tunnel arrive from this Pi itself; they need the key
       printf '%s\n' "# dash-party remote on: logins through the Cloudflare tunnel (they come from this Pi itself) need a key" \
         "Match Address 127.0.0.1,::1" \
