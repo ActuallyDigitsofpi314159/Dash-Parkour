@@ -2230,3 +2230,45 @@ test("Aero 2000: a game played before logging in can be claimed after", async ()
     assert.strictEqual((await call("/api/aero/claim", { run: g.s.j.run, token: g.s.j.token }, await named("Aero_Other"))).code, 409);
   } finally { clockOff(); }
 });
+test("Friends and messages: requests, DMs only between friends, filtered, private lists, block, report", async () => {
+  const soc = (p, body, key) => call("/api/social" + p, body, key);
+  const a = await named("Pal_Ann"), b = await named("Pal_Ben"), c = await named("Pal_Cat");
+  assert.strictEqual((await soc("/me")).code, 401);
+  let m = (await soc("/me", undefined, a)).j;
+  assert.deepStrictEqual([m.friends, m.places, m.settings.showFriends, m.dmOk], [[], [], false, true]);
+  // not friends yet: no messages, and their list isn't shown
+  assert.strictEqual((await soc("/dm", { name: "Pal_Ben", text: "hi" }, a)).code, 403);
+  assert.strictEqual((await soc("/request", { name: "Pal_Ann" }, a)).code, 400);
+  assert.strictEqual((await soc("/request", { name: "Nobody_Here" }, a)).code, 404);
+  assert.deepStrictEqual((await soc("/request", { name: "pal_ben" }, a)).j.outgoing, ["Pal_Ben"]);
+  assert.deepStrictEqual((await soc("/me", undefined, b)).j.incoming, ["Pal_Ann"]);
+  assert.strictEqual((await soc("/accept", { name: "Pal_Ann" }, b)).j.friends[0].name, "Pal_Ann");
+  // a message: filtered, unread for the other one until opened
+  assert.strictEqual((await soc("/dm", { name: "Pal_Ben", text: "my email is someone@example.com" }, a)).code, 200);
+  assert.strictEqual((await soc("/me", undefined, b)).j.unread, 1);
+  const d = (await soc("/dm?name=Pal_Ann", undefined, b)).j;
+  assert.ok(!d.msgs[0].x.includes("example.com") && d.msgs[0].x.includes("###") && d.msgs[0].mine === false);
+  assert.strictEqual((await soc("/me", undefined, b)).j.unread, 0);
+  assert.strictEqual((await soc("/dm", { name: "Pal_Ben", text: "x".repeat(501) }, a)).code, 400);
+  // the list: private until its owner turns it on
+  assert.strictEqual((await soc("/friends?name=Pal_Ann", undefined, c)).j.shown, false);
+  await soc("/settings", { showFriends: true, requests: false }, a);
+  assert.deepStrictEqual((await soc("/friends?name=Pal_Ann", undefined, c)).j.friends, ["Pal_Ben"]);
+  assert.strictEqual((await soc("/request", { name: "Pal_Ann" }, c)).code, 403);
+  // report: kept for Digits and Kineto, who can remove the messages; nobody is banned by it
+  assert.strictEqual((await soc("/report", { name: "Pal_Ann", reason: "mean", id: d.msgs[0].id }, b)).code, 200);
+  assert.strictEqual((await soc("/report", { name: "Pal_Cat" }, b)).code, 400);
+  const k = await kin();
+  assert.strictEqual((await call("/api/admin/social/reports", {}, b)).code, 403);
+  const rep = (await call("/api/admin/social/reports", {}, k)).j.open[0];
+  assert.deepStrictEqual([rep.by, rep.of, rep.msgs.length], ["Pal_Ben", "Pal_Ann", 1]);
+  assert.strictEqual((await call("/api/admin/social/report", { id: rep.id, action: "delete" }, k)).code, 200);
+  assert.strictEqual((await soc("/dm?name=Pal_Ann", undefined, b)).j.msgs.length, 0);
+  assert.strictEqual((await call("/api/me", undefined, a)).j.player.name, "Pal_Ann");
+  // block: no longer friends, and a new request looks sent but never arrives
+  await soc("/settings", { requests: true }, a);
+  assert.deepStrictEqual((await soc("/block", { name: "Pal_Ann" }, b)).j.friends, []);
+  assert.strictEqual((await soc("/dm", { name: "Pal_Ben", text: "hello?" }, a)).code, 403);
+  assert.strictEqual((await soc("/request", { name: "Pal_Ben" }, a)).code, 200);
+  assert.deepStrictEqual((await soc("/me", undefined, b)).j.incoming, []);
+});

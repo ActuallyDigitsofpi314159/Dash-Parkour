@@ -76,6 +76,23 @@ const LAB = require("./scores-lab").open({ dir: path.join(DATA_DIR, "lab"), log,
   // ([2026-12-17] for names on Code Lab: DEV and HELPER, and the devs' own looks; profiles by username)
   infoOf: (id) => { const p = DB.players.list[id]; return p ? { role: roleOf(p) || undefined, dev: p.dev || undefined } : null; },
   idOfName: (lc) => idOfName(lc) });
+// [2026-12-20] friends and direct messages (scores-friends.js), and each account's good leaderboard places
+const SOCIAL = require("./scores-friends").open({ dir: path.join(DATA_DIR, "social"), log, now: () => Date.now(), notify: (...a) => notifySend(...a), adminUrl: SITE.replace(/\/$/, "") + "/admin/",
+  clean: (x) => require("./scores-filter").clean(x), nameOf: (id) => (DB.players.list[id] || {}).name || "", idOfName: (lc) => idOfName(lc),
+  hasEmail: (id) => !!(DB.players.list[id] || {}).email, roleOf: (id) => roleOf(DB.players.list[id]) || undefined, places: (p) => goodPlaces(p) });
+// the places worth showing on the account: top 10 and in the better half, on a board with 5 players
+// or more (not playtime, deaths or this week's). Someone who hasn't played gets none, and nothing is shown.
+function goodPlaces(p) {
+  const out = [];
+  for (const [board, B] of Object.entries(BOARDS)) {
+    if (B.dur || B.count || /7$/.test(board)) continue;
+    const rows = ranked(board, p);
+    const i = rows.findIndex((r) => r.id === p.id);
+    if (i < 0 || rows.length < 5 || i + 1 > 10 || i + 1 > Math.ceil(rows.length / 2)) continue;
+    out.push({ board, game: B.game, what: B.what, r: i + 1, of: rows.length, s: rows[i].s, ...(B.time ? { time: true } : {}), ...(B.wave ? { wave: true } : {}) });
+  }
+  return out.sort((a, z) => a.r - z.r || z.of - a.of).slice(0, 5);
+}
 function readJson(f, fallback) { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch (e) { return fallback; } }
 function writeJson(f, data) {
   const tmp = f + ".tmp";
@@ -1012,7 +1029,7 @@ function undeleteAccount(name, by) {
 // after 30 days: gone for good
 function deletedPrune(t = now()) {
   let n = 0;
-  for (const e of Object.values(DB.deleted.list)) if (t >= e.until) { delete DB.deleted.list[e.id]; n++; log("DELETED FOR GOOD", e.name, "(30 days after it was deleted)"); }
+  for (const e of Object.values(DB.deleted.list)) if (t >= e.until) { delete DB.deleted.list[e.id]; SOCIAL.forget(e.id); n++; log("DELETED FOR GOOD", e.name, "(30 days after it was deleted)"); }
   if (n) save("deleted");
   return n;
 }
@@ -1180,6 +1197,14 @@ async function handle(req, res) {
   // [2026-12-16] DK Code Lab (scores-lab.js): it reads its own requests (a program is up to 1 MB,
   // and one that's too big gets a 413 that says so)
   if (p0.startsWith("/api/lab/")) return LAB.handle(req, res, url, p0, { me, role: roleOf(me), ip, ok, fail, over, nameOf: (id) => (DB.players.list[id] || {}).name || "", people: (q, n) => { const out = []; for (const x of Object.values(DB.players.list)) { if (x.lc && x.lc.startsWith(q)) out.push(x); } for (const x of Object.values(DB.players.list)) { if (out.length >= 40) break; if (x.lc && !x.lc.startsWith(q) && x.lc.includes(q)) out.push(x); } return out.slice(0, n).map((x) => x.id); }, hasName: (n) => { const lc = String(n).toLowerCase(); return Object.values(DB.players.list).some((x) => x.lc === lc); } });
+  // [2026-12-20] friends and messages: signed in only
+  if (p0.startsWith("/api/social/")) {
+    if (!me) return fail(401, "Sign in to your D&K account first.");
+    if (req.method !== "GET" && req.method !== "POST") return fail(404, "Not found.");
+    const sb = req.method === "POST" ? await body(req, 8192) : {};
+    const [code, obj] = SOCIAL.handle(req.method, p0.slice(11), sb, (k) => url.searchParams.get(k), me, over);
+    return code === 200 ? ok(obj) : fail(code, obj.error);
+  }
   if (req.method !== "POST") return fail(404, "Not found.");
   const b = await body(req, p0 === "/api/maze/done" ? 1600000 : p0 === "/api/dash/rec" ? REC_MAX * 1.4 + 4096 : p0 === "/api/save" ? SAVE_MAX + 4096 : 4096); // (a level's steps can be long)
 
@@ -1738,6 +1763,13 @@ async function handle(req, res) {
       return ok(GUARD.state());
     }
     // [2026-12-16] Code Lab's reports (scores-lab.js): Digits and Kineto, and ([2026-12-19]) the helpers for what can be undone (scores-lab.js decides which)
+    // [2026-12-20] reported messages: Digits and Kineto only
+    if (c.startsWith("/social/")) {
+      const no = staffCheck("dev");
+      if (no !== null) return no;
+      const [code, obj] = SOCIAL.admin(c.slice(7), b, me);
+      return code === 200 ? ok(obj) : fail(code, obj.error);
+    }
     if (c.startsWith("/lab/")) {
       const no = staffCheck("");
       if (no !== null) return no;
