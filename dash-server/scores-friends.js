@@ -21,10 +21,11 @@ const zlib = require("zlib");
 const crypto = require("crypto");
 
 const TEXT_MAX = 500, KEPT = 200, FRIENDS_MAX = 200, OUT_MAX = 50, IN_MAX = 100, BLOCK_MAX = 500, REPORTS_MAX = 300, REPORT_MSGS = 30;
+const GAMES = { dash: "DASH Parkour" };
 const REASONS = { mean: "Bullying or being mean", info: "Asking for personal information", adult: "Something inappropriate", spam: "Spam", other: "Something else" };
 
 function open(o) {
-  const { dir, now, log, notify, adminUrl, clean, nameOf, idOfName, hasEmail, places, roleOf } = o;
+  const { dir, now, log, notify, adminUrl, clean, nameOf, idOfName, hasEmail, places, roleOf, online = () => false } = o;
   fs.mkdirSync(dir, { recursive: true });
   const FILE = path.join(dir, "friends.json.gz");
   const readGz = (f) => { try { return JSON.parse(zlib.gunzipSync(fs.readFileSync(f))); } catch (e) { return null; } };
@@ -32,6 +33,9 @@ function open(o) {
   let D = readGz(FILE);
   if (!D || !D.u) D = { u: {}, reports: {} };
   const save = () => writeGz(FILE, D);
+  // [2026-12-21] game invites to friends: in memory only, gone after INVITE_FOR
+  const invites = new Map(); // to -> Map(from -> { game, code, at })
+  const INVITE_FOR = 2 * 60000;
 
   const blank = () => ({ f: [], in: [], out: [], block: [], unread: {}, show: false, requests: true });
   const peek = (id) => D.u[id] || blank();
@@ -49,12 +53,34 @@ function open(o) {
   function mine(me) {
     const u = peek(me.id);
     return {
-      friends: u.f.filter((id) => nameOf(id)).map((id) => ({ ...person(id), unread: u.unread[id] || 0, dm: hasEmail(id) })).sort((a, z) => z.unread - a.unread || a.name.toLowerCase().localeCompare(z.name.toLowerCase())),
+      friends: u.f.filter((id) => nameOf(id)).map((id) => ({ ...person(id), unread: u.unread[id] || 0, dm: hasEmail(id), ...(online(id) ? { online: true } : {}) })).sort((a, z) => z.unread - a.unread || a.name.toLowerCase().localeCompare(z.name.toLowerCase())),
       incoming: names(u.in), outgoing: names(u.out), blocked: names(u.block),
       settings: { showFriends: !!u.show, requests: u.requests !== false },
       unread: unreadCount(u), waiting: u.in.filter((id) => nameOf(id)).length,
       dmOk: hasEmail(me.id), places: places(me), reasons: REASONS
     };
+  }
+
+  const areFriends = (a, b) => has(peek(a).f, b);
+  function invitesFor(id) {
+    const box = invites.get(id);
+    if (!box) return [];
+    for (const [from, v] of box) if (now() - v.at > INVITE_FOR || !nameOf(from) || !areFriends(id, from)) box.delete(from);
+    if (!box.size) { invites.delete(id); return []; }
+    return [...box].map(([from, v]) => ({ name: nameOf(from), game: v.game, code: v.code, at: v.at }));
+  }
+  // what to tell someone about right now: requests, unread messages (the newest of each) and invites
+  function news(me) {
+    const u = peek(me.id), dms = [];
+    // (notifications turned off: the counts only)
+    if (me.notify === false) return { requests: [], dms: [], invites: [], off: true, unread: unreadCount(u), waiting: u.in.filter((id) => nameOf(id)).length };
+    for (const [k, n] of Object.entries(u.unread)) {
+      const from = u.f.find((x) => String(x) === k);
+      if (from === undefined || !nameOf(from)) continue;
+      const last = msgs(me.id, from).filter((m) => m.by === from).pop();
+      if (last) dms.push({ name: nameOf(from), n, id: last.id, x: last.x.slice(0, 140), at: last.at });
+    }
+    return { requests: names(u.in), dms, invites: invitesFor(me.id), unread: unreadCount(u), waiting: u.in.filter((id) => nameOf(id)).length };
   }
 
   function befriend(a, b) {
@@ -85,6 +111,7 @@ function open(o) {
     if (method === "GET") {
       if (over("socialget", who, 240, 60000)) return fail(429, "Too many requests. Slow down a little.");
       if (c === "/me") return R(200, mine(me));
+      if (c === "/poll") return R(200, news(me));
       if (c === "/unread") return R(200, { unread: unreadCount(peek(me.id)), waiting: peek(me.id).in.filter((id) => nameOf(id)).length });
       // someone's friends, when they show them
       if (c === "/friends") {
@@ -154,6 +181,18 @@ function open(o) {
       return R(200, mine(me));
     }
     if (c === "/unblock") { drop(A.block, id); save(); return R(200, mine(me)); }
+
+    // [2026-12-21] invite a friend to the game you're in: { name, game, code }
+    if (c === "/invite") {
+      if (!has(A.f, id)) return fail(403, "You can only invite your friends.");
+      const game = String(b.game || ""), code = String(b.code || "");
+      if (!GAMES[game] || !/^[A-Za-z0-9_-]{2,30}(\.[A-Za-z0-9_-]{2,30})?$/.test(code)) return fail(400, "That game can't be shared.");
+      if (over("invite", who, 20, 60000)) return fail(429, "Slow down a little.");
+      if (!invites.has(id)) invites.set(id, new Map());
+      invites.get(id).set(me.id, { game, code, at: now() });
+      return R(200, { ok: true });
+    }
+    if (c === "/invite/done") { const box = invites.get(me.id); if (box) box.delete(id); return R(200, { ok: true }); }
 
     if (c === "/dm") {
       if (!has(A.f, id)) return fail(403, "You can only message your friends.");
@@ -231,7 +270,7 @@ function open(o) {
     if (u || Object.keys(D.u).length) save();
   }
 
-  return { handle, admin, forget };
+  return { handle, admin, forget, areFriends, news };
 }
 
 module.exports = { open, REASONS };

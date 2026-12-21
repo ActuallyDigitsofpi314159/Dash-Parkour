@@ -1002,6 +1002,9 @@ function open(opts) {
         const nm = String(url.searchParams.get("name") || "").toLowerCase();
         const aid = nm ? idOfName(nm) : Math.floor(Number(id));
         if (!aid || !nameOf(aid)) return fail(404, "There's no D&K account with that name.", { gone: true });
+        // [2026-12-21] a banned account shows only its name; a private one too (except to friends and staff)
+        const why = ctx.shut && !(me && me.id === aid) ? ctx.shut(aid) : "";
+        if (why) return ok({ profile: { id: aid, name: nameOf(aid), [why]: true, bio: "", pins: [], programs: 0 } });
         const pr = P[aid] || {};
         const pins = (pr.pins || []).map((x) => I.programs[x]).filter((x) => x && listed(x, nameOf));
         const count = Object.values(I.programs).filter((x) => x.by === aid && listed(x, nameOf)).length;

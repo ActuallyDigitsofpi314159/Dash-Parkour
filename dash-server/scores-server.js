@@ -79,7 +79,7 @@ const LAB = require("./scores-lab").open({ dir: path.join(DATA_DIR, "lab"), log,
 // [2026-12-20] friends and direct messages (scores-friends.js), and each account's good leaderboard places
 const SOCIAL = require("./scores-friends").open({ dir: path.join(DATA_DIR, "social"), log, now: () => Date.now(), notify: (...a) => notifySend(...a), adminUrl: SITE.replace(/\/$/, "") + "/admin/",
   clean: (x) => require("./scores-filter").clean(x), nameOf: (id) => (DB.players.list[id] || {}).name || "", idOfName: (lc) => idOfName(lc),
-  hasEmail: (id) => !!(DB.players.list[id] || {}).email, roleOf: (id) => roleOf(DB.players.list[id]) || undefined, places: (p) => goodPlaces(p) });
+  hasEmail: (id) => !!(DB.players.list[id] || {}).email, roleOf: (id) => roleOf(DB.players.list[id]) || undefined, places: (p) => goodPlaces(p), online: (id) => PROFILE.online(id) });
 // the places worth showing on the account: top 10 and in the better half, on a board with 5 players
 // or more (not playtime, deaths or this week's). Someone who hasn't played gets none, and nothing is shown.
 function goodPlaces(p) {
@@ -128,6 +128,10 @@ function writeJson(f, data) {
 // saves: { playerId: { game: { d, v, at } } }   (each player's game progress: the same on every
 //   device signed in to the name; v counts up with each change)
 const DB = { players: readJson(FILES.players, { next: 1, list: {} }), boards: readJson(FILES.boards, {}), denied: readJson(FILES.denied, {}), play: readJson(FILES.play, {}), review: readJson(FILES.review, { list: {} }), saves: readJson(FILES.saves, {}), resets: readJson(FILES.resets, { list: {} }), banned: readJson(FILES.banned, { names: {} }), reports: readJson(FILES.reports, { list: {} }), bugs: readJson(FILES.bugs, { list: {} }), daily: readJson(FILES.daily, { used: {} }), deleted: readJson(FILES.deleted, { list: {} }), aero: readJson(FILES.aero, { runs: {} }) };
+// [2026-12-21] account profiles, online status and profile settings (scores-profile.js)
+const PROFILE = require("./scores-profile").open({ DB, save: (w) => save(w), now: () => Date.now(), roleOf: (p) => roleOf(p), lockLeft: (p) => lockLeft(p),
+  idOfName: (lc) => idOfName(lc), games: { dash: "DASH Parkour", wumpus: "Wumpus Hunt", maze: "Maze Man 2", gp: "Generic Platformer", pol: "Path of Light", aero: "Aero 2000", fph: "Funny Physics 3D" },
+  places: (p) => goodPlaces(p), areFriends: (a, b) => SOCIAL.areFriends(a, b) });
 const dirty = new Set();
 function save(which) { dirty.add(which); }
 function flush() {
@@ -1163,6 +1167,7 @@ async function handle(req, res) {
     const k = String(req.headers["x-dk-key"] || ""), blc = k.length >= 20 && byBannedKey.get(sha(k)), be = blc && DB.banned.names[blc];
     return ok({ player: null, ...(be ? { ban: banView(be.name, 0, be.msgs) } : {}) });
   }
+  if (me && !lockLeft(me)) PROFILE.seen(me);
   // [2026-12-12] a temp-banned account: only looking (the boards, search, [2026-12-16] Code Lab's
   // programs) and signing out
   if (me && lockLeft(me) && !(req.method === "GET" && (p0.startsWith("/api/board/") || p0 === "/api/find" || p0.startsWith("/api/lab/"))) && p0 !== "/api/signout" && p0 !== "/api/oops" && p0 !== "/api/delete") return fail(403, lockText(me), { locked: me.lock.until, ban: banView(me.name, me.lock.until, me.lock.msgs) }); // ([2026-12-14] deleting too)
@@ -1196,7 +1201,13 @@ async function handle(req, res) {
   }
   // [2026-12-16] DK Code Lab (scores-lab.js): it reads its own requests (a program is up to 1 MB,
   // and one that's too big gets a 413 that says so)
-  if (p0.startsWith("/api/lab/")) return LAB.handle(req, res, url, p0, { me, role: roleOf(me), ip, ok, fail, over, nameOf: (id) => (DB.players.list[id] || {}).name || "", people: (q, n) => { const out = []; for (const x of Object.values(DB.players.list)) { if (x.lc && x.lc.startsWith(q)) out.push(x); } for (const x of Object.values(DB.players.list)) { if (out.length >= 40) break; if (x.lc && !x.lc.startsWith(q) && x.lc.includes(q)) out.push(x); } return out.slice(0, n).map((x) => x.id); }, hasName: (n) => { const lc = String(n).toLowerCase(); return Object.values(DB.players.list).some((x) => x.lc === lc); } });
+  if (p0.startsWith("/api/lab/")) return LAB.handle(req, res, url, p0, { me, shut: (id) => { const p = DB.players.list[id]; return p ? PROFILE.shut(p, me) : ""; }, role: roleOf(me), ip, ok, fail, over, nameOf: (id) => (DB.players.list[id] || {}).name || "", people: (q, n) => { const out = []; for (const x of Object.values(DB.players.list)) { if (x.lc && x.lc.startsWith(q)) out.push(x); } for (const x of Object.values(DB.players.list)) { if (out.length >= 40) break; if (x.lc && !x.lc.startsWith(q) && x.lc.includes(q)) out.push(x); } return out.slice(0, n).map((x) => x.id); }, hasName: (n) => { const lc = String(n).toLowerCase(); return Object.values(DB.players.list).some((x) => x.lc === lc); } });
+  // [2026-12-21] someone's account profile (public; what shows is decided in scores-profile.js)
+  if (req.method === "GET" && p0 === "/api/profile") {
+    if (over("profile", ip, 120, 60000)) return fail(429, "Too many requests. Slow down a little.");
+    const [code, obj] = PROFILE.view(url.searchParams.get("name"), me);
+    return code === 200 ? ok(obj) : fail(code, obj.error);
+  }
   // [2026-12-20] friends and messages: signed in only
   if (p0.startsWith("/api/social/")) {
     if (!me) return fail(401, "Sign in to your D&K account first.");
@@ -1208,6 +1219,13 @@ async function handle(req, res) {
   if (req.method !== "POST") return fail(404, "Not found.");
   const b = await body(req, p0 === "/api/maze/done" ? 1600000 : p0 === "/api/dash/rec" ? REC_MAX * 1.4 + 4096 : p0 === "/api/save" ? SAVE_MAX + 4096 : 4096); // (a level's steps can be long)
 
+  // ---- [2026-12-21] your profile's settings, and the DASH badges the game says you earned ----
+  if (p0 === "/api/profile/settings" || p0 === "/api/dash/badges") {
+    if (!me) return fail(401, "Log in first.");
+    if (over("profset", "p" + me.id, 40, 60000)) return fail(429, "Too fast. Wait a moment.");
+    const [code, obj] = p0 === "/api/dash/badges" ? PROFILE.badges(me, b) : PROFILE.settings(me, b);
+    return code === 200 ? ok(obj) : fail(code, obj.error);
+  }
   // ---- [2026-12-09] a game hit an error in a frame (it keeps going now): to the journal,
   // and the last 50 for the admin page, to find what froze people's games ----
   if (p0 === "/api/oops") {
@@ -2412,6 +2430,11 @@ const admin = http.createServer(async (req, res) => {
   const url = new URL(req.url, "http://x");
   const b = req.method === "POST" ? await body(req) : {};
   // the party server: who a D&K key (DASH) or a username and password (its old pages) is
+  // [2026-12-21] the party server: are these two accounts friends? (for friends-only parties)
+  if (url.pathname === "/friends") {
+    const x = findPlayer(String(b.a || "")), y = findPlayer(String(b.b || ""));
+    return reply(200, { friends: !!x && !!y && !lockLeft(y) && SOCIAL.areFriends(x.id, y.id) });
+  }
   if (url.pathname === "/who" || url.pathname === "/check") {
     let p = null;
     if (url.pathname === "/who") { const k = String(b.key || ""); const id = k.length >= 20 && byKey.get(sha(k)); p = id ? DB.players.list[id] || null : null; }

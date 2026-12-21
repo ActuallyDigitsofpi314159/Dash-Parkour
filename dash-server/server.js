@@ -816,7 +816,7 @@ function partyHashes(p) {
   }
   return out;
 }
-const publicParty = (p) => ({ id: p.id, name: p.name, priv: p.priv, n: p.n, max: p.max, playing: p.playing, host: p.host });
+const publicParty = (p) => ({ id: p.id, name: p.name, priv: p.priv, ...(p.friends ? { friends: true } : {}), n: p.n, max: p.max, playing: p.playing, host: p.host });
 
 // ---------------- [v1.5] relay (TURN) for players who can't link directly ----------------
 // Players still link directly when they can; the relay is only used when that fails
@@ -1754,6 +1754,19 @@ async function handle(req, res) {
     const pp = parties.get(String(body.party || ""));
     if (!pp || appOf(pp.app) !== appOf(body.app)) return fail(res, 404, "Make or join a party first, then invite players to it.");
     if (!who && !inParty(pp, bdev)) return fail(res, 403, "You can only invite players to a party you are in.");
+    // [2026-12-21] a pass to send a D&K friend (the game sends it to them through the scores
+    // server, which checks they are friends): the same 2-minute, one-party pass
+    if (body.friend) {
+      const key = "f:" + devHash(bdev), made = (pinvSent.get(key) || []).filter((t) => Date.now() - t < 60000);
+      if (made.length >= 20) return fail(res, 429, "That's a lot of invites. Wait a minute.");
+      made.push(Date.now());
+      pinvSent.set(key, made);
+      if (!pp.pinv) pp.pinv = new Map();
+      for (const [tk, until] of pp.pinv) if (Date.now() > until) pp.pinv.delete(tk);
+      const pass = id(12);
+      pp.pinv.set(pass, Date.now() + PINV_MS);
+      return send(res, 200, { ok: true, token: pass });
+    }
     const from = devHash(bdev);
     const to = pidToDev.get(String(body.to || ""));
     const target = to && online.get(to);
@@ -2097,12 +2110,17 @@ async function handle(req, res) {
     use.made.push(Date.now());
     const name = clean(body.name, 24);
     if (!name) return fail(res, 400, "Give your party a name.");
-    const priv = !!body.priv;
-    const pass = String(body.pass || "").slice(0, 24);
-    if (priv && !pass) return fail(res, 400, "A private party needs a passcode.");
+    // [2026-12-21] friends-only instead of a passcode: only the host's friends can join (or someone
+    // invited by a player in it). Games from before still make passcode parties
+    const friends = !!body.friends;
+    const priv = friends || !!body.priv;
+    const pass = friends ? "" : String(body.pass || "").slice(0, 24);
+    if (priv && !friends && !pass) return fail(res, 400, "A private party needs a passcode.");
+    if (friends && !hacct) return fail(res, 503, "Couldn't check your account just now. Try again, or make a public party.");
     const max = Math.max(2, Math.min(MAX_PLAYERS, Math.round(Number(body.max) || 4)));
     const p = { id: id(6), token: id(18), name, priv, salt: id(9), pass: "", max, n: 1, playing: false, host: clean(body.host, 16) || "Host", hostIp: ip, hostDev: bdev, hostAdmin, roster: [], kicks: [], hostAcct: hacct || "", made: Date.now(), beat: Date.now(), app: appOf(body.app) };
-    p.pass = priv ? hashPass(p.salt, pass) : "";
+    p.pass = priv && !friends ? hashPass(p.salt, pass) : "";
+    if (friends) p.friends = true;
     newHistory(p, ip);
     parties.set(p.id, p);
     stats.made++;
@@ -2189,7 +2207,15 @@ async function handle(req, res) {
     if (!invited && invTok && p.pinv && p.pinv.has(invTok) && Date.now() < p.pinv.get(invTok)) {
       invited = true;
     }
-    if (p.priv && !invited && !sameText(hashPass(p.salt, String(body.pass || "").slice(0, 24)), p.pass)) {
+    if (p.friends && !invited) {
+      // (the scores server says who is friends with whom; no answer: not let in)
+      const f = jacct && p.hostAcct ? await scoresAsk("/friends", { a: p.hostAcct, b: jacct }) : null;
+      if (!f || !f.friends) {
+        hEvent(p, "notfriend", jname);
+        return fail(res, 403, f ? "Only the host's friends can join this party." : "Couldn't check that you're friends with the host. Try again.", { friendsOnly: true });
+      }
+      if (parties.get(p.id) !== p) return fail(res, 404, "That party has closed.");
+    } else if (p.priv && !invited && !sameText(hashPass(p.salt, String(body.pass || "").slice(0, 24)), p.pass)) {
       p.hist.wrongPass++;
       hEvent(p, "wrongpass", jname);
       return fail(res, 403, "Wrong passcode.");
