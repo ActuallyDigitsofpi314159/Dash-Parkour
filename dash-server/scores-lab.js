@@ -425,7 +425,7 @@ function open(opts) {
   const contestPhase = (k) => (k.done ? "finished" : contestOpen(k) ? "signup" : "active");
   const CONTEST_TEAMS_MAX = 20, CONTEST_TEAM_SIZE_MAX = 20, CONTEST_MAX_GOING = 3, CONTEST_UPDATES_MAX = 50, CONTEST_BRACKET_MAX = 3000, CONTEST_REWARD_MAX = 500;
   // who hears a contest's updates: the people who entered and the ones who follow it, except the ones who stopped
-  const followers = (k) => [...new Set([...k.entries.map((e) => e.by), ...(k.subs || [])])].filter((x) => !(k.muted || []).includes(x));
+  const followers = (k) => [...new Set([...k.entries.map((e) => e.by), ...(k.signups || []), ...(k.subs || [])])].filter((x) => !(k.muted || []).includes(x));
   const following = (k, id) => followers(k).includes(id);
   const teamOf = (k, id) => (k.teams || []).find((t) => t.members.includes(id));
   function contestView(k, me, nameOf, full) {
@@ -434,6 +434,13 @@ function open(opts) {
     const out = { id: k.id, title: k.title, description: k.desc, by: who(k.by, nameOf, k.name), at: k.at, ends: k.ends || 0, open: contestOpen(k), ...(k.closed ? { closed: true } : {}), entries: live.length, ...(mine ? { mine: mine.pid, ...(mine.team ? { myTeam: mine.team } : {}) } : {}), ...(k.mode === "set" && me && teamOf(k, me.id) ? { myTeam: teamOf(k, me.id).name, assigned: true } : {}),
       phase: contestPhase(k), mode: k.mode || "solo", scoring: k.fmt || "score", ...(k.reward ? { reward: k.reward } : {}), ...(ckOk(k) ? {} : { status: k.st }),
       ...(me && k.by === me.id ? { own: true } : {}) };
+    // [2026-12-21] set teams: people sign up first (by name), and are put on teams afterwards
+    if (k.mode === "set") {
+      const up = (k.signups || []).filter((x) => nameOf(x));
+      out.signups = up.length;
+      if (me && up.includes(me.id)) out.signedUp = true;
+      if (full) out.people = up.map((x) => ({ id: x, name: nameOf(x) }));
+    }
     if (!full && k.done) out.podium = (k.winners || []).filter((pid) => live.some((e) => e.pid === pid)).slice(0, 3).map((pid) => ({ title: I.programs[pid].title, author: who(I.programs[pid].by, nameOf, I.programs[pid].name) }));
     if (full) {
       out.updates = (k.updates || []).slice().reverse().map((u) => ({ id: u.id, text: u.x, at: u.at }));
@@ -510,7 +517,6 @@ function open(opts) {
         teams.push({ name: tname, members });
       }
     }
-    if (mode === "set" && !teams.length) return { error: "Add at least one team (a name, then who is on it)." };
     return { title, desc, ends: Math.floor(ends || 0), program, mode, fmt, reward, teams };
   }
 
@@ -1132,7 +1138,9 @@ function open(opts) {
       if (c === "/contest/enter") {
         if (!k || !(ckOk(k) || staff || k.by === me.id)) return fail(404, "That contest is gone.", { gone: true });
         if (!ckOk(k) && !b.out) return fail(403, "This contest isn't public yet: a moderator checks it first.");
-        if (!contestOpen(k)) return fail(403, "This contest is closed.", { closed: true });
+        // (set teams: someone on a team can still enter after sign-up closes, until it's finished)
+        const onTeam = k.mode === "set" && teamOf(k, me.id);
+        if (!contestOpen(k) && !(onTeam && !k.done)) return fail(403, "This contest is closed.", { closed: true });
         if ((k.removed || []).includes(me.id) && !b.out) return fail(403, "The person running this contest took you out of it.");
         if (over("labcontest", pkey, LIMITS.contestHour, 3600000)) return fail(429, "Too fast. Wait a few minutes.");
         const before = k.entries.find((e) => e.by === me.id);
@@ -1145,7 +1153,7 @@ function open(opts) {
           let team = "";
           if (k.mode === "set") {
             const mine = teamOf(k, me.id);
-            if (!mine) return fail(403, "You aren't on a team in this contest: the person running it sets who is on each team.");
+            if (!mine) return fail(403, "Sign up first. Once the person running this contest puts you on a team, you can enter a program.");
             team = mine.name;
           } else if (k.mode === "team") {
             team = F.clean(oneLine(b.team !== undefined ? b.team : before && before.team), mentionOk).slice(0, 40);
@@ -1156,6 +1164,32 @@ function open(opts) {
         }
         K[k.id] = { ...k, entries };
         saveK();
+        return ok({ contest: contestView(K[k.id], me, nameOf, true) });
+      }
+      // [2026-12-21] set teams: put your name down (or take it off): { id, on }
+      if (c === "/contest/signup") {
+        if (!k || !(ckOk(k) || staff || k.by === me.id)) return fail(404, "That contest is gone.", { gone: true });
+        if (k.mode !== "set") return fail(400, "This contest has no sign-up list: enter a program instead.");
+        const was = (k.signups || []).includes(me.id);
+        const next = { ...k, signups: (k.signups || []).filter((x) => x !== me.id) };
+        if (b.on) {
+          if (!ckOk(k)) return fail(403, "This contest isn't public yet: a moderator checks it first.");
+          if (!contestOpen(k)) return fail(403, "Sign-up is closed.", { closed: true });
+          if ((k.removed || []).includes(me.id)) return fail(403, "The person running this contest took you out of it.");
+          if (next.signups.length >= CONTEST_TEAMS_MAX * CONTEST_TEAM_SIZE_MAX) return fail(400, "That contest is full.");
+          next.signups.push(me.id);
+        } else {
+          // (leaving also takes you off your team and takes your entry out)
+          if (k.done) return fail(403, "This contest is over.", { closed: true });
+          if (k.teams) next.teams = k.teams.map((t) => ({ ...t, members: t.members.filter((x) => x !== me.id) }));
+          const gone = k.entries.filter((e) => e.by === me.id).map((e) => e.pid);
+          next.entries = k.entries.filter((e) => e.by !== me.id);
+          next.winners = (k.winners || []).filter((pid) => !gone.includes(pid));
+        }
+        if (over("labcsign", pkey, 30, 3600000)) return fail(429, "Too fast. Wait a few minutes.");
+        K[k.id] = next;
+        saveK();
+        if (b.on && !was && me.id !== k.by) noteTo(k.by, { k: "contest", by: me.id, name: me.name, con: k.id, ct: k.title, x: "signed up for" });
         return ok({ contest: contestView(K[k.id], me, nameOf, true) });
       }
       // [2026-12-19] anyone can post one; a moderator checks it before it's public (staff's go straight up)
@@ -1175,7 +1209,7 @@ function open(opts) {
       if (c === "/contest/subscribe") {
         if (!k || !ckOk(k) && !staff && k.by !== me.id) return fail(404, "That contest is gone.", { gone: true });
         if (over("labcsub", pkey, 60, 3600000)) return fail(429, "Too fast. Wait a few minutes.");
-        const entered = k.entries.some((e) => e.by === me.id);
+        const entered = k.entries.some((e) => e.by === me.id) || (k.signups || []).includes(me.id);
         let subs = (k.subs || []).filter((x) => x !== me.id), muted = (k.muted || []).filter((x) => x !== me.id);
         if (b.on) { if (!entered) subs.push(me.id); } else if (entered) muted.push(me.id);
         if (subs.length > 5000) return fail(400, "That contest has all the followers it can have.");
@@ -1194,13 +1228,20 @@ function open(opts) {
         if (t.error) return fail(400, t.error);
         const next = { ...k, title: t.title, desc: t.desc, ends: t.ends, mode: t.mode, fmt: t.fmt, closed: b.closed === undefined ? k.closed : !!b.closed };
         if (t.reward) next.reward = t.reward; else delete next.reward;
-        if (t.teams.length) { next.teams = t.teams; next.entries = k.entries.map((e) => { const tm = teamOf(next, e.by); return tm ? { ...e, team: tm.name } : e; }); } else delete next.teams;
+        if (t.teams.length) next.teams = t.teams; else delete next.teams;
+        // (set teams: every entry carries the team its owner is on now)
+        if (t.mode === "set") next.entries = k.entries.map((e) => { const tm = teamOf(next, e.by); const { team, ...rest } = e; return tm ? { ...rest, team: tm.name } : rest; });
         if (t.program) next.program = t.program; else delete next.program;
         // the person running it changing the words of a public contest sends it back to a moderator
         if (!staff && ckOk(k) && (t.title !== k.title || t.desc !== k.desc || (t.reward || "") !== (k.reward || "") || (t.program || "") !== (k.program || ""))) next.st = "pending";
         if (!staff && k.st === "rejected") next.st = "pending";
         K[k.id] = next;
         saveK();
+        // (tell the people who were just put on a team)
+        if (ckOk(next)) for (const t2 of next.teams || []) for (const uid of t2.members) {
+          const before = teamOf(k, uid);
+          if (uid !== me.id && nameOf(uid) && (!before || before.name !== t2.name)) noteTo(uid, { k: "contest", by: me.id, name: me.name, con: k.id, ct: k.title, x: "put you on team " + t2.name + " in" });
+        }
         return ok({ contest: contestView(K[k.id], me, nameOf, true) });
       }
       // the winners, in order: { id, winners: [programId...] } (entries only)
@@ -1235,7 +1276,8 @@ function open(opts) {
         }
         const e = k.entries.find((x) => x.pid === String(b.pid || ""));
         if (!e) return fail(404, "That entry is gone.");
-        K[k.id] = { ...k, entries: k.entries.filter((x) => x !== e), winners: (k.winners || []).filter((x) => x !== e.pid), removed: [...new Set([...(k.removed || []), e.by])].slice(-500) };
+        K[k.id] = { ...k, entries: k.entries.filter((x) => x !== e), winners: (k.winners || []).filter((x) => x !== e.pid), removed: [...new Set([...(k.removed || []), e.by])].slice(-500),
+          ...(k.signups ? { signups: k.signups.filter((x) => x !== e.by) } : {}), ...(k.teams ? { teams: k.teams.map((t) => ({ ...t, members: t.members.filter((x) => x !== e.by) })) } : {}) };
         saveK();
         noteTo(e.by, { k: "contest", by: me.id, name: me.name, con: k.id, ct: k.title, x: "took you out of" });
         log("CODE LAB: contest", k.id, "entry", e.pid, "removed by", me.name);
