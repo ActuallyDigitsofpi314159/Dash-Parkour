@@ -1508,3 +1508,18 @@ test("comment votes: a player has one; Digits and Kineto (devs) add as many as t
   assert.strictEqual((await call("/api/lab/vote", { id: p.id, on: true }, k)).code, 200);
   assert.strictEqual((await call("/api/lab/vote", { id: p.id, on: true }, k)).j.votes, 1, "still one");
 });
+
+test("tags and languages: #words in a description are tags; the lists and search can be narrowed by tag and language", async () => {
+  const k = await named("Lab_Tagger");
+  const a = (await make(k, { title: "Zebra hop", description: "A #Games one. Also #retro-fun, colour #ff8800 and a link https://x.test/#top" })).j.program;
+  const b = (await make(k, { title: "Zebra text", format: "py", files: { py: "print(1)\n" }, description: "#games" })).j.program;
+  assert.deepStrictEqual(a.tags, ["games", "retro-fun"]);
+  const ids = async (q) => (await call("/api/lab/" + q)).j.programs.map((p) => p.id);
+  const only = async (q) => (await ids(q)).filter((x) => x === a.id || x === b.id).sort();
+  assert.deepStrictEqual(await only("search?q=zebra"), [a.id, b.id].sort());
+  assert.deepStrictEqual(await only("search?q=zebra&tag=retro-fun"), [a.id]);
+  assert.deepStrictEqual(await only("search?q=zebra&tag=%23games"), [a.id, b.id].sort());
+  assert.deepStrictEqual(await only("search?q=zebra&f=py"), [b.id]);
+  assert.deepStrictEqual(await only("search?q=zebra&f=pjs,py,nonsense"), [a.id, b.id].sort());
+  assert.deepStrictEqual(await ids("list?sort=recent&tag=nothing-has-this"), []);
+});

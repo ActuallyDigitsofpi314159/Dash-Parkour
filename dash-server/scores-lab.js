@@ -690,7 +690,7 @@ function open(opts) {
   function view(m, files, me, nameOf) {
     const C = cfOf(m.id);
     return {
-      id: m.id, format: m.format, title: m.title, description: m.desc,
+      id: m.id, format: m.format, title: m.title, description: m.desc, ...(tagsOf(m.desc).length ? { tags: tagsOf(m.desc) } : {}),
       author: who(m.by, nameOf, m.name),
       at: m.at, up: m.up, v: m.v, hidden: !!(m.hidden || m.mod), ...(m.mod ? { modHidden: true } : {}),
       ...(m.canvas ? { canvas: m.canvas } : {}), ...(m.th ? { thumb: m.th } : {}),
@@ -705,8 +705,27 @@ function open(opts) {
       ...(files ? { files: withHeaders(files, m.copy) } : {})
     };
   }
+  // [2026-12-21] tags: the #words in a program's description (up to 8). A colour like #ff8800 isn't one.
+  function tagsOf(desc) {
+    const out = [], re = /(?:^|[\s(\[,.!?:;])#([a-z0-9][a-z0-9_-]{1,23})(?![a-z0-9_-])/gi;
+    let m;
+    while (out.length < 8 && (m = re.exec(String(desc || "")))) {
+      const t = m[1].toLowerCase();
+      if (!/[a-z]/.test(t) || (/^(?:[0-9a-f]{6}|[0-9a-f]{8})$/.test(t) && /[0-9]/.test(t)) || out.includes(t)) continue;
+      out.push(t);
+    }
+    return out;
+  }
+  // [2026-12-21] a list narrowed: ?tag=games (every program in it has that tag), ?f=p5,py (only those languages)
+  function narrowed(arr, url) {
+    const tag = String(url.searchParams.get("tag") || "").replace(/^#/, "").toLowerCase().slice(0, 24);
+    const langs = String(url.searchParams.get("f") || "").split(",").filter((f) => FORMATS[f]);
+    if (tag) arr = arr.filter((m) => tagsOf(m.desc).includes(tag));
+    if (langs.length) arr = arr.filter((m) => langs.includes(m.format));
+    return arr;
+  }
   // a program in a list
-  const card = (m, nameOf) => ({ id: m.id, format: m.format, title: m.title, author: who(m.by, nameOf, m.name), at: m.at, up: m.up, votes: m.votes || 0, ...(m.th ? { thumb: m.th } : {}), ...(m.parent ? { spinoff: true } : {}), ...(m.hidden || m.mod ? { hidden: true } : {}) });
+  const card = (m, nameOf) => ({ id: m.id, format: m.format, title: m.title, author: who(m.by, nameOf, m.name), at: m.at, up: m.up, votes: m.votes || 0, ...(tagsOf(m.desc).length ? { tags: tagsOf(m.desc) } : {}), ...(m.th ? { thumb: m.th } : {}), ...(m.parent ? { spinoff: true } : {}), ...(m.hidden || m.mod ? { hidden: true } : {}) });
   // in the lists: not hidden (by its owner or a moderator), and its account is still there
   const listed = (m, nameOf) => !m.hidden && !m.mod && !!nameOf(m.by);
   // [2026-12-18] documentation: the entries, and the programs people send for them (scores-lab-docs.js)
@@ -926,14 +945,14 @@ function open(opts) {
       if (c === "/list") {
         const sort = String(url.searchParams.get("sort") || "hot");
         if (!["recent", "votes", "hot"].includes(sort)) return fail(400, "Recent, Votes or Hot.");
-        return ok({ sort, ...page(sorted(sort, nameOf), url, nameOf) });
+        return ok({ sort, ...page(narrowed(sorted(sort, nameOf), url), url, nameOf) });
       }
       // ---- search: ?q= ----
       if (c === "/search") {
         if (over("labfind", ctx.ip, 40, 10000)) return fail(429, "Too many searches. Slow down a little.");
         const q = oneLine(url.searchParams.get("q")).slice(0, 60);
         if (!q) return ok({ q, programs: [], page: 0, more: false });
-        return ok({ q, ...page(search(q, nameOf, url.searchParams.get("in") === "author"), url, nameOf) });
+        return ok({ q, ...page(narrowed(search(q, nameOf, url.searchParams.get("in") === "author"), url), url, nameOf) });
       }
       // ---- a creator's programs, hidden ones too (?id= their account number). A moderator's
       // hide: only the creator sees those. An account that's gone: nothing. ----

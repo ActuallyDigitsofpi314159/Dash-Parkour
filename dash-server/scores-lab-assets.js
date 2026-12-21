@@ -18,7 +18,9 @@ const FREE_LINK = /^(?:[a-z0-9-]+\.)*(?:digitsandkineto\.com|khanacademy\.org|gi
 const FREE_CODE = /^(?:cdn\.jsdelivr\.net|fonts\.googleapis\.com|fonts\.gstatic\.com|[a-z0-9-]+\.github\.io)$/;
 // [2026-12-20] what needs no check: Google Fonts, whatever names it; scripts and styles from FREE_CODE; links to FREE_LINK or FREE_CODE
 const FONTS = /^fonts\.(?:googleapis|gstatic)\.com$/;
-const isFree = (h, kind) => FONTS.test(h) || (kind === "link" ? FREE_LINK.test(h) || FREE_CODE.test(h) : (kind === "script" || kind === "style") && FREE_CODE.test(h));
+// [2026-12-21] NASA's own sites: pictures, sounds, videos and links (the runner's policy lists them too)
+const NASA = /^(?:[a-z0-9-]+\.)*nasa\.gov$/;
+const isFree = (h, kind) => FONTS.test(h) || (NASA.test(h) && kind !== "script" && kind !== "style") || (kind === "link" ? FREE_LINK.test(h) || FREE_CODE.test(h) : (kind === "script" || kind === "style") && FREE_CODE.test(h));
 
 function open(o) {
   const { dir, now, log } = o;
