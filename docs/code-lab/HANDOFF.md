@@ -637,7 +637,8 @@ The scores server's default allowed origins include:
 
 - `https://digitsandkineto.com`
 - `https://www.digitsandkineto.com`
-- `https://math.digitsandkineto.com`
+- `https://learn.digitsandkineto.com`
+- `https://math.digitsandkineto.com` (the old address of the same copy, still allowed)
 
 Localhost and 127.0.0.1 origins are also permitted for development.
 
