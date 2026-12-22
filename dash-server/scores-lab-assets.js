@@ -11,7 +11,7 @@ const fs = require("fs");
 const path = require("path");
 const zlib = require("zlib");
 
-const KINDS = { image: "picture", media: "sound or video", script: "script", style: "stylesheet", link: "link" };
+const KINDS = { image: "picture", media: "sound or video", script: "script", style: "stylesheet", link: "link", game: "game (a Godot or Unity web export)" };
 const URL_MAX = 300, WAIT_MAX = 400, PER_PROGRAM = 30, KEPT = 3000;
 // links that need no check (and what the policy already allows for scripts and styles)
 const FREE_LINK = /^(?:[a-z0-9-]+\.)*(?:digitsandkineto\.com|khanacademy\.org|github\.com)$/;
@@ -20,7 +20,7 @@ const FREE_CODE = /^(?:cdn\.jsdelivr\.net|fonts\.googleapis\.com|fonts\.gstatic\
 const FONTS = /^fonts\.(?:googleapis|gstatic)\.com$/;
 // [2026-12-21] NASA's own sites: pictures, sounds, videos and links (the runner's policy lists them too)
 const NASA = /^(?:[a-z0-9-]+\.)*nasa\.gov$/;
-const isFree = (h, kind) => FONTS.test(h) || (NASA.test(h) && kind !== "script" && kind !== "style") || (kind === "link" ? FREE_LINK.test(h) || FREE_CODE.test(h) : (kind === "script" || kind === "style") && FREE_CODE.test(h));
+const isFree = (h, kind) => kind !== "game" && (FONTS.test(h) || (NASA.test(h) && kind !== "script" && kind !== "style") || (kind === "link" ? FREE_LINK.test(h) || FREE_CODE.test(h) : (kind === "script" || kind === "style") && FREE_CODE.test(h)));
 
 function open(o) {
   const { dir, now, log } = o;
@@ -51,6 +51,8 @@ function open(o) {
       if (isFree(h, kind)) return;
       if (!out.has(u)) out.set(u, kind);
     };
+    // [2026-12-21] a Godot or Unity program is one address, checked by hand like the rest (never free, whoever hosts it)
+    if (files && typeof files.web === "string" && files.web.trim()) { const g = norm(files.web); if (g) out.set(g, "game"); }
     const html = String(files && files.html || ""), css = String(files && files.css || ""), js = String(files && files.js || "");
     const tagKind = { img: "image", audio: "media", video: "media", source: "media", track: "media", script: "script", a: "link", area: "link", iframe: "link", embed: "link", object: "link", input: "image" };
     let m;

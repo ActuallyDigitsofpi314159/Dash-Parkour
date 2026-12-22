@@ -79,7 +79,11 @@ const LAB = require("./scores-lab").open({ dir: path.join(DATA_DIR, "lab"), log,
 // [2026-12-20] friends and direct messages (scores-friends.js), and each account's good leaderboard places
 const SOCIAL = require("./scores-friends").open({ dir: path.join(DATA_DIR, "social"), log, now: () => Date.now(), notify: (...a) => notifySend(...a), adminUrl: SITE.replace(/\/$/, "") + "/admin/",
   clean: (x) => require("./scores-filter").clean(x), nameOf: (id) => (DB.players.list[id] || {}).name || "", idOfName: (lc) => idOfName(lc),
-  hasEmail: (id) => !!(DB.players.list[id] || {}).email, roleOf: (id) => roleOf(DB.players.list[id]) || undefined, places: (p) => goodPlaces(p), online: (id) => PROFILE.online(id) });
+  hasEmail: (id) => !!(DB.players.list[id] || {}).email, roleOf: (id) => roleOf(DB.players.list[id]) || undefined, places: (p) => goodPlaces(p), online: (id) => PROFILE.online(id),
+  snap: (id) => { const pr = LAB.profiles()[id] || {}; return { display: pr.display || "", bio: pr.bio || "" }; } });
+// [2026-12-21] messages are thrown away after 24 hours: at the start, then every half hour
+try { SOCIAL.sweep(); } catch (e) { log("SOCIAL: sweep failed:", e.message); }
+setInterval(() => { try { SOCIAL.sweep(); } catch (e) { log("SOCIAL: sweep failed:", e.message); } }, 30 * 60000).unref();
 // the places worth showing on the account: top 10 and in the better half, on a board with 5 players
 // or more (not playtime, deaths or this week's). Someone who hasn't played gets none, and nothing is shown.
 function goodPlaces(p) {

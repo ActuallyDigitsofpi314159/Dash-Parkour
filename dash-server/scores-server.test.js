@@ -2272,6 +2272,83 @@ test("Friends and messages: requests, DMs only between friends, filtered, privat
   assert.strictEqual((await soc("/request", { name: "Pal_Ben" }, a)).code, 200);
   assert.deepStrictEqual((await soc("/me", undefined, b)).j.incoming, []);
 });
+test("Friends: messages vanish after 24 hours; group chats of friends who are all friends; a profile can be reported alone", async () => {
+  const soc = (p, body, key) => call("/api/social" + p, body, key);
+  const a = await named("Grp_Ann"), b = await named("Grp_Ben"), c = await named("Grp_Cat"), d = await named("Grp_Dee");
+  const pal = async (x, xn, y, yn) => { await soc("/request", { name: yn }, x); await soc("/accept", { name: xn }, y); };
+  await pal(a, "Grp_Ann", b, "Grp_Ben"); await pal(a, "Grp_Ann", c, "Grp_Cat"); await pal(b, "Grp_Ben", c, "Grp_Cat"); await pal(a, "Grp_Ann", d, "Grp_Dee");
+  const k = await kin();
+  clockOn();
+  try {
+    // messages last a day
+    assert.strictEqual((await soc("/dm", { name: "Grp_Ben", text: "see you soon" }, a)).code, 200);
+    assert.strictEqual((await soc("/me", undefined, b)).j.unread, 1);
+    wait(23 * 3600000);
+    assert.strictEqual((await soc("/me", undefined, b)).j.unread, 1, "still there at 23 hours");
+    wait(2 * 3600000);
+    assert.strictEqual((await soc("/me", undefined, b)).j.unread, 0, "gone, and nothing left to read");
+    assert.strictEqual((await soc("/dm?name=Grp_Ann", undefined, b)).j.msgs.length, 0);
+    assert.strictEqual((await soc("/poll", undefined, b)).j.dms.length, 0);
+
+    // a group chat: at least two friends, and they must be friends with each other
+    assert.strictEqual((await soc("/group/new", { name: "Pair", members: ["Grp_Ben"] }, a)).code, 400);
+    const odd = await soc("/group/new", { members: ["Grp_Ben", "Grp_Dee"] }, a);
+    assert.strictEqual(odd.code, 403, "Dee isn't friends with Ben");
+    const made = await soc("/group/new", { name: "The  Three", members: ["Grp_Ben", "@Grp_Cat"] }, a);
+    assert.strictEqual(made.code, 200, JSON.stringify(made.j));
+    const gid = made.j.group;
+    assert.deepStrictEqual((await soc("/me", undefined, c)).j.groups.map((g) => g.name), ["The Three"]);
+    assert.strictEqual((await soc("/group?id=" + gid, undefined, d)).code, 404, "not a member");
+    assert.strictEqual((await soc("/group/send", { id: gid, text: "hi all, mail me at someone@example.com" }, d)).code, 404);
+    assert.strictEqual((await soc("/group/send", { id: gid, text: "hi all, mail me at someone@example.com" }, a)).code, 200);
+    let m = (await soc("/me", undefined, b)).j;
+    assert.deepStrictEqual([m.unread, m.groups[0].unread], [1, 1]);
+    const news = (await soc("/poll", undefined, b)).j.dms[0];
+    assert.deepStrictEqual([news.group, news.name], [gid, "Grp_Ann"]);
+    const room = (await soc("/group?id=" + gid, undefined, b)).j;
+    assert.ok(room.msgs[0].x.includes("###") && !room.msgs[0].x.includes("example.com"), "filtered");
+    assert.deepStrictEqual([room.msgs[0].from, room.msgs[0].mine, room.members.length], ["Grp_Ann", false, 3]);
+    assert.strictEqual((await soc("/me", undefined, b)).j.unread, 0, "read");
+    // adding someone: a friend of everyone in it
+    assert.strictEqual((await soc("/group/add", { id: gid, name: "Grp_Dee" }, a)).code, 403, "Dee isn't friends with Ben and Cat");
+    await pal(b, "Grp_Ben", d, "Grp_Dee"); await pal(c, "Grp_Cat", d, "Grp_Dee");
+    const add = await soc("/group/add", { id: gid, name: "Grp_Dee" }, b);
+    assert.strictEqual(add.code, 200, "now Dee is friends with all three: " + JSON.stringify(add.j));
+    assert.strictEqual(add.j.members.length, 4);
+    // reporting one message in a group
+    assert.strictEqual((await soc("/group/report", { id: gid, msg: room.msgs[0].id, reason: "mean" }, a)).code, 400, "not your own message");
+    assert.strictEqual((await soc("/group/report", { id: gid, msg: room.msgs[0].id, reason: "mean" }, b)).code, 200);
+    const rep = (await call("/api/admin/social/reports", {}, k)).j.open.find((r) => r.group);
+    assert.deepStrictEqual([rep.by, rep.of, rep.group], ["Grp_Ben", "Grp_Ann", "The Three"]);
+    assert.strictEqual((await call("/api/admin/social/report", { id: rep.id, action: "delete" }, k)).code, 200);
+    assert.strictEqual((await soc("/group?id=" + gid, undefined, c)).j.msgs.length, 0);
+    // a block takes the other person out of it
+    await soc("/block", { name: "Grp_Cat" }, a);
+    assert.deepStrictEqual((await soc("/group?id=" + gid, undefined, a)).j.members.map((x) => x.name).sort(), ["Grp_Ann", "Grp_Ben", "Grp_Dee"]);
+    assert.strictEqual((await soc("/group?id=" + gid, undefined, c)).code, 404);
+    // leaving; with one person left it is over
+    assert.strictEqual((await soc("/group/leave", { id: gid }, b)).code, 200);
+    assert.strictEqual((await soc("/group?id=" + gid, undefined, a)).code, 200);
+    assert.strictEqual((await soc("/group/leave", { id: gid }, d)).code, 200);
+    assert.strictEqual((await soc("/group?id=" + gid, undefined, a)).code, 404);
+    // group messages last a day too
+    await soc("/unblock", { name: "Grp_Cat" }, a);
+    await pal(a, "Grp_Ann", c, "Grp_Cat");
+    const g2 = await soc("/group/new", { members: ["Grp_Ben", "Grp_Cat"] }, a);
+    assert.strictEqual(g2.code, 200, JSON.stringify(g2.j));
+    await soc("/group/send", { id: g2.j.group, text: "this will go" }, a);
+    wait(25 * 3600000);
+    assert.strictEqual((await soc("/group?id=" + g2.j.group, undefined, b)).j.msgs.length, 0);
+  } finally { clockOff(); }
+  // a profile on its own
+  assert.strictEqual((await soc("/report", { name: "Grp_Cat", profile: true, reason: "other" }, d)).code, 200);
+  assert.strictEqual((await soc("/report", { name: "Grp_Dee", profile: true }, d)).code, 400, "not yourself");
+  assert.strictEqual((await soc("/report", { name: "Nobody_Here", profile: true }, d)).code, 404);
+  const pr = (await call("/api/admin/social/reports", {}, k)).j.open.find((r) => r.profile);
+  assert.deepStrictEqual([pr.by, pr.of, pr.msgs.length], ["Grp_Dee", "Grp_Cat", 0]);
+  assert.strictEqual((await call("/api/admin/social/report", { id: pr.id, action: "delete" }, k)).code, 400, "no messages to remove");
+  assert.strictEqual((await call("/api/admin/social/report", { id: pr.id, action: "dismiss" }, k)).code, 200);
+});
 
 // ---------------- [2026-12-21] DASH's holiday event stats ----------------
 test("DASH holiday event: one per account, a device only until it signs in", async () => {

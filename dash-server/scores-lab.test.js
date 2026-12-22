@@ -768,6 +768,64 @@ test("Python programs: a # header, saved and read back, saved again without a se
   assert.strictEqual((await make(k, { format: "py", files: { js: "x" } })).code, 200, "a missing py file is empty, like the others");
 });
 
+test("Lua, C++ and C# programs: each its own comment header, saved and read back without a second header", async () => {
+  const k = await named("Poly_Maker");
+  const y = new Date().getFullYear();
+  const MIT = "Released under the MIT license: https://opensource.org/licenses/MIT";
+  const kinds = {
+    lua: { code: 'print("hi")\n', head: "-- Copyright (c) " + y + " Poly_Maker\n-- " + MIT + "\n" },
+    cpp: { code: "int main() { return 0; }\n", head: "/*\n * Copyright (c) " + y + " Poly_Maker\n * " + MIT + "\n */\n" },
+    cs: { code: "class P { static void Main() {} }\n", head: "/*\n * Copyright (c) " + y + " Poly_Maker\n * " + MIT + "\n */\n" }
+  };
+  for (const [fmt, v] of Object.entries(kinds)) {
+    const r = await make(k, { format: fmt, files: { [fmt]: v.code } });
+    assert.strictEqual(r.code, 200, fmt + " " + JSON.stringify(r.j));
+    const p = r.j.program;
+    assert.strictEqual(p.format, fmt);
+    assert.strictEqual(p.files[fmt], v.head + v.code);
+    assert.strictEqual(p.size, Buffer.byteLength(v.code), "the header doesn't count");
+    const again = await save(k, { id: p.id, v: p.v, files: { [fmt]: p.files[fmt] + "// more\n" } });
+    assert.strictEqual(again.code, 200, fmt + " " + JSON.stringify(again.j));
+    const f = (await get(p.id, k)).j.program.files[fmt];
+    assert.strictEqual((f.match(/Copyright/g) || []).length, 1, fmt + ": one header");
+  }
+  assert.strictEqual((await make(k, { format: "basic", files: { basic: "x" } })).code, 400, "not a language here");
+  // the list can be narrowed to them
+  const lua = await whole("/api/lab/list?sort=recent&f=lua");
+  assert.ok(lua.length >= 1 && lua.every((x) => x.format === "lua"));
+});
+
+test("Godot and Unity programs: one GitHub Pages address, checked by hand before it is approved", async () => {
+  const k = await named("Embed_Maker"), kin_ = await kin();
+  const URL1 = "https://embedmaker.github.io/my-game/";
+  for (const fmt of ["godot", "unity"]) {
+    const r = await make(k, { format: fmt, files: { web: "  " + URL1 + "?x=1#top  " } });
+    assert.strictEqual(r.code, 200, fmt + " " + JSON.stringify(r.j));
+    assert.strictEqual(r.j.program.files.web, URL1, "no header, no ?query or #part");
+    assert.strictEqual(r.j.program.format, fmt);
+  }
+  const first = (await make(k, { format: "godot", files: { web: URL1 } })).j;
+  assert.deepStrictEqual(first.assets.map((x) => [x.url, x.kind, x.state]), [[URL1, "game", "wait"]], "waits for a moderator");
+  assert.ok(!(await call("/api/lab/assets", undefined, k)).j.ok.some((x) => x.u === URL1));
+  assert.strictEqual((await call("/api/admin/lab/asset", { url: URL1, state: "ok" }, kin_)).code, 200);
+  const ok = (await call("/api/lab/assets", undefined, k)).j.ok;
+  assert.ok(ok.some((x) => x.u === URL1 && x.k === "game"), "approved: the runner may load it");
+  // a blank one is fine while it is being made; anything else that isn't a github.io page is not
+  assert.strictEqual((await make(k, { format: "unity", files: { web: "" } })).code, 200);
+  const { pagesUrl } = require("./scores-lab");
+  for (const bad of ["http://embedmaker.github.io/g/", "https://example.com/game/", "https://embedmaker.github.io:8443/g/", "https://user:pw@embedmaker.github.io/g/", "https://github.io/g/", "javascript:alert(1)", "https://a.github.io.evil.com/g/", "https://embedmaker.github.io/a b/", "https://pages.github.io/x/"]) assert.strictEqual(pagesUrl(bad), "", bad);
+  assert.strictEqual(pagesUrl("https://Some-One.github.io/a/b.html?q#z"), "https://some-one.github.io/a/b.html");
+  assert.strictEqual((await make(await named("Embed_Bad"), { format: "godot", files: { web: "https://example.com/game/" } })).code, 400, "a made-up address is turned down by the server");
+  // the address can be changed with a save: the new one waits
+  const p = (await make(k, { format: "unity", files: { web: URL1 } })).j.program;
+  const URL2 = "https://embedmaker.github.io/other/index.html";
+  const sv = await save(k, { id: p.id, v: p.v, files: { web: URL2 } });
+  assert.strictEqual(sv.code, 200, JSON.stringify(sv.j));
+  assert.deepStrictEqual(sv.j.assets.map((x) => x.url), [URL2]);
+  // (decided, so nothing is left waiting for the other tests)
+  for (const u of [URL1, URL2]) assert.strictEqual((await call("/api/admin/lab/asset", { url: u, state: "no" }, kin_)).code, 200);
+});
+
 test("thumbnails: a JPEG of up to 250 x 250 with a save, served as an image", async () => {
   const k = await named("Thumb_Maker");
   const p = (await make(k, { thumb: dataUrl(jpeg(250, 250)) })).j.program;

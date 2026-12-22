@@ -50,8 +50,21 @@ const F = require("./scores-filter");
 const OT = require("./scores-ot"); // ([2026-12-17] live editing: merging edits made at the same time)
 
 // the formats and their files
-const FORMATS = { pjs: ["js"], p5: ["js"], html: ["html", "css", "js"], py: ["py"] }; // ([2026-12-19] py: Python, run in the browser by Pyodide)
-const FORMAT_NAMES = { pjs: "ProcessingJS", p5: "p5.js", html: "HTML", py: "Python" };
+// ([2026-12-19] py: Python, run in the browser by Pyodide. [2026-12-21] lua, cpp and cs: Lua, C++ and C#, each run in the browser
+// by an engine in WebAssembly, in a runner of their own: runner-text.html)
+const FORMATS = { pjs: ["js"], p5: ["js"], html: ["html", "css", "js"], py: ["py"], lua: ["lua"], cpp: ["cpp"], cs: ["cs"], godot: ["web"], unity: ["web"] };
+const FORMAT_NAMES = { pjs: "ProcessingJS", p5: "p5.js", html: "HTML", py: "Python", lua: "Lua", cpp: "C++", cs: "C#", godot: "Godot", unity: "Unity" };
+// [2026-12-21] Godot and Unity programs are a web export hosted on the maker's own GitHub Pages: the one file, "web", is its address
+const EMBED = { godot: true, unity: true };
+const PAGES_HOST = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.github\.io$/;
+// the address as it is kept (https, a github.io site, no port, login, ?query or #part), or "" if it isn't one
+function pagesUrl(s) {
+  s = String(s || "").trim();
+  if (s.length > 300 || /[\s"'<>`\\;,|]/.test(s) || !/^https:\/\//i.test(s)) return "";
+  let u; try { u = new URL(s); } catch (e) { return ""; }
+  if (u.protocol !== "https:" || u.username || u.password || u.port || !PAGES_HOST.test(u.hostname) || u.hostname === "pages.github.io") return "";
+  return u.origin + u.pathname;
+}
 const SRC_MAX = 1024 * 1024; // the source as typed (bytes)
 // (a request carries the source as JSON, which can be up to about twice as long: quotes and
 // new lines become two characters)
@@ -130,8 +143,10 @@ function newId(taken, n = 12) {
 // its parent's and adds its own). In the file's own comments: <!-- --> for HTML, /* */ for
 // the rest. (Names are letters, numbers and _: they can't end a comment.)
 function header(kind, copy) {
+  if (kind === "web") return ""; // (an address, not code)
   const lines = copy.map((c) => "Copyright (c) " + c.y + " " + c.n).concat(MIT);
   if (kind === "py") return lines.map((l) => "# " + l).join("\n") + "\n"; // (Python's comments)
+  if (kind === "lua") return lines.map((l) => "-- " + l).join("\n") + "\n"; // (Lua's)
   return kind === "html" ? "<!--\n" + lines.map((l) => "  " + l).join("\n") + "\n-->\n" : "/*\n" + lines.map((l) => " * " + l).join("\n") + "\n */\n";
 }
 // a file as it comes back from the editor: the header taken off (also with Windows line ends)
@@ -147,10 +162,11 @@ function stripHeader(kind, s, copy) {
 // comment of nothing but "Copyright (c) YEAR NAME" lines and our MIT line counts.
 const OWN_LINE = /^Copyright \(c\) \d{4} \w+$/;
 function stripAnyHeaders(kind, s) {
+  if (kind === "web") return s;
   for (let n = 0; n < 12; n++) {
-    const m = kind === "html" ? /^\s*<!--([\s\S]*?)-->[ \t]*(?:\r?\n)?/.exec(s) : kind === "py" ? /^\s*((?:#[^\n]*(?:\n|$))+)/.exec(s) : /^\s*\/\*([\s\S]*?)\*\/[ \t]*(?:\r?\n)?/.exec(s);
+    const m = kind === "html" ? /^\s*<!--([\s\S]*?)-->[ \t]*(?:\r?\n)?/.exec(s) : kind === "py" ? /^\s*((?:#[^\n]*(?:\n|$))+)/.exec(s) : kind === "lua" ? /^\s*((?:--[^\n]*(?:\n|$))+)/.exec(s) : /^\s*\/\*([\s\S]*?)\*\/[ \t]*(?:\r?\n)?/.exec(s);
     if (!m) return s;
-    const lines = m[1].split(/\r?\n/).map((l) => (kind === "py" ? l.replace(/^\s*#\s?/, "") : l.replace(/^\s*\*?\s?/, "")).trim()).filter(Boolean);
+    const lines = m[1].split(/\r?\n/).map((l) => (kind === "py" ? l.replace(/^\s*#\s?/, "") : kind === "lua" ? l.replace(/^\s*--\s?/, "") : l.replace(/^\s*\*?\s?/, "")).trim()).filter(Boolean);
     if (!lines.includes(MIT) || !lines.every((l) => l === MIT || OWN_LINE.test(l))) return s;
     s = s.slice(m[0].length);
   }
@@ -175,6 +191,10 @@ function filesIn(fmt, given, ...copies) {
     if (typeof v !== "string") return { error: "The program's code is missing." };
     for (const c of copies) v = stripHeader(k, v, c);
     v = stripAnyHeaders(k, v);
+    if (EMBED[fmt]) { // (blank is fine while it is being made)
+      v = String(v).trim();
+      if (v && !(v = pagesUrl(v))) return { error: "The address has to be your GitHub Pages site, like https://yourname.github.io/yourgame/ (https, and no port, ? or #)." };
+    }
     files[k] = v;
     size += Buffer.byteLength(v, "utf8");
   }
@@ -1094,7 +1114,7 @@ function open(opts) {
       if (!free && (over("labmake", pkey, LIMITS.createHour, 3600000) || ipOver("labmakeip", IP_LIMITS.createHour, 3600000))) return fail(429, scriptText(me.id) || "That's a lot of new programs. Wait a while.");
       if (!roomLeft()) return fail(507, FULL_TEXT, { noRoom: true });
       const fmt = parent ? parent.format : String(b.format || "");
-      if (!FORMATS[fmt]) return fail(400, "Pick ProcessingJS, p5.js, HTML or Python.");
+      if (!FORMATS[fmt]) return fail(400, "Pick a language: " + Object.values(FORMAT_NAMES).join(", ") + ".");
       const t = textsIn(parent && b.title === undefined ? { ...b, title: parent.title } : b, null);
       if (t.error) return fail(400, t.error);
       const cv = canvasIn(fmt, b.canvas, parent ? parent.canvas : undefined);
@@ -1127,7 +1147,7 @@ function open(opts) {
       I.days[me.id] = [dayKey(at), madeToday(me.id) + 1];
       if (free) addBytes(me.id, size + (th.buf ? th.buf.length : 0));
       log("CODE LAB: made", id, FORMAT_NAMES[fmt], parent ? "(a spin-off of " + parent.id + ")" : "", "by", me.name, size + " bytes");
-      const waitA = fmt === "html" ? ASSETS.scan(files, me, id) : [];
+      const waitA = fmt === "html" || EMBED[fmt] ? ASSETS.scan(files, me, id) : [];
       return ok({ program: view(meta, files, me, nameOf), ...(waitA.length ? { assets: waitA } : {}) });
     }
 
@@ -1786,7 +1806,7 @@ function open(opts) {
       // ([2026-12-17] the others editing it live hear it was saved, and get the new version)
       const room = rooms.get(id);
       if (room) { room.saved = { v: I.programs[id].v, by: me.name, at: now() }; room.pv++; wake(room); }
-      const waitS = m.format === "html" && filesChange ? ASSETS.scan(fi.files, me, id) : [];
+      const waitS = (m.format === "html" || EMBED[m.format]) && filesChange ? ASSETS.scan(fi.files, me, id) : [];
       return ok({ program: view(I.programs[id], null, me, nameOf), ...(waitS.length ? { assets: waitS } : {}) });
     }
 
@@ -2074,4 +2094,4 @@ function open(opts) {
   return { handle, admin, flush, load, tidy: testTidy, put: testPut, relist: () => { lists.at = 0; }, contests: () => K, index: () => I, votes: () => V, reports: () => R, fileOf, thumbOf, used: (pid) => usedBy.get(pid) || 0, profiles: () => P, notes: () => NT, bots: BOT, setLabMax: (n) => { labMax = n || LAB_MAX; } };
 }
 
-module.exports = { open, FORMATS, SRC_MAX, BODY_MAX, LIMITS, IP_LIMITS, NEW_DAYS, NEW_CREATE_DAY, NEW_ACCOUNT_MAX, ACCOUNT_MAX, REPORT_REASONS, HOT_GRAVITY, HOT_OFFSET, header, stripHeader, unpack, jpegSize, thumbIn, canvasIn };
+module.exports = { open, pagesUrl, FORMATS, SRC_MAX, BODY_MAX, LIMITS, IP_LIMITS, NEW_DAYS, NEW_CREATE_DAY, NEW_ACCOUNT_MAX, ACCOUNT_MAX, REPORT_REASONS, HOT_GRAVITY, HOT_OFFSET, header, stripHeader, unpack, jpegSize, thumbIn, canvasIn };
