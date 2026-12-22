@@ -2381,3 +2381,29 @@ test("DASH holiday event: one per account, a device only until it signs in", asy
   assert.strictEqual(h.avg, Math.round(((before.avg * before.people) + 40) / (before.people + 2) * 10) / 10);
   assert.ok("holiday" in (await adm("/stats")).j);
 });
+
+test("new accounts: 15 an hour from one address, and one IPv6 /64 counts as one address", async () => {
+  const make = (name, ip) => call("/api/name", { name, pass: PW, mode: "create" }, undefined, ip);
+  for (let i = 0; i < 15; i++) assert.strictEqual((await make("Flood_v4_" + i, "203.0.113.9")).code, 200, "account " + (i + 1));
+  assert.strictEqual((await make("Flood_v4_x", "203.0.113.9")).code, 429);
+  assert.strictEqual((await make("Other_house", "203.0.113.10")).code, 200, "someone else still can");
+  for (let i = 0; i < 15; i++) assert.strictEqual((await make("Flood_v6_" + i, "2001:db8:5:6::" + (i + 1).toString(16))).code, 200);
+  assert.strictEqual((await make("Flood_v6_x", "2001:0db8:0005:0006:ffff:1:2:3")).code, 429, "another address in the same /64");
+  assert.strictEqual((await make("Next_net", "2001:db8:5:7::1")).code, 200, "the next /64 is its own");
+});
+
+test("/block: the device can look but not do anything, its address makes no new accounts; /unblock", async () => {
+  const bad = "dev_blocked_AAAAAAAAAAA", other = "dev_innocent_BBBBBBBBBB", ip = "198.51.100.20";
+  const k = (await callDev("/api/name", { name: "Stuffer", pass: PW, mode: "create" }, bad, undefined, ip)).j.key;
+  const n = (await callDev("/api/name", { name: "Neighbour", pass: PW, mode: "create" }, other, undefined, ip)).j.key;
+  await callDev("/api/me", undefined, bad, k, ip); // (an address is noted when the account is used)
+  const done = await adm("/block", { name: "Stuffer" });
+  assert.strictEqual(done.code, 200);
+  assert.strictEqual(done.j.devices, 1);
+  assert.strictEqual(done.j.addresses, 1);
+  assert.strictEqual((await callDev("/api/save", { game: "maze", data: "x", v: 0 }, bad, k, ip)).code, 403);
+  assert.strictEqual((await callDev("/api/name", { name: "Stuffer_2", pass: PW, mode: "create" }, "dev_fresh_CCCCCCCCCCCCC", undefined, ip)).code, 403);
+  assert.strictEqual((await callDev("/api/save", { game: "maze", data: "x", base: 0 }, other, n, ip)).code, 200, "others there carry on");
+  assert.strictEqual((await adm("/unblock", { name: "Stuffer" })).j.removed, 2);
+  assert.strictEqual((await callDev("/api/name", { name: "Stuffer_2", pass: PW, mode: "create" }, bad, undefined, ip)).code, 200);
+});

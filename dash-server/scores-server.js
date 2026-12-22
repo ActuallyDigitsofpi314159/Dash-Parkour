@@ -440,10 +440,21 @@ const OOPS = []; // [2026-12-09] the last 50 game errors (/api/oops), newest las
 // limits, holds it off for a while if it doesn't stop, and cuts the sign-in and new-account limits
 // for everyone while many are hitting limits at once (an attack)
 const GUARD = require("./scores-guard").limits(() => Date.now());
+// [2026-12-22] what an address is counted as: one IPv6 connection has a whole /64 of addresses to
+// hop between, so its first four groups count as one address (IPv4 and everything else as it is)
+function netKey(who) {
+  const m = /^(ip)?([0-9a-f]*:[0-9a-f:]*)$/i.exec(String(who));
+  if (!m || m[2] === "::1") return String(who);
+  const [h, t] = m[2].toLowerCase().split("::");
+  const head = h ? h.split(":") : [], tail = t ? t.split(":") : [];
+  const full = t === undefined ? head : head.concat(Array(Math.max(0, 8 - head.length - tail.length)).fill("0"), tail);
+  return (m[1] || "") + full.slice(0, 4).map((x) => x.replace(/^0+(?=.)/, "") || "0").join(":") + "::";
+}
 function over(kind, who, max, ms) {
+  who = netKey(who);
   const k = kind + "|" + who, t = now();
   let b = buckets.get(k);
-  if (!b || t - b.t > ms) b = { t, n: 0 };
+  if (!b || t - b.t > ms) b = { t, n: 0, ms };
   b.n++;
   buckets.set(k, b);
   const hit = b.n > GUARD.adjust(kind, who, max);
@@ -451,8 +462,40 @@ function over(kind, who, max, ms) {
   return hit;
 }
 // (only looks: true if `kind` has already had `max` within `ms`)
-function tooMany(kind, who, max, ms) { const b = buckets.get(kind + "|" + who); return !!b && now() - b.t <= ms && b.n >= max; }
-setInterval(() => { const t = now(); for (const [k, b] of buckets) if (t - b.t > 3600000) buckets.delete(k); }, 600000).unref();
+function tooMany(kind, who, max, ms) { const b = buckets.get(kind + "|" + netKey(who)); return !!b && now() - b.t <= ms && b.n >= max; }
+// (a count is kept for as long as its limit looks back: the day-long ones for a day)
+setInterval(() => { const t = now(); for (const [k, b] of buckets) if (t - b.t > b.ms) buckets.delete(k); }, 600000).unref();
+// [2026-12-22] new accounts: by address (a school shares one, and has made 8 in an hour and about
+// 35 in a day), and for the whole site, against bots spread over many addresses
+function tooManyNewAccounts(ip) {
+  if (ip === "127.0.0.1" || ip === "::1" || ip === "::ffff:127.0.0.1") return over("newname", ip, 500, 3600000); // (this computer: the tests)
+  if (over("newname", ip, 15, 3600000) || over("newnameday", ip, 60, 86400000)) return true;
+  if (/^(10\.|192\.168\.)/.test(ip)) return false; // (a home network: never what the tunnel says; the tests)
+  return over("newnameall", "all", 60, 3600000) || over("newnamealld", "all", 200, 86400000);
+}
+// [2026-12-22] blocks against someone who comes back with new accounts (/block on the admin port):
+// a blocked device (browser) can look but not do anything; a blocked address can't make accounts
+// (the others already on it keep theirs), and that one runs out, since addresses change hands
+DB.banned.devices = DB.banned.devices || {};
+DB.banned.ips = DB.banned.ips || {};
+function blocked(kind, key) { const e = key && DB.banned[kind][key]; return !!e && (!e.until || e.until > now()); }
+function blockPlayer(p, by, days) {
+  if (DEV_SHOWN[p.lc]) return null;
+  const until = now() + Math.max(1, Math.min(365, Math.floor(Number(days)) || 30)) * 86400000;
+  const devices = Object.keys(p.seen || {}), ips = [...new Set((p.ips || []).map((x) => netKey(x.ip)))];
+  for (const d of devices) DB.banned.devices[d] = { for: p.lc, at: now(), by };
+  for (const i of ips) DB.banned.ips[i] = { for: p.lc, at: now(), by, until };
+  save("banned");
+  log("BLOCKED", p.name, "devices:", devices.length, "addresses:", ips.length, "by", by || "?");
+  return { devices: devices.length, addresses: ips.length, until };
+}
+function unblockName(name, by) {
+  const lc = String(name || "").toLowerCase();
+  let n = 0;
+  for (const kind of ["devices", "ips"]) for (const [k, e] of Object.entries(DB.banned[kind])) if (e.for === lc) { delete DB.banned[kind][k]; n++; }
+  if (n) { save("banned"); log("UNBLOCKED", lc, "by", by || "?"); }
+  return n;
+}
 // (reports go after 30 days)
 setInterval(() => { const t = now(); let n = 0; for (const e of Object.values(DB.reports.list)) if (t - e.at > 30 * 86400000) { delete DB.reports.list[e.id]; n++; } if (n) save("reports"); }, 3600000).unref();
 // (bug reports go after 60 days)
@@ -1164,9 +1207,10 @@ async function handle(req, res) {
   const me = playerFor(req);
   const device = devOf(req);
   if (me) ipSeen(me, ip);
+  if (req.method === "POST" && blocked("devices", device) && !roleOf(me) && p0 !== "/api/signout" && p0 !== "/api/oops") return fail(403, "This device has been blocked. If you think that's a mistake, write to hello@digitsandkineto.com.");
   // [2026-12-18] an address or account that kept hitting limits is held off for a while (not staff)
   if (!roleOf(me)) {
-    const w = Math.max(GUARD.wait(ip), me ? GUARD.wait("p" + me.id) : 0);
+    const w = Math.max(GUARD.wait(netKey(ip)), me ? GUARD.wait("p" + me.id) : 0);
     if (w) { res.setHeader("Retry-After", String(w)); return fail(429, "Too many requests from here. Wait " + (w >= 90 ? Math.ceil(w / 60) + " minutes" : w + " seconds") + " and try again.", { wait: w }); }
   }
   // ([2026-12-15] a temp-banned or banned account: why, for the ban box)
@@ -1329,7 +1373,8 @@ async function handle(req, res) {
     if (badEmail) return fail(400, badEmail, { needEmail: true });
     // [2026-12-14] an email only from someone 13 or older, or with a parent's OK (the box ticked)
     if (email && b.age !== true) return fail(400, AGE_TEXT, { needAge: true });
-    if (over("newname", ip, 60, 3600000)) return fail(429, "Too many new accounts from here. Try again later.");
+    if (blocked("ips", netKey(ip))) return fail(403, "New accounts are switched off for this internet connection. If you need one, write to hello@digitsandkineto.com.");
+    if (tooManyNewAccounts(ip)) return fail(429, "Too many new accounts right now. Try again later.");
     const p = { id: DB.players.next++, name, lc, keys: [], pass: await hashPass(pass), email, at: now(), hide: false, dev: dev || "" };
     DB.players.list[p.id] = p;
     byName.set(lc, p.id);
@@ -2287,6 +2332,7 @@ function adminCmd(a, b, q, post, by) {
     return R(200, { ok: true, n });
   }
   if (a === "/unban") return R(200, { ok: true, was: unbanName(b.name, by) });
+  if (a === "/unblock") return R(200, { ok: true, removed: unblockName(b.name, by) });
   // [2026-12-14] deleted accounts (their 30 days), and putting one back
   if (a === "/deleted") return R(200, { deleted: Object.values(DB.deleted.list).sort((x, y) => y.at - x.at).map((e) => ({ name: e.name, at: e.at, until: e.until, by: e.by })) });
   if (a === "/undelete") {
@@ -2389,6 +2435,10 @@ function adminCmd(a, b, q, post, by) {
   if (a === "/ban") {
     const bad = banPlayer(p, by);
     return bad ? R(403, { error: bad }) : R(200, { ok: true });
+  }
+  if (a === "/block") {
+    const done = blockPlayer(p, by, b.days);
+    return done ? R(200, { ok: true, ...done }) : R(403, { error: "That's a developer: they can't be blocked." });
   }
   if (a === "/tempban") {
     const bad = tempBan(p, b.secs, by);
