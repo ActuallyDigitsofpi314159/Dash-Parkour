@@ -826,6 +826,121 @@ test("Godot and Unity programs: one GitHub Pages address, checked by hand before
   for (const u of [URL1, URL2]) assert.strictEqual((await call("/api/admin/lab/asset", { url: u, state: "no" }, kin_)).code, 200);
 });
 
+// a .zip made here: [[name, Buffer|string, { stored, crc, flags, usize }]]
+const zlib = require("zlib");
+const crcOf = (b) => { let c = -1; for (let i = 0; i < b.length; i++) { c ^= b[i]; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; } return (c ^ -1) >>> 0; };
+function zipOf(files) {
+  const parts = [], cd = [];
+  let off = 0;
+  for (const [name, data0, o = {}] of files) {
+    const data = Buffer.from(data0), nm = Buffer.from(name), z = o.stored ? data : zlib.deflateRawSync(data);
+    const crc = o.crc !== undefined ? o.crc : crcOf(data), usize = o.usize !== undefined ? o.usize : data.length, flags = o.flags || 0, method = o.stored ? 0 : 8;
+    const lh = Buffer.alloc(30); lh.writeUInt32LE(0x04034b50, 0); lh.writeUInt16LE(20, 4); lh.writeUInt16LE(flags, 6); lh.writeUInt16LE(method, 8); lh.writeUInt32LE(crc, 14); lh.writeUInt32LE(z.length, 18); lh.writeUInt32LE(usize, 22); lh.writeUInt16LE(nm.length, 26);
+    const ch = Buffer.alloc(46); ch.writeUInt32LE(0x02014b50, 0); ch.writeUInt16LE(20, 4); ch.writeUInt16LE(20, 6); ch.writeUInt16LE(flags, 8); ch.writeUInt16LE(method, 10); ch.writeUInt32LE(crc, 16); ch.writeUInt32LE(z.length, 20); ch.writeUInt32LE(usize, 24); ch.writeUInt16LE(nm.length, 28); ch.writeUInt32LE(off, 42);
+    parts.push(lh, nm, z); cd.push(ch, nm); off += 30 + nm.length + z.length;
+  }
+  const cdb = Buffer.concat(cd), end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(files.length, 8); end.writeUInt16LE(files.length, 10); end.writeUInt32LE(cdb.length, 12); end.writeUInt32LE(off, 16);
+  return Buffer.concat([...parts, cdb, end]);
+}
+const upload = async (key, id, zip) => {
+  const r = await fetch(base + "/api/lab/build?id=" + id, { method: "POST", headers: { "Content-Type": "application/zip", Origin: "https://digitsandkineto.com", "X-DK-Key": key, "CF-Connecting-IP": ipOfKey(key) }, body: zip });
+  let j; try { j = await r.json(); } catch (e) { j = {}; }
+  return { code: r.status, j };
+};
+const play = async (p) => { const r = await fetch(base + "/api" + p, { headers: { Origin: "null" } }); return { code: r.status, h: r.headers, t: r.status === 200 ? Buffer.from(await r.arrayBuffer()) : null }; };
+const GAME = [["index.html", "<!doctype html><script src=game.js></script>"], ["game.js", "console.log(1)"], ["Build/game.wasm", Buffer.from([0, 97, 115, 109, 1, 0, 0, 0])], ["Build/game.data.unityweb", zlib.gzipSync(Buffer.from("data"))], ["Build/game.framework.js.br", zlib.brotliCompressSync(Buffer.from("x=1"))]];
+
+test("game builds: a zip for a Godot or Unity program is checked, kept, and played only after a moderator says yes", async () => {
+  const k = await named("Build_Maker"), other = await named("Build_Other"), dev = await kin();
+  const p = (await make(k, { format: "unity", files: { web: "" } })).j.program;
+  // (a folder around everything is fine)
+  const up = await upload(k, p.id, zipOf(GAME.map(([n, d, o]) => ["MyGame/" + n, d, o])));
+  assert.strictEqual(up.code, 200, JSON.stringify(up.j));
+  const b = up.j.program.build;
+  assert.ok(b && b.n === 5 && !b.approved && !b.url && /^\/lab\/play\/[a-f0-9]{16}\.[a-f0-9]{16}\/index\.html$/.test(b.preview), JSON.stringify(b));
+  assert.strictEqual((await get(p.id, other)).j.program.build.preview, undefined, "the private link is the owner's");
+  // the private link works; the public one doesn't until it's approved
+  const pre = await play(b.preview);
+  assert.strictEqual(pre.code, 200);
+  assert.match(pre.h.get("content-type"), /text\/html/);
+  assert.match(pre.h.get("content-security-policy"), /sandbox allow-scripts/);
+  assert.match(pre.h.get("content-security-policy"), /connect-src http:\/\/127\.0\.0\.1:\d+ /);
+  assert.strictEqual(pre.h.get("access-control-allow-origin"), "*");
+  const root = b.preview.replace(/\.[a-f0-9]{16}\/index\.html$/, "");
+  assert.strictEqual((await play(root + "/index.html")).code, 404, "not approved yet");
+  assert.strictEqual((await play(b.preview.replace(/\/index\.html$/, "/Build/game.wasm"))).h.get("content-type"), "application/wasm");
+  const dw = await play(b.preview.replace(/\/index\.html$/, "/Build/game.data.unityweb"));
+  assert.strictEqual(dw.h.get("content-encoding"), "gzip");
+  const fw = await play(b.preview.replace(/\/index\.html$/, "/Build/game.framework.js.br"));
+  assert.strictEqual(fw.h.get("content-encoding"), "br"); assert.match(fw.h.get("content-type"), /javascript/);
+  assert.strictEqual((await play(b.preview.replace(/\/index\.html$/, "/%2e%2e/%2e%2e/etc/passwd"))).code, 404);
+  assert.strictEqual((await play(b.preview.replace(/\/index\.html$/, "/nothing.js"))).code, 404);
+  // the moderators' list has it, with the private link
+  const q = (await call("/api/admin/lab/assets", {}, dev)).j.waiting.find((x) => x.kind === "build" && x.pid === p.id);
+  assert.ok(q && q.look === b.preview && /5 files/.test(q.info), JSON.stringify(q));
+  assert.strictEqual((await call("/api/admin/lab/asset", { url: q.url, state: "ok" }, dev)).code, 200);
+  const pub = (await get(p.id, other)).j.program.build;
+  assert.ok(pub.approved && pub.url === "/lab/play/" + root.split("/").pop() + "/index.html");
+  assert.strictEqual((await play(pub.url)).code, 200, "approved: anyone");
+  // undo, and a hidden program, close it again
+  await call("/api/admin/lab/asset", { url: q.url, state: "wait" }, dev);
+  assert.strictEqual((await play(pub.url)).code, 404);
+  await call("/api/admin/lab/asset", { url: q.url, state: "ok" }, dev);
+  assert.strictEqual((await call("/api/lab/hide", { id: p.id, hidden: true }, k)).code, 200);
+  assert.strictEqual((await play(pub.url)).code, 404, "hidden: nobody");
+  assert.strictEqual((await play(b.preview)).code, 200, "(the owner's private link still works)");
+  // a new upload replaces it: the old files and link are gone
+  const again = await upload(k, p.id, zipOf(GAME));
+  assert.strictEqual(again.code, 200, JSON.stringify(again.j));
+  assert.strictEqual((await play(b.preview)).code, 404, "the old build is gone");
+  assert.strictEqual((await play(again.j.program.build.preview)).code, 200);
+  // taking it away, and deleting the program, remove the files
+  const bid = again.j.program.build.preview.split("/")[3].split(".")[0];
+  const bdir = path.join(LAB_DIR, "builds");
+  assert.ok(fs.existsSync(path.join(bdir, bid)));
+  assert.strictEqual((await call("/api/lab/build/remove", { id: p.id }, k)).j.program.build, undefined);
+  assert.ok(!fs.existsSync(path.join(bdir, bid)) && !fs.existsSync(path.join(bdir, bid + ".json")));
+  const q2 = await upload(k, p.id, zipOf(GAME));
+  const bid2 = q2.j.program.build.preview.split("/")[3].split(".")[0];
+  assert.strictEqual((await call("/api/lab/delete", { id: p.id }, k)).code, 200);
+  assert.ok(!fs.existsSync(path.join(bdir, bid2)), "deleted with its program");
+});
+
+test("game builds: a zip that isn't safe, isn't a web game, or isn't the owner's is turned down", async () => {
+  const k = await named("Build_Bad"), other = await named("Build_Else");
+  const p = (await make(k, { format: "godot", files: { web: "" } })).j.program, pjs = (await make(k)).j.program;
+  const ok1 = [["index.html", "<html></html>"]];
+  const no = async (zip, re, who) => { const r = await upload(who || k, p.id, zip); assert.strictEqual(r.code, 400, re + " " + JSON.stringify(r.j)); assert.match(r.j.error, re); };
+  await no(Buffer.from("not a zip at all, just text that is long enough to look for the end record in"), /zip/i);
+  await no(zipOf([["a.html", "x"]]), /index\.html/);
+  await no(zipOf([["index.html", "x"], ["../evil.js", "x"]]), /goes up/);
+  await no(zipOf([["index.html", "x"], ["a/../../evil.js", "x"]]), /goes up/);
+  await no(zipOf([["index.html", "x"], ["/etc/passwd", "x"]]), /full path/);
+  await no(zipOf([["index.html", "x"], ["C:/x.js", "x"]]), /full path/);
+  await no(zipOf([["index.html", "x"], ["run.php", "<?php"]]), /doesn't take/);
+  await no(zipOf([["index.html", "x"], ["tool.exe", "MZ"]]), /doesn't take/);
+  await no(zipOf([["index.html", "x"], ["a b$.js", "x"]]), /odd characters/);
+  await no(zipOf([["index.html", "x"], ["Same.js", "1"], ["same.js", "2"]]), /same name/);
+  await no(zipOf([["index.html", "x", { flags: 1 }]]), /password/);
+  await no(zipOf([["index.html", "x", { crc: 123 }]]), /damaged/);
+  await no(zipOf([["index.html", "x", { usize: 99999 }]]), /damaged/);
+  await no(zipOf([["index.html", "x"], ["big.data", "x", { usize: 150 * 1024 * 1024 }], ["big2.data", "x", { usize: 120 * 1024 * 1024 }]]), /too big once it is unpacked/);
+  await no(zipOf([["index.html", "x"], ["huge.data", "x", { usize: 161 * 1024 * 1024 }]]), /too big/);
+  await no(zipOf(Array.from({ length: 401 }, (_, i) => ["f" + i + ".js", "x"]).concat([["index.html", "x"]])), /too many files/);
+  await no(zipOf([]), /no files/);
+  assert.strictEqual((await upload(k, pjs.id, zipOf(ok1))).code, 400, "only Godot and Unity programs");
+  assert.strictEqual((await upload(other, p.id, zipOf(ok1))).code, 403, "only the owner");
+  assert.strictEqual((await upload(k, "aaaaaaaaaaaa", zipOf(ok1))).code, 404);
+  const noKey = await fetch(base + "/api/lab/build?id=" + p.id, { method: "POST", headers: { "Content-Type": "application/zip", Origin: "https://digitsandkineto.com" }, body: zipOf(ok1) });
+  assert.strictEqual(noKey.status, 401);
+  assert.strictEqual((await upload(k, p.id, zipOf(ok1))).code, 200, "and a good one still goes in");
+  await call("/api/lab/build/remove", { id: p.id }, k); // (nothing left waiting for the other tests)
+  // nothing from the refused ones was left on disk
+  const left = fs.readdirSync(path.join(LAB_DIR, "builds")).filter((f) => f.endsWith(".tmp"));
+  assert.deepStrictEqual(left, []);
+});
+
 test("thumbnails: a JPEG of up to 250 x 250 with a save, served as an image", async () => {
   const k = await named("Thumb_Maker");
   const p = (await make(k, { thumb: dataUrl(jpeg(250, 250)) })).j.program;

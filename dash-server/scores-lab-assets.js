@@ -11,7 +11,7 @@ const fs = require("fs");
 const path = require("path");
 const zlib = require("zlib");
 
-const KINDS = { image: "picture", media: "sound or video", script: "script", style: "stylesheet", link: "link", game: "game (a Godot or Unity web export)" };
+const KINDS = { image: "picture", media: "sound or video", script: "script", style: "stylesheet", link: "link", game: "game (a Godot or Unity web export)", build: "game build (an uploaded .zip)" };
 const URL_MAX = 300, WAIT_MAX = 400, PER_PROGRAM = 30, KEPT = 3000;
 // links that need no check (and what the policy already allows for scripts and styles)
 const FREE_LINK = /^(?:[a-z0-9-]+\.)*(?:digitsandkineto\.com|khanacademy\.org|github\.com)$/;
@@ -97,9 +97,20 @@ function open(o) {
     }
     return found.map((f) => ({ url: f.url, kind: f.kind, state: stateOf(f.url) })).filter((f) => f.state !== "ok");
   }
-  const approved = () => Object.values(A.u).filter((x) => x.state === "ok").map((x) => ({ u: x.url, k: x.kind }));
+  const approved = () => Object.values(A.u).filter((x) => x.state === "ok" && x.kind !== "build").map((x) => ({ u: x.url, k: x.kind }));
+  // [2026-12-21] an uploaded game build (scores-lab-builds.js) waits here like an address does, under "dk-build:<bid>". look: the
+  // private path a moderator opens it by; info: what is in it. The older build of the same program is dropped from the list.
+  const buildKey = (bid) => "dk-build:" + bid;
+  function build(bid, look, info, me, pid, oldBid) {
+    if (oldBid) delete A.u[buildKey(oldBid)];
+    A.u[buildKey(bid)] = { url: buildKey(bid), kind: "build", state: "wait", look, info, by: me.id, name: me.name, pid, at: now() };
+    save();
+    log("CODE LAB: a game build is waiting for a check, from", me.name);
+  }
+  const buildState = (bid) => (A.u[buildKey(bid)] || {}).state || "wait";
+  const dropBuild = (bid) => { if (A.u[buildKey(bid)]) { delete A.u[buildKey(bid)]; save(); } };
   const list = () => {
-    const all = Object.values(A.u).filter((x) => x.state !== "wait" || !isFree(host(x.url), x.kind)); // (ones written down before they were free)
+    const all = Object.values(A.u).filter((x) => x.state !== "wait" || x.kind === "build" || !isFree(host(x.url), x.kind)); // (ones written down before they were free)
     return {
       waiting: all.filter((x) => x.state === "wait").sort((a, z) => a.at - z.at).slice(0, 200),
       decided: all.filter((x) => x.state !== "wait").sort((a, z) => (z.decided ? z.decided.at : 0) - (a.decided ? a.decided.at : 0)).slice(0, 60)
@@ -116,7 +127,7 @@ function open(o) {
     log("CODE LAB: outside address", url, "is", state, "(by", who.name + ")");
     return { x };
   }
-  return { find, scan, approved, list, decide, norm, KINDS };
+  return { find, scan, approved, list, decide, norm, KINDS, build, buildState, dropBuild };
 }
 
 module.exports = { open, KINDS };

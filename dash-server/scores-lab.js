@@ -575,6 +575,7 @@ function open(opts) {
     try { fs.unlinkSync(cfileOf(m.id)); } catch (e) {}
     try { fs.unlinkSync(thumbOf(m.id)); } catch (e) {}
     ccache.delete(m.id);
+    if (m.build) { BUILDS.remove(m.build.bid); ASSETS.dropBuild(m.build.bid); }
     for (const pr of Object.values(P)) if (pr.pins && pr.pins.includes(m.id)) { pr.pins = pr.pins.filter((x) => x !== m.id); profilesDirty = true; }
     if (kids.has(m.id)) I.gone[m.id] = { title: m.title, name: m.name, by: m.by, at: now() };
     delete I.programs[m.id];
@@ -728,6 +729,7 @@ function open(opts) {
       // ([2026-12-17] the people who edit it with its owner; collab: you're one of them)
       ...(m.collab ? { editors: Object.keys(m.collab).map(Number).filter((x) => nameOf(x)).map((x) => who(x, nameOf)) } : {}),
       ...(me && m.by !== me.id && ((m.collab && m.collab[me.id]) || devDoc(m, me)) ? { collab: true } : {}),
+      ...(m.build ? { build: buildView(m, me) } : {}),
       ...(files ? { files: withHeaders(files, m.copy) } : {})
     };
   }
@@ -757,6 +759,16 @@ function open(opts) {
   // [2026-12-18] documentation: the entries, and the programs people send for them (scores-lab-docs.js)
   // [2026-12-19] outside pictures, sounds, videos, scripts, styles and links in HTML programs: checked by hand (scores-lab-assets.js)
   const ASSETS = require("./scores-lab-assets").open({ dir: DIR, now, log });
+  // [2026-12-21] a Godot or Unity game uploaded as a .zip (scores-lab-builds.js): kept in files, played only once a moderator said yes
+  const BUILDS = require("./scores-lab-builds").open({ dir: DIR, now, log });
+  BUILDS.tidy(new Set(Object.values(I.programs).filter((x) => x.build).map((x) => x.build.bid)));
+  // what a program shows of its build: the public link once it is approved; the private one only to the owner and their editors
+  function buildView(m, me) {
+    const b = m.build;
+    const yes = ASSETS.buildState(b.bid) === "ok";
+    const mine = !!me && (me.id === m.by || !!(m.collab && m.collab[me.id]));
+    return { at: b.at, size: b.size, n: b.n, approved: yes, ...(yes ? { url: "/lab/play/" + b.bid + "/index.html" } : {}), ...(mine ? { preview: "/lab/play/" + b.bid + "." + b.pv + "/index.html" } : {}) };
+  }
   // (a documentation program is named "Documentation: <thing>": retitle, when an entry takes it)
   const retitle = (pid, title) => { const m = I.programs[pid]; if (m && m.title !== title && !busy.has(pid)) setMeta(m, { title, raw: undefined }).then((n) => { if (n) lists.at = 0; }, () => {}); };
   const DOCS = require("./scores-lab-docs").open({ dir: DIR, now, log, I: () => I, listed, card, who, noteTo, lifted, watch, scriptText, retitle });
@@ -915,6 +927,22 @@ function open(opts) {
     const c = p0.slice(8); // "/program", "/create"...
     const TOO_BIG = "That program is too big: a program's code can be up to 1 MB.";
     const GONE = "There's no program at that link (it may have been deleted).";
+    if (req.method === "GET" && c.startsWith("/play/")) {
+      // [2026-12-21] a game build's files: /play/<build>/<path>, or /play/<build>.<private code>/<path> while it waits for a moderator
+      if (over("labplay", ctx.ip, 4000, 60000)) return fail(429, "Too many requests. Slow down a little.");
+      const parts = c.slice(6).split("/");
+      const seg = parts.shift() || "";
+      const [bid, pv] = seg.split(".");
+      let rel = "";
+      try { rel = parts.map(decodeURIComponent).join("/"); } catch (e) { return fail(404, "Not found."); }
+      if (!rel || rel.endsWith("/")) rel += "index.html";
+      const man = BUILDS.manifest(bid || "");
+      const m = man && I.programs[man.pid];
+      if (!m || !m.build || m.build.bid !== bid) return fail(404, "Not found.");
+      const may = (pv && pv === m.build.pv) || (ASSETS.buildState(bid) === "ok" && listed(m, nameOf));
+      if (!may || !BUILDS.send(req, res, bid, rel)) return fail(404, "Not found.");
+      return;
+    }
     if (req.method === "GET") {
       // ([2026-12-17] live editing has its own limit, per account: a class at one address edits together)
       if (c !== "/live" && over("labget", ctx.ip, 600, 60000)) return fail(429, "Too many requests. Slow down a little.");
@@ -1080,6 +1108,47 @@ function open(opts) {
     if (req.method !== "POST") return fail(404, "Not found.");
     // (signed in first: a big upload from nobody isn't read at all)
     if (!me) { res.setHeader("Connection", "close"); return fail(401, "Sign in to your D&K account to use Code Lab."); }
+    // [2026-12-21] a game build: the zip itself is the body (not JSON), up to BUILDS.ZIP_MAX
+    if (c === "/build") {
+      const id = String(url.searchParams.get("id") || "");
+      const m = ID_RE.test(id) && I.programs[id];
+      const closeIt = () => res.setHeader("Connection", "close");
+      if (!m) { closeIt(); return fail(404, GONE, { gone: true }); }
+      if (m.by !== me.id) { closeIt(); return fail(403, "Only the person who made a program can upload its game.", { noAccess: true }); }
+      if (!EMBED[m.format]) { closeIt(); return fail(400, "Only Godot and Unity programs take a game build."); }
+      const staffU = ctx.role === "dev" || ctx.role === "helper";
+      if (!staffU && over("labbuild", "p" + me.id, 30, 3600000)) { closeIt(); return fail(429, "That's a lot of uploads. Try again in a while."); }
+      const len = Number(req.headers["content-length"]) || 0;
+      if (!len) { closeIt(); return fail(411, "The upload has to say how big it is."); }
+      if (len > BUILDS.ZIP_MAX) { closeIt(); return fail(413, "That zip is too big: a game can be up to " + Math.round(BUILDS.ZIP_MAX / 1048576) + " MB zipped.", { tooBig: true }); }
+      const chunks = []; let n = 0, over80 = false;
+      const zip = await new Promise((done) => {
+        req.on("data", (d) => { n += d.length; if (n > BUILDS.ZIP_MAX) { over80 = true; chunks.length = 0; req.destroy(); done(null); return; } chunks.push(d); });
+        req.on("end", () => done(Buffer.concat(chunks)));
+        req.on("error", () => done(null));
+        req.on("close", () => done(n === len ? Buffer.concat(chunks) : null));
+      });
+      if (!zip) { if (over80) return; return; }
+      if (busy.has(id)) return fail(409, "That program is being saved. Try again in a moment.");
+      busy.add(id);
+      try {
+        const cur = I.programs[id];
+        if (!cur) return fail(404, GONE, { gone: true });
+        let r;
+        try { r = await BUILDS.put(zip, me.id, id, staffU, cur.build && cur.build.bid); }
+        catch (e) { if (e instanceof BUILDS.Bad) return fail(400, e.message); log("CODE LAB: game build failed:", e.message); return fail(500, "The game couldn't be unpacked. Try again."); }
+        const old = cur.build;
+        busy.delete(id);
+        const next = await setMeta(cur, { build: { bid: r.bid, pv: r.pv, at: now(), size: r.size, n: r.n } });
+        busy.add(id);
+        if (!next) { BUILDS.remove(r.bid); return fail(409, "That program changed while it uploaded. Try again."); }
+        if (old) BUILDS.remove(old.bid);
+        ASSETS.build(r.bid, "/lab/play/" + r.bid + "." + r.pv + "/index.html", r.n + " files, " + (r.size / 1048576).toFixed(1) + " MB (" + next.format + ")", me, id, old && old.bid);
+        if (ctx.role === "dev") ASSETS.decide("dk-build:" + r.bid, "ok", me); // (Digits and Kineto's own)
+        log("CODE LAB: game build for", id, "from", me.name);
+        return ok({ program: view(next, null, me, nameOf) });
+      } finally { busy.delete(id); }
+    }
     const big = c === "/create" || c === "/save" || c === "/spinoff" || c === "/live/op";
     const got = await readBody(req, big ? BODY_MAX : c === "/avatar" ? PIC_BODY_MAX : SMALL_MAX);
     if (got.tooBig) {
@@ -1812,6 +1881,17 @@ function open(opts) {
 
     // ---- hide or show it in the lists: { id, hidden } (a program a moderator hid stays
     // hidden) ----
+    if (c === "/build/remove") {
+      const m = ID_RE.test(String(b.id || "")) && I.programs[b.id];
+      if (!m) return fail(404, GONE, { gone: true });
+      if (m.by !== me.id) return fail(403, "Only the person who made a program can take its game away.");
+      if (!m.build) return ok({ program: view(m, null, me, nameOf) });
+      const old = m.build;
+      const next = await setMeta(m, { build: undefined });
+      if (!next) return fail(409, "That program changed. Try again.");
+      BUILDS.remove(old.bid); ASSETS.dropBuild(old.bid);
+      return ok({ program: view(next, null, me, nameOf) });
+    }
     if (c === "/hide") {
       if (over("labhide", pkey, LIMITS.hideHour, 3600000)) return fail(429, "Too fast. Wait a few minutes.");
       const hidden = !!b.hidden;
