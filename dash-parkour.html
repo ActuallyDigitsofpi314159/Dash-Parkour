@@ -2414,7 +2414,17 @@ function _typeof(o) {
     ctx.fillRect(0, 0, w, h);
     ctx.fillStyle = "black";
     ctx.fillText(protrusions, 0, baseline);
-    var pixelData = ctx.getImageData(0, 0, w, h).data;
+    // [2026-12-22] Safari throws "The object is in an invalid state" here when it can't
+    // make the canvas (low memory): use a usual font's shape instead of stopping the frame
+    var pixelData;
+    try {
+      pixelData = ctx.getImageData(0, 0, w, h).data;
+    } catch (e) {
+      pixelData = null;
+    }
+    if (!pixelData) {
+      pixelData = [];
+    }
 
     // canvas pixel data is w*4 by h*4, because R, G, B and A are separate,
     // consecutive values in the array, rather than stored as 32 bit ints.
@@ -2438,6 +2448,10 @@ function _typeof(o) {
     // set font metrics
     pfont.ascent = correctionFactor * (baseline - ascent);
     pfont.descent = correctionFactor * (descent - baseline);
+    if (!len) {
+      pfont.ascent = pfont.size * 0.8;
+      pfont.descent = pfont.size * 0.2;
+    }
     // [2026-12-12] The browser's own measure of the same letters, when it has one. Reading the
     // pixels back gave Brave (and other browsers that add a little noise to canvas reads, to
     // stop fingerprinting) a "letter" at the very top and bottom of the canvas: a huge ascent
@@ -49955,10 +49969,26 @@ function program() {
   };
   // the button: a rounded square with the badge's picture, s across, centred on (x, y).
   // It grows a little, wobbles and sparkles when the mouse is on it
-  // (words: "EVENT" over it and SOON / the days left under it, where there's room)
+  // (words: "EVENT" over it and START / SOON / the days left under it; "under": only the
+  // word under it, where there is no room above. Once started, the time left takes its spot)
   var holEventButton = function holEventButton(key, x, y, s, words) {
     var mode = holBtnMode();
     if (!mode) {
+      // [2026-12-21] hunting (event started, presents still hidden): the time left goes
+      // where the button was
+      if (holPhase() !== "over" && holAvail() && holWatched()) {
+        var tl = holUnderText().split(" "),
+          tn = tl.shift(),
+          L2 = s * 0.2;
+        arcAlign(__p.CENTER);
+        __p.stroke(214, 30, 42);
+        arcSize(L2 * 1.5);
+        arcText(tn, x, y - L2 * 0.9);
+        __p.stroke(0, 90, 210);
+        arcSize(__p.min(L2, s / (tl.join(" ").length * 1.25)));
+        arcText(tl.join(" "), x, y + L2 * 0.9);
+        arcAlign(__p.LEFT);
+      }
       return;
     }
     var on = !holDropOpen() && !holDrop.block && !transitionActive && dropDownGoToY === dropDownInitialY && __p.abs(holDrop.mx - x) < s / 2 && __p.abs(holDrop.my - y) < s / 2;
@@ -50006,11 +50036,13 @@ function program() {
     __p.popMatrix();
     if (words) {
       var L = s * 0.14,
-        under = holUnderText();
+        under = mode === "start" ? "START" : holUnderText();
       arcAlign(__p.CENTER);
       __p.stroke(214, 30, 42);
       arcSize(L);
-      arcText("EVENT", x, y - s / 2 - L * 1.2);
+      if (words !== "under") {
+        arcText("EVENT", x, y - s / 2 - L * 1.2);
+      }
       __p.stroke(0, 90, 210);
       arcSize(__p.min(L, s / (under.length * 1.25)));
       arcText(under, x, y + s / 2 + L * 1.2);
@@ -51795,7 +51827,7 @@ function program() {
             // (with EVENT / SOON round it when there's room beside the logo)
             var holTS = __p.constrain(58 + widePad * 0.2, 58, 110),
               holTW = widePad >= 60;
-            holEventButton("title", 588 + widePad - holTS / 2, (holTW ? 36 + holTS * 0.3 : 46) + holTS / 2, holTS, holTW);
+            holEventButton("title", 588 + widePad - holTS / 2, (holTW ? 36 + holTS * 0.3 : 46) + holTS / 2, holTS, holTW || "under");
             __p.fill(170, 0, 0);
             pxlText('DIGITSOFPI', 130, 570, 2);
             __p.fill(0);
@@ -52391,10 +52423,22 @@ function program() {
             break;
           case "Multiplayer":
             // [MP] lobby: host / join / codes / players / mode
+            // [HOLIDAY 2026] the event button too, in the lobby's bottom right corner
+            var holMpOn = !MP.active && !MP.join && !MP.modal && !MP.invPanel && !MP.sharePanel && (MP.screen === "home" || MP.screen === "browse") && holPhase() !== "over";
+            if (holMpOn) {
+              holEventPre();
+            }
             __p.pushStyle();
             mpDrawScreen();
             __p.popStyle();
             exitSelectButton(40 - widePad, 40, 50);
+            if (holMpOn) {
+              var holPS = __p.constrain(56 + widePad * 0.2, 56, 80);
+              __p.pushStyle();
+              holEventButton("mp", 600 + widePad - 20 - holPS / 2, 590 - holPS / 2 - holPS * 0.36, holPS, true);
+              holEventDrop();
+              __p.popStyle();
+            }
             break;
           case "Play":
             //[
@@ -52532,7 +52576,7 @@ function program() {
               // TWO title on square screens; bigger the wider the screen is)
               var holMS = __p.constrain(44 + widePad * 0.24, 44, 100);
               var holMW = widePad >= 60;
-              holEventButton("map", 600 + widePad - 22 - holMS / 2, (holMW ? 162 + holMS * 0.3 : 160) + holMS / 2, holMS, holMW);
+              holEventButton("map", 600 + widePad - 22 - holMS / 2, (holMW ? 162 + holMS * 0.3 : 160) + holMS / 2, holMS, holMW || "under");
               holEventDrop();
             } else {
               worldBackground(-__p.frameCount / 3, 0, worldSubScreen);
