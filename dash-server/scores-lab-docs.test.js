@@ -95,6 +95,17 @@ test("docs: the entries come from the seed, blank until a program is approved", 
   assert.strictEqual((await entry("pjs/nope")).code, 404);
 });
 
+test("docs: Lua, C++ and C# each have their own blank entries to write", async () => {
+  const r = await docs();
+  assert.deepStrictEqual(Object.keys(r.j.libs), ["pjs", "p5", "html", "py", "lua", "cpp", "cs"]);
+  for (const lib of ["lua", "cpp", "cs"]) {
+    const list = (await call("/api/lab/docs?lib=" + lib)).j.entries;
+    assert.ok(list.length >= 10, lib + " has entries: " + list.length);
+    assert.ok(list.every((x) => x.lib === lib && !x.doc), lib + ": all blank, all its own");
+  }
+  assert.ok((await entry("lua/print")).j, "an entry opens");
+});
+
 test("docs: a submission waits for staff; approving makes it the entry's docs, with a note to its author", async () => {
   const k = await kin(), pk = await named("Docs_Writer"), other = await named("Docs_Other"), hk = await named("Docs_Helper");
   assert.strictEqual((await call("/api/admin/helper", { name: "Docs_Helper", on: true }, k)).code, 200);
