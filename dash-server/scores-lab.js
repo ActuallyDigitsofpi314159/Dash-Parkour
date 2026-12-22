@@ -761,6 +761,18 @@ function open(opts) {
   const ASSETS = require("./scores-lab-assets").open({ dir: DIR, now, log });
   // [2026-12-21] a Godot or Unity game uploaded as a .zip (scores-lab-builds.js): kept in files, played only once a moderator said yes
   const BUILDS = require("./scores-lab-builds").open({ dir: DIR, now, log });
+  // [2026-12-21] a linked GitHub account: a Godot or Unity program is shown from its maker's own github.io site (nothing stored here)
+  const GH = require("./scores-lab-github").open({ dir: DIR, now, log });
+  // (game uploads kept on this server are switched off unless DK_LAB_UPLOADS=1: the games stay on GitHub)
+  const UPLOADS = () => process.env.DK_LAB_UPLOADS === "1";
+  // the address of a Godot or Unity program has to be on its maker's own linked GitHub Pages: "" if so, else what to tell them
+  const pagesOwner = (ownerId, files) => {
+    const web = files && files.web;
+    if (!web) return "";
+    const host = new URL(web).hostname;
+    if (!GH.login(ownerId)) return "Link your GitHub account first (the Link GitHub button), so Code Lab knows the site is yours.";
+    return GH.owns(ownerId, host) ? "" : "That site isn’t " + GH.login(ownerId) + "’s. The address has to start with https://" + GH.login(ownerId).toLowerCase() + ".github.io/";
+  };
   BUILDS.tidy(new Set(Object.values(I.programs).filter((x) => x.build).map((x) => x.build.bid)));
   // what a program shows of its build: the public link once it is approved; the private one only to the owner and their editors
   function buildView(m, me) {
@@ -1110,6 +1122,7 @@ function open(opts) {
     if (!me) { res.setHeader("Connection", "close"); return fail(401, "Sign in to your D&K account to use Code Lab."); }
     // [2026-12-21] a game build: the zip itself is the body (not JSON), up to BUILDS.ZIP_MAX
     if (c === "/build") {
+      if (!UPLOADS()) { res.setHeader("Connection", "close"); return fail(403, "Games are shown from your GitHub Pages site: link your GitHub account and put the site’s address in the program."); }
       const id = String(url.searchParams.get("id") || "");
       const m = ID_RE.test(id) && I.programs[id];
       const closeIt = () => res.setHeader("Connection", "close");
@@ -1136,7 +1149,7 @@ function open(opts) {
         if (!cur) return fail(404, GONE, { gone: true });
         let r;
         try { r = await BUILDS.put(zip, me.id, id, staffU, cur.build && cur.build.bid); }
-        catch (e) { if (e instanceof BUILDS.Bad) return fail(400, e.message); log("CODE LAB: game build failed:", e.message); return fail(500, "The game couldn't be unpacked. Try again."); }
+        catch (e) { if (e instanceof BUILDS.Bad) return fail(400, e.message); log("CODE LAB: game build failed:", e && e.message); return fail(500, "The game couldn't be unpacked. Try again."); }
         const old = cur.build;
         busy.delete(id);
         const next = await setMeta(cur, { build: { bid: r.bid, pv: r.pv, at: now(), size: r.size, n: r.n } });
@@ -1167,6 +1180,22 @@ function open(opts) {
     const spaceMax = lifted(me.id) ? Infinity : fresh ? NEW_ACCOUNT_MAX : ACCOUNT_MAX;
     const SPACE_TEXT = fresh ? "New accounts get " + (NEW_ACCOUNT_MAX >> 20) + " MB of Code Lab space for their first " + NEW_DAYS + " days. Delete a program to make room, or wait a few days." : "Your programs have used all of your Code Lab space. Delete some to make more.";
 
+    // ---- [2026-12-21] linking a GitHub account: /github (what is linked), /github/start { login }, /github/check, /github/unlink ----
+    if (c === "/github" || c === "/github/start" || c === "/github/check" || c === "/github/unlink") {
+      const staffG = ctx.role === "dev" || ctx.role === "helper";
+      if (c === "/github/start") {
+        if (!staffG && over("labghstart", "p" + me.id, 20, 3600000)) return fail(429, "That's a lot of tries. Wait a while.");
+        const r = GH.start(me.id, b.login);
+        return r.error ? fail(400, r.error) : ok({ github: GH.status(me.id) });
+      }
+      if (c === "/github/check") {
+        if (!staffG && over("labghcheck", "p" + me.id, 30, 3600000)) return fail(429, "That's a lot of checks. Wait a while.");
+        const r = await GH.check(me.id);
+        return r.error ? fail(r.retry ? 503 : 400, r.error, { notYet: !!r.notYet }) : ok({ github: GH.status(me.id) });
+      }
+      if (c === "/github/unlink") GH.unlink(me.id);
+      return ok({ github: GH.status(me.id) });
+    }
     // ---- a new program: { format, title, description, files, hidden }, or a spin-off of a
     // program: { id, title, description, files, hidden } (files: the code as it is in the
     // editor now; left out: the program's saved code) ----
@@ -1202,6 +1231,7 @@ function open(opts) {
         if (fi.error) return fail(400, fi.error);
         if (fi.tooBig) return fail(413, TOO_BIG, { tooBig: true, max: SRC_MAX, size: fi.size });
         files = fi.files; size = fi.size;
+        if (EMBED[fmt]) { const why = pagesOwner(me.id, files); if (why) return fail(400, why, { needGithub: true }); }
       }
       const zfiles = await squeeze(Buffer.from(JSON.stringify(files)));
       if ((usedBy.get(me.id) || 0) + zfiles.length > spaceMax) return fail(403, SPACE_TEXT, { full: true });
@@ -1833,6 +1863,7 @@ function open(opts) {
         fi = filesIn(m.format, b.files, m.copy);
         if (fi.error) return fail(400, fi.error);
         if (fi.tooBig) return fail(413, TOO_BIG, { tooBig: true, max: SRC_MAX, size: fi.size });
+        if (EMBED[m.format] && sha(fi.files) !== m.h) { const why = pagesOwner(m.by, fi.files); if (why) return fail(400, why, { needGithub: true }); }
       }
       const cv = canvasIn(m.format, b.canvas, m.canvas);
       if (cv.error) return fail(400, cv.error);

@@ -25,6 +25,17 @@ const noteServer = http.createServer((req, res) => {
   req.on("data", (c) => (s += c));
   req.on("end", () => { NOTES.push({ title: req.headers.title, click: req.headers.click, body: s }); res.end("{}"); });
 });
+// GitHub's public profiles, as a stand-in: BIOS["name"] = the bio (a name not in it has no profile)
+const BIOS = {};
+const GH_PORT = 20000 + ((process.pid + 13) % 20000);
+const ghServer = http.createServer((req, res) => {
+  const m = /^\/users\/([^/?]+)/.exec(req.url), who = m && decodeURIComponent(m[1]);
+  const key = who && Object.keys(BIOS).find((k) => k.toLowerCase() === who.toLowerCase());
+  if (!key) { res.statusCode = 404; return res.end("{}"); }
+  res.setHeader("Content-Type", "application/json"); res.end(JSON.stringify({ login: key, bio: BIOS[key] }));
+});
+process.env.DK_GITHUB_API = "http://127.0.0.1:" + GH_PORT;
+process.env.DK_LAB_UPLOADS = "1"; // (the zip upload is off unless switched on: the tests for it switch it on)
 const S = require("./scores-server");
 const L = require("./scores-lab");
 const LAB_DIR = path.join(process.env.DATA_DIR, "lab");
@@ -32,10 +43,11 @@ const LAB_DIR = path.join(process.env.DATA_DIR, "lab");
 let base;
 test.before(async () => {
   await new Promise((ok) => noteServer.listen(NOTE_PORT, "127.0.0.1", ok));
+  await new Promise((ok) => ghServer.listen(GH_PORT, "127.0.0.1", ok));
   await new Promise((ok) => S.server.listen(0, "127.0.0.1", ok));
   base = "http://127.0.0.1:" + S.server.address().port + "/scores";
 });
-test.after(() => { S.server.close(); S.admin.close(); noteServer.close(); fs.unwatchFile(process.env.ADMINS_FILE); });
+test.after(() => { S.server.close(); S.admin.close(); noteServer.close(); ghServer.close(); fs.unwatchFile(process.env.ADMINS_FILE); });
 
 // a request as DKScores.call sends it; raw: a body sent as it is (not as JSON). [2026-12-17]
 // Each account comes from an address of its own (as separate people do: Code Lab's limits are
@@ -795,8 +807,65 @@ test("Lua, C++ and C# programs: each its own comment header, saved and read back
   assert.ok(lua.length >= 1 && lua.every((x) => x.format === "lua"));
 });
 
+// links an account to a GitHub name (the stand-in GitHub shows the code in its bio)
+async function linkGh(k, login) {
+  const st = await call("/api/lab/github/start", { login }, k);
+  assert.strictEqual(st.code, 200, JSON.stringify(st.j));
+  BIOS[login] = "I make games. " + st.j.github.pending.code;
+  const ck = await call("/api/lab/github/check", {}, k);
+  assert.strictEqual(ck.code, 200, JSON.stringify(ck.j));
+  return ck.j.github.login;
+}
+
+test("GitHub links: a code in the bio proves the account; one name, one account; only the linked site is shown", async () => {
+  const a = await named("Gh_Alice"), b = await named("Gh_Bob");
+  assert.deepStrictEqual((await call("/api/lab/github", {}, a)).j.github, { login: "", pending: null });
+  // not a name, no code yet, a name GitHub doesn't have, a code that isn't in the bio
+  assert.strictEqual((await call("/api/lab/github/start", { login: "not a name!" }, a)).code, 400);
+  assert.strictEqual((await call("/api/lab/github/check", {}, a)).code, 400, "nothing to check yet");
+  assert.strictEqual((await call("/api/lab/github/start", { login: "nobody-here" }, a)).code, 200);
+  assert.strictEqual((await call("/api/lab/github/check", {}, a)).code, 400, "GitHub has no such user");
+  BIOS["alice-dev"] = "just a bio";
+  const st = await call("/api/lab/github/start", { login: "@Alice-Dev" }, a);
+  assert.match(st.j.github.pending.code, /^dk-[0-9a-f]{12}$/);
+  const no = await call("/api/lab/github/check", {}, a);
+  assert.strictEqual(no.code, 400); assert.ok(no.j.notYet, "the code isn't in the bio yet");
+  // a program can't take an address before a link
+  assert.strictEqual((await make(a, { format: "unity", files: { web: "https://alice-dev.github.io/g/" } })).code, 400);
+  BIOS["alice-dev"] = "bio " + st.j.github.pending.code.toUpperCase() + " more";
+  const ok = await call("/api/lab/github/check", {}, a);
+  assert.strictEqual(ok.code, 200, JSON.stringify(ok.j));
+  assert.strictEqual(ok.j.github.login, "alice-dev");
+  // another account can't claim the same name, even with the code in the bio
+  const st2 = await call("/api/lab/github/start", { login: "alice-dev" }, b);
+  assert.strictEqual(st2.code, 400, "already linked to someone else");
+  // the link decides which sites a program may show
+  assert.strictEqual((await make(a, { format: "godot", files: { web: "https://alice-dev.github.io/g/" } })).code, 200);
+  const other = await make(a, { format: "godot", files: { web: "https://someone-else.github.io/g/" } });
+  assert.strictEqual(other.code, 400); assert.ok(other.j.needGithub);
+  assert.strictEqual((await make(b, { format: "godot", files: { web: "https://alice-dev.github.io/g/" } })).code, 400, "Bob can't show Alice's site");
+  const p = (await make(a, { format: "unity", files: { web: "" } })).j.program;
+  assert.strictEqual((await save(a, { id: p.id, v: p.v, files: { web: "https://alice-dev.github.io/other/" } })).code, 200);
+  const p2 = (await get(p.id, a)).j.program;
+  assert.strictEqual((await save(a, { id: p2.id, v: p2.v, files: { web: "https://someone-else.github.io/x/" } })).code, 400, "a save can't point elsewhere either");
+  // taking the link away frees the name
+  assert.strictEqual((await call("/api/lab/github/unlink", {}, a)).j.github.login, "");
+  BIOS["alice-dev"] = "bio " + (await call("/api/lab/github/start", { login: "alice-dev" }, b)).j.github.pending.code;
+  assert.strictEqual((await call("/api/lab/github/check", {}, b)).j.github.login, "alice-dev");
+  // the uploads kept on this server are off unless switched on
+  process.env.DK_LAB_UPLOADS = "";
+  const q = (await make(b, { format: "unity", files: { web: "" } })).j.program;
+  const up = await fetch(base + "/api/lab/build?id=" + q.id, { method: "POST", headers: { "Content-Type": "application/zip", "X-DK-Key": b, Origin: "https://digitsandkineto.com", "CF-Connecting-IP": ipOfKey(b) }, body: Buffer.from("PK") });
+  assert.strictEqual(up.status, 403);
+  process.env.DK_LAB_UPLOADS = "1";
+  // (decided, so nothing is left waiting for the other tests)
+  const kin_ = await kin();
+  for (const u of ["https://alice-dev.github.io/g/", "https://alice-dev.github.io/other/"]) await call("/api/admin/lab/asset", { url: u, state: "no" }, kin_);
+});
+
 test("Godot and Unity programs: one GitHub Pages address, checked by hand before it is approved", async () => {
   const k = await named("Embed_Maker"), kin_ = await kin();
+  await linkGh(k, "embedmaker");
   const URL1 = "https://embedmaker.github.io/my-game/";
   for (const fmt of ["godot", "unity"]) {
     const r = await make(k, { format: fmt, files: { web: "  " + URL1 + "?x=1#top  " } });
@@ -815,7 +884,9 @@ test("Godot and Unity programs: one GitHub Pages address, checked by hand before
   const { pagesUrl } = require("./scores-lab");
   for (const bad of ["http://embedmaker.github.io/g/", "https://example.com/game/", "https://embedmaker.github.io:8443/g/", "https://user:pw@embedmaker.github.io/g/", "https://github.io/g/", "javascript:alert(1)", "https://a.github.io.evil.com/g/", "https://embedmaker.github.io/a b/", "https://pages.github.io/x/"]) assert.strictEqual(pagesUrl(bad), "", bad);
   assert.strictEqual(pagesUrl("https://Some-One.github.io/a/b.html?q#z"), "https://some-one.github.io/a/b.html");
-  assert.strictEqual((await make(await named("Embed_Bad"), { format: "godot", files: { web: "https://example.com/game/" } })).code, 400, "a made-up address is turned down by the server");
+  const badK = await named("Embed_Bad");
+  await linkGh(badK, "embedbad");
+  assert.strictEqual((await make(badK, { format: "godot", files: { web: "https://example.com/game/" } })).code, 400, "a made-up address is turned down by the server");
   // the address can be changed with a save: the new one waits
   const p = (await make(k, { format: "unity", files: { web: URL1 } })).j.program;
   const URL2 = "https://embedmaker.github.io/other/index.html";
@@ -934,7 +1005,7 @@ test("game builds: a zip that isn't safe, isn't a web game, or isn't the owner's
   assert.strictEqual((await upload(k, "aaaaaaaaaaaa", zipOf(ok1))).code, 404);
   const noKey = await fetch(base + "/api/lab/build?id=" + p.id, { method: "POST", headers: { "Content-Type": "application/zip", Origin: "https://digitsandkineto.com" }, body: zipOf(ok1) });
   assert.strictEqual(noKey.status, 401);
-  assert.strictEqual((await upload(k, p.id, zipOf(ok1))).code, 200, "and a good one still goes in");
+  { const g = await upload(k, p.id, zipOf(ok1)); assert.strictEqual(g.code, 200, "and a good one still goes in: " + JSON.stringify(g.j)); }
   await call("/api/lab/build/remove", { id: p.id }, k); // (nothing left waiting for the other tests)
   // nothing from the refused ones was left on disk
   const left = fs.readdirSync(path.join(LAB_DIR, "builds")).filter((f) => f.endsWith(".tmp"));

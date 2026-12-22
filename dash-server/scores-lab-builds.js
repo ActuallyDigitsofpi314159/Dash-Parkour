@@ -200,7 +200,11 @@ function open(o) {
         files[x.rel] = { size: data.length, ...k };
         size += data.length;
       }
-      await fs.promises.rename(root, path.join(BDIR, bid));
+      // (a few tries: on Windows a virus scanner holds just-written files for a moment, and the folder can't be renamed till it lets go)
+      for (let t = 0; ; t++) {
+        try { await fs.promises.rename(root, path.join(BDIR, bid)); break; }
+        catch (e) { if (t >= 20 || !["EPERM", "EACCES", "EBUSY"].includes(e.code)) throw e; await new Promise((r) => setTimeout(r, 100)); }
+      }
     } catch (e) {
       await fs.promises.rm(root, { recursive: true, force: true }).catch(() => {});
       throw e;
