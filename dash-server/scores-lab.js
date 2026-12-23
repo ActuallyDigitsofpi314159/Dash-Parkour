@@ -619,6 +619,14 @@ function open(opts) {
     notesDirty = true;
   }
   const unseen = (id) => { const box = NT[id]; return box ? box.list.filter((n) => n.at > box.seen).length : 0; };
+  // [2026-12-23] something of yours was hidden, taken down or turned down: you're told, with what the helper or dev typed
+  // (from "D&K team", not from them by name), in Code Lab's notifications and in the site's notice
+  function modTold(to, what, why, pid, title) {
+    if (!to) return;
+    const reason = String(why == null ? "" : why).replace(/[\u0000-\u001f\u202a-\u202e\u2066-\u2069]+/g, " ").trim().slice(0, 300) || "It broke the rules.";
+    noteTo(to, { k: "mod", by: 0, name: "D&K team", ...(pid ? { pid, title } : {}), x: what + " Why: " + reason });
+    if (opts.tell) opts.tell(to, { text: what, why: reason });
+  }
   // ---- subpages ----
   // [2026-12-17] a subpage is one of its owner's programs (pid), with a little more: people
   // subscribe to it, and its owner posts updates on it that reach them as notifications. (One
@@ -896,7 +904,24 @@ function open(opts) {
     }
     return C;
   }
-  const saveC = (id, C) => { writeGz(cfileOf(id), C); ccache.set(id, C); };
+  const saveC = (id, C) => { writeGz(cfileOf(id), C); ccache.set(id, C); if (said) said.set(id, saidIn(C)); };
+  // [2026-12-23] your commenting history: who said what on which program. Read from every comments file the first time
+  // anyone asks, then kept up to date as comments are saved
+  let said = null;
+  const saidIn = (C) => C.list.filter((c) => !c.del).map((c) => ({ by: c.by, cid: c.id, x: c.x, at: c.at, s: c.s || 0, ...(c.re ? { re: c.re } : {}) }));
+  function saidBy(id, nameOf) {
+    if (!said) {
+      said = new Map();
+      for (const pid of Object.keys(I.programs)) { const C = ccache.get(pid) || readGz(cfileOf(pid), null); if (C) said.set(pid, saidIn(C)); }
+    }
+    const out = [];
+    for (const [pid, list] of said) {
+      const m = I.programs[pid];
+      if (!m || !listed(m, nameOf)) continue;
+      for (const c of list) if (c.by === id) out.push({ pid, title: m.title, cid: c.cid, text: c.x, at: c.at, score: c.s, ...(c.re ? { reply: true } : {}) });
+    }
+    return out.sort((a, b) => b.at - a.at);
+  }
   function cview(c, me, owner, nameOf) {
     return {
       id: c.id, kind: c.k || "tip", ...(c.re ? { re: c.re } : {}), author: who(c.by, nameOf, c.name), text: c.x, at: c.at,
@@ -1101,6 +1126,12 @@ function open(opts) {
         const from = before ? box.list.findIndex((n) => n.id === before) + 1 : 0;
         const list = from > 0 || !before ? box.list.slice(from, from + NOTES_PAGE) : [];
         return ok({ unseen: unseen(me.id), unread: box.list.filter((n) => !n.r).length, more: from + NOTES_PAGE < box.list.length && list.length > 0, notes: list.map((n) => ({ id: n.id, at: n.at, kind: n.k, ...(n.q ? { q: true } : {}), from: who(n.by, nameOf, n.name), ...(n.pid ? { pid: n.pid, title: (I.programs[n.pid] || {}).title || n.title } : {}), ...(n.cid ? { cid: n.cid } : {}), ...(n.con ? { con: n.con, ctitle: n.ct } : {}), ...(n.sub ? { sub: n.sub, owner: nameOf(n.owner) || "" } : {}), text: n.x, ...(n.at > box.seen ? { fresh: true } : {}), ...(n.r ? {} : { unread: true }) })) });
+      }
+      // ---- your own comments, newest first, 20 at a time ([2026-12-23]) ----
+      if (c === "/mycomments") {
+        if (!me) return fail(401, "Sign in to your D&K account to see your comments.");
+        const all = saidBy(me.id, nameOf), from = Math.max(0, Math.floor(Number(url.searchParams.get("page")) || 0)) * 20;
+        return ok({ comments: all.slice(from, from + 20), total: all.length, more: from + 20 < all.length });
       }
       // ---- a program's comments ----
       if (c === "/comments") {
@@ -1546,7 +1577,7 @@ function open(opts) {
         if (!staff) return fail(403, "Only Digits, Kineto and the helpers can do that.");
         if (over("labmodhide", pkey, 120, 3600000)) return fail(429, "Too fast. Wait a few minutes.");
         if (c === "/sub/hide") {
-          if (!post.mod) post.mod = { by: me.name, at: now() };
+          if (!post.mod) { post.mod = { by: me.name, at: now() }; if (oid !== me.id) modTold(oid, "A post on your subpage was hidden by a moderator.", b.why); }
           let found = false;
           for (const r of Object.values(R.s)) if (mine(r) && r.state === "open") { Object.assign(r, { state: "hidden", decidedBy: me.name, decidedAt: now() }); found = true; }
           if (!found && !Object.values(R.s).some((r) => mine(r) && r.state === "hidden")) {
@@ -2051,7 +2082,8 @@ function open(opts) {
       }
       delete pr.avNew;
       profilesDirty = true;
-      noteTo(aid, { k: "av", by: me.id, name: me.name, x: action === "approve" ? "Your new profile picture was approved." : "Your new profile picture wasn't approved. Pick another one that follows the guidelines." });
+      if (action === "approve") noteTo(aid, { k: "av", by: me.id, name: me.name, x: "Your new profile picture was approved." });
+      else modTold(aid, "Your new profile picture wasn't approved. Pick another one that follows the guidelines.", b.why);
       log("ADMIN", by, action === "approve" ? "approved" : "rejected", "the profile picture of", nameOf(aid) || aid);
       return [200, { ok: true, text: action === "approve" ? "Approved: it shows now (Undo is under Recent decisions)." : "Rejected: they got a notification (Undo is under Recent decisions)." }];
     }
@@ -2098,6 +2130,7 @@ function open(opts) {
         removeProgram(m, by + " (a report)");
         text = "Deleted, with its comments and votes.";
       }
+      if (action !== "dismiss") modTold(m.by, "Your program \"" + m.title + "\" was " + (action === "hide" ? "hidden" : "deleted") + " by a moderator.", b.why, action === "hide" ? m.id : null, m.title);
       const state = { dismiss: "dismissed", hide: "hidden", delete: "deleted" }[action];
       // (the program's other open reports are decided with it, unless it was only dismissed)
       for (const x of Object.values(R.p)) if (x === r || (action !== "dismiss" && x.pid === r.pid && x.state === "open")) Object.assign(x, { state, decidedBy: by, decidedAt: now() });
@@ -2135,7 +2168,11 @@ function open(opts) {
       if (r.state !== "open") return [409, { error: "Already " + r.state + (r.decidedBy ? " by " + r.decidedBy : "") + "." }];
       if (action === "delete" && I.programs[r.pid]) {
         const C = cfOf(r.pid);
-        if (C.list.some((x) => x.id === r.cid && !x.del)) saveC(r.pid, { ...C, list: C.list.map((x) => (x.id === r.cid ? { ...x, del: { at: now(), by, mod: true } } : x)) });
+        const gone = C.list.find((x) => x.id === r.cid && !x.del);
+        if (gone) {
+          saveC(r.pid, { ...C, list: C.list.map((x) => (x.id === r.cid ? { ...x, del: { at: now(), by, mod: true } } : x)) });
+          modTold(gone.by, "Your comment \"" + String(gone.x).slice(0, 60) + "\" on \"" + I.programs[r.pid].title + "\" was taken down by a moderator.", b.why, r.pid, I.programs[r.pid].title);
+        }
       }
       const state = action === "delete" ? "deleted" : "dismissed";
       for (const x of Object.values(R.c)) if (x === r || (action === "delete" && x.cid === r.cid && x.state === "open")) Object.assign(x, { state, decidedBy: by, decidedAt: now() });
@@ -2165,6 +2202,7 @@ function open(opts) {
       K[k.id] = next;
       saveK();
       if (action !== "undo") noteTo(k.by, { k: "contest", by: me.id, name: me.name, con: k.id, ct: k.title, x: action === "approve" ? "approved your contest:" : "didn't approve your contest (you can change it and send it again):" });
+      if (action === "reject") modTold(k.by, "Your contest \"" + k.title + "\" wasn't approved. You can change it and send it again.", b.why);
       log("ADMIN", by, action, "Code Lab contest", k.id, k.title);
       return [200, { ok: true, text: action === "approve" ? "Approved: it's public now (Undo puts it back to waiting)." : action === "reject" ? "Rejected: they were told (Undo puts it back to waiting)." : "Back to waiting." }];
     }
@@ -2187,7 +2225,7 @@ function open(opts) {
       if (r.state !== "open") return [409, { error: "Already " + r.state + (r.decidedBy ? " by " + r.decidedBy : "") + "." }];
       if (action === "hide") {
         if (!post) return [409, { error: "That post is gone already: dismiss the report." }];
-        if (!post.mod) post.mod = { by, at: now() };
+        if (!post.mod) { post.mod = { by, at: now() }; modTold(r.owner.id, "A post on your subpage was hidden by a moderator.", b.why); }
         profilesDirty = true;
       }
       const state = action === "hide" ? "hidden" : "dismissed";

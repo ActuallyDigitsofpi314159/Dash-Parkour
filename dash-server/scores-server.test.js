@@ -36,6 +36,9 @@ const partyServer = http.createServer((req, res) => {
   req.on("end", () => { try { KICKS.push({ path: req.url, token: req.headers["x-admin-token"], ...JSON.parse(s) }); } catch (e) {} res.end('{"ok":true,"n":1}'); });
 });
 const W = require("./scores-wumpus");
+// ([2026-12-23] friend and group chats are off; the old ones are still tested with them on, and that they're refused is
+// tested in scores-friends.test.js)
+process.env.SOCIAL_CHAT = "1";
 const S = require("./scores-server");
 
 let base, adminBase, token;
@@ -1215,7 +1218,7 @@ test("Kineto's account: the admin code is the first password, then an ordinary o
   assert.strictEqual(r.code, 403);
   r = await call("/api/name", { name: "Kineto", pass: ADMIN_KEY });
   assert.strictEqual(r.code, 200);
-  assert.deepStrictEqual(r.j.player, { name: "Kineto", pass: true, email: "", role: "dev" });
+  assert.deepStrictEqual(r.j.player, { name: "Kineto", pass: true, email: "", role: "dev", dev: "kineto" });
   assert.ok(K.pass && !K.adminPass, "now an ordinary password");
   const key = r.j.key;
   r = await call("/api/pass", { pass: "kineto-new-pass-9" }, key);
@@ -2413,4 +2416,34 @@ test("/block: the device can look but not do anything, its address makes no new 
   assert.strictEqual((await callDev("/api/me", undefined, other, n, "198.51.100.21")).code, 200);
   await adm("/unblock", { name: "Stuffer" });
   assert.strictEqual((await callDev("/api/me", undefined, other, n, ip)).code, 200);
+});
+
+// [2026-12-23] /banall: says who first; then the one named is banned and the others on their address are deleted
+test("banall: lists, then bans and deletes every account on their address; staff are left alone", async () => {
+  const mk = async (name, ip) => (await call("/api/name", { name, pass: PW, mode: "create" }, undefined, ip)).j.key;
+  const bad = await mk("All_Bad", "203.0.113.77"), alt = await mk("All_Alt", "203.0.113.77"), other = await mk("All_Other", "198.51.100.9");
+  await call("/api/me", undefined, bad, "203.0.113.77"); await call("/api/me", undefined, alt, "203.0.113.77"); await call("/api/me", undefined, other, "198.51.100.9");
+  assert.strictEqual((await call("/api/banall", { name: "All_Bad" }, other)).code, 403, "developers only");
+  let r = await call("/api/banall", { name: "All_Bad" }, await kin());
+  assert.deepStrictEqual(r.j.others, ["All_Alt"]);
+  assert.ok(Object.values(S.DB.players.list).some((x) => x.name === "All_Bad"), "only asking changes nothing");
+  assert.strictEqual((await call("/api/banall", { name: "Kineto", confirm: true }, await kin())).code, 403);
+  r = await call("/api/banall", { name: "All_Bad", confirm: true, why: "spam accounts" }, await kin());
+  assert.strictEqual(r.code, 200);
+  const left = Object.values(S.DB.players.list).map((x) => x.name);
+  assert.ok(!left.includes("All_Bad") && !left.includes("All_Alt") && left.includes("All_Other"));
+  assert.ok(Object.values(S.DB.deleted.list).some((x) => x.name === "All_Alt"), "kept for 30 days");
+  assert.strictEqual((await call("/api/me", undefined, alt, "203.0.113.77")).code, 403, "the address is banned");
+  assert.strictEqual((await call("/api/me", undefined, other, "198.51.100.9")).code, 200);
+});
+
+// [2026-12-23] /delete on the admin port: an account goes without its name being banned, and can come back
+test("admin /delete: gone, then put back with /undelete", async () => {
+  await call("/api/name", { name: "Del_Me", pass: PW, mode: "create" }, undefined, "198.51.100.77");
+  const here = () => Object.values(S.DB.players.list).some((p) => p.lc === "del_me");
+  assert.strictEqual(here(), true);
+  assert.strictEqual((await adm("/delete", { name: "Del_Me" })).code, 200);
+  assert.strictEqual(here(), false);
+  assert.strictEqual((await adm("/undelete", { name: "Del_Me" })).code, 200);
+  assert.strictEqual(here(), true);
 });

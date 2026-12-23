@@ -13,6 +13,7 @@ fs.writeFileSync(path.join(DIR, "admins.json"), JSON.stringify([{ name: "kineto"
 process.env.DATA_DIR = path.join(DIR, "data");
 process.env.ADMINS_FILE = path.join(DIR, "admins.json");
 process.env.QUIET = "1";
+process.env.SOCIAL_CHAT = "1"; // (chats are off since 2026-12-23: the old ones are still tested with them on)
 process.env.PARTY_ADMIN = ""; // (no party server to kick from)
 // phone notices go to a stand-in for ntfy, to see what Digits and Kineto would get
 const http = require("http");
@@ -67,7 +68,8 @@ test("a profile: public things for anyone, the email and settings only for its o
   await call("/api/social/poll", undefined, a); // (signed in and here)
   const pub = await see("prof_ann");
   assert.strictEqual(pub.name, "Prof_Ann");
-  assert.deepStrictEqual(pub.games, [{ game: "DASH Parkour", ms: 3600000 }]);
+  assert.deepStrictEqual(pub.games, [{ key: "dash", game: "DASH Parkour", ms: 3600000 }]);
+  assert.strictEqual(pub.recent.key, "dash");
   assert.strictEqual(pub.online, true);
   assert.ok(pub.joined && pub.last);
   assert.ok(!pub.mine && !JSON.stringify(pub).includes("tester@example.com"));

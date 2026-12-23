@@ -29,7 +29,7 @@ const GAMES = { dash: "DASH Parkour" };
 const REASONS = { mean: "Bullying or being mean", info: "Asking for personal information", adult: "Something inappropriate", spam: "Spam", other: "Something else" };
 
 function open(o) {
-  const { dir, now, log, notify, adminUrl, clean, nameOf, idOfName, hasEmail, places, roleOf, online = () => false, snap = () => ({}) } = o;
+  const { dir, now, log, notify, adminUrl, clean, nameOf, idOfName, hasEmail, places, roleOf, online = () => false, snap = () => ({}), chat = false } = o;
   fs.mkdirSync(dir, { recursive: true });
   const FILE = path.join(dir, "friends.json.gz");
   const readGz = (f) => { try { return JSON.parse(zlib.gunzipSync(fs.readFileSync(f))); } catch (e) { return null; } };
@@ -94,13 +94,13 @@ function open(o) {
   const names = (ids) => ids.map((id) => nameOf(id)).filter(Boolean).sort((a, z) => a.toLowerCase().localeCompare(z.toLowerCase()));
   const person = (id) => ({ name: nameOf(id), ...(roleOf(id) ? { role: roleOf(id) } : {}) });
 
-  const unreadCount = (u) => Object.entries(u.unread).reduce((n, [id, k]) => n + (id.startsWith("g:") ? (D.groups[id.slice(2)] ? k : 0) : nameOf(id) ? k : 0), 0);
+  const unreadCount = (u) => !chat ? 0 : Object.entries(u.unread).reduce((n, [id, k]) => n + (id.startsWith("g:") ? (D.groups[id.slice(2)] ? k : 0) : nameOf(id) ? k : 0), 0);
   function mine(me) {
     fixUnread(me.id);
     const u = peek(me.id);
     return {
-      groups: groupsOf(me.id).map((g) => ({ id: g.id, name: gname(g), members: gmembers(g, me.id), unread: u.unread["g:" + g.id] || 0 })).sort((a, z) => z.unread - a.unread || a.name.toLowerCase().localeCompare(z.name.toLowerCase())),
-      friends: u.f.filter((id) => nameOf(id)).map((id) => ({ ...person(id), unread: u.unread[id] || 0, dm: hasEmail(id), ...(online(id) ? { online: true } : {}) })).sort((a, z) => z.unread - a.unread || a.name.toLowerCase().localeCompare(z.name.toLowerCase())),
+      groups: (chat ? groupsOf(me.id) : []).map((g) => ({ id: g.id, name: gname(g), members: gmembers(g, me.id), unread: u.unread["g:" + g.id] || 0 })).sort((a, z) => z.unread - a.unread || a.name.toLowerCase().localeCompare(z.name.toLowerCase())),
+      friends: u.f.filter((id) => nameOf(id)).map((id) => ({ ...person(id), unread: chat ? u.unread[id] || 0 : 0, dm: chat && hasEmail(id), ...(online(id) ? { online: true } : {}) })).sort((a, z) => z.unread - a.unread || a.name.toLowerCase().localeCompare(z.name.toLowerCase())),
       incoming: names(u.in), outgoing: names(u.out), blocked: names(u.block),
       settings: { showFriends: !!u.show, requests: u.requests !== false },
       unread: unreadCount(u), waiting: u.in.filter((id) => nameOf(id)).length,
@@ -122,7 +122,7 @@ function open(o) {
     const u = peek(me.id), dms = [];
     // (notifications turned off: the counts only)
     if (me.notify === false) return { requests: [], dms: [], invites: [], off: true, unread: unreadCount(u), waiting: u.in.filter((id) => nameOf(id)).length };
-    for (const [k, n] of Object.entries(u.unread)) {
+    for (const [k, n] of chat ? Object.entries(u.unread) : []) {
       if (k.startsWith("g:")) {
         const g = D.groups[k.slice(2)];
         if (!g || !g.m.includes(me.id)) continue;
@@ -157,6 +157,9 @@ function open(o) {
   function handle(method, c, b, get, me, over) {
     const R = (code, obj) => [code, obj];
     const fail = (code, error) => R(code, { error });
+    // [2026-12-23] friend chats and group chats are gone (Digits: moderation and storage; friends talk in the games).
+    // What was sent before goes within 24 hours, as it would have
+    if (!chat && (c === "/dm" || c === "/group" || c.startsWith("/group/"))) return fail(410, "Friend and group chats are gone: talk inside a game instead.");
     const who = "p" + me.id;
     const find = (name) => {
       const lc = String(name || "").replace(/^@/, "").trim().toLowerCase();

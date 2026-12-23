@@ -37,8 +37,14 @@ function open(o) {
 
   function topGames(p) {
     return Object.entries(games)
-      .map(([g, name]) => ({ game: name, ms: (((DB.play[g] || {}).p || {})[p.id] || {}).all || 0 }))
+      .map(([g, name]) => ({ key: g, game: name, ms: (((DB.play[g] || {}).p || {})[p.id] || {}).all || 0 }))
       .filter((x) => x.ms >= 60000).sort((a, z) => z.ms - a.ms).slice(0, 3);
+  }
+  // [2026-12-23] the game played last (its latest check-in), or nothing
+  function recentGame(p) {
+    return Object.entries(games)
+      .map(([g, name]) => { const r = ((DB.play[g] || {}).p || {})[p.id] || {}; return { key: g, game: name, at: r.all > 0 ? r.at || 0 : 0 }; })
+      .filter((x) => x.at > 0).sort((a, z) => z.at - a.at)[0] || null;
   }
 
   // GET /api/profile?name= : returns [code, object]
@@ -52,7 +58,7 @@ function open(o) {
     const why = shut(p, viewer), mine = !!viewer && viewer.id === p.id;
     if (why && !mine) return [200, { profile: { name: p.name, [why]: true } }];
     const out = {
-      name: p.name, joined: p.at, online: online(p.id), last: lastOn(p), games: topGames(p),
+      name: p.name, joined: p.at, online: online(p.id), last: lastOn(p), games: topGames(p), recent: recentGame(p), ...(p.dev ? { dev: p.dev } : {}),
       places: places(p).slice(0, 3), badges: (p.badges || []).filter((k) => (p.got || []).includes(k)),
       ...(roleOf(p) ? { role: roleOf(p) } : {})
     };

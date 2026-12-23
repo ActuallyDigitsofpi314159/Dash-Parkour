@@ -1800,3 +1800,38 @@ test("tags and languages: #words in a description are tags; the lists and search
   assert.deepStrictEqual(await only("search?q=zebra&f=pjs,py,nonsense"), [a.id, b.id].sort());
   assert.deepStrictEqual(await ids("list?sort=recent&tag=nothing-has-this"), []);
 });
+
+// [2026-12-23] your own comments, for the history on your profile
+test("comment history: yours, newest first; not deleted ones, not on hidden programs, only your own", async () => {
+  const a = await named("MC_Author"), b = await named("MC_Writer");
+  const p = (await make(a, { title: "Commented on" })).j.program;
+  const one = (await call("/api/lab/comment", { id: p.id, text: "First thing I said" }, b)).j.comment;
+  const two = (await call("/api/lab/comment", { id: p.id, text: "Second thing I said" }, b)).j.comment;
+  await call("/api/lab/comment", { id: p.id, text: "Somebody else" }, a);
+  let r = await call("/api/lab/mycomments", undefined, b);
+  assert.strictEqual(r.code, 200);
+  assert.deepStrictEqual(r.j.comments.map((c) => c.text).sort(), ["First thing I said", "Second thing I said"]);
+  assert.strictEqual(r.j.comments[0].title, "Commented on");
+  await call("/api/lab/comment/delete", { id: p.id, cid: one.id }, b);
+  r = await call("/api/lab/mycomments", undefined, b);
+  assert.deepStrictEqual(r.j.comments.map((c) => c.cid), [two.id]);
+  assert.strictEqual((await call("/api/lab/mycomments", undefined, null)).code, 401);
+});
+
+// [2026-12-23] whoever had something taken down is told, with what was typed; a friend request is a notice too
+test("notices: something hidden is told with the reason, until closed", async () => {
+  const a = await named("NT_Author"), r = await named("NT_Reporter"), k = await kin();
+  const p = (await make(a, { title: "Told about" })).j.program;
+  await call("/api/lab/report", { id: p.id, reason: "inappropriate" }, r);
+  const e = (await call("/api/admin/lab/reports", {}, k)).j.programs.find((x) => x.pid === p.id);
+  assert.strictEqual((await call("/api/admin/lab/report", { id: e.id, action: "hide", why: "Rude picture" }, k)).code, 200);
+  let me = (await call("/api/social/poll", undefined, a)).j;
+  assert.strictEqual(me.notices.length, 1);
+  assert.match(me.notices[0].text, /Told about.*hidden/);
+  assert.strictEqual(me.notices[0].why, "Rude picture");
+  const n = (await call("/api/lab/notes", undefined, a)).j.notes.find((x) => x.kind === "mod");
+  assert.match(n.text, /Why: Rude picture$/);
+  assert.strictEqual(n.from.name, "D&K team");
+  assert.strictEqual((await call("/api/notices/seen", { id: me.notices[0].id }, a)).code, 200);
+  assert.strictEqual((await call("/api/social/poll", undefined, a)).j.notices, undefined);
+});
