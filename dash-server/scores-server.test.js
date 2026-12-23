@@ -2406,4 +2406,11 @@ test("/block: the device can look but not do anything, its address makes no new 
   assert.strictEqual((await callDev("/api/save", { game: "maze", data: "x", base: 0 }, other, n, ip)).code, 200, "others there carry on");
   assert.strictEqual((await adm("/unblock", { name: "Stuffer" })).j.removed, 2);
   assert.strictEqual((await callDev("/api/name", { name: "Stuffer_2", pass: PW, mode: "create" }, bad, undefined, ip)).code, 200);
+  // an IP ban: nothing from that address, not even looking; elsewhere the same account is fine
+  assert.strictEqual((await adm("/block", { name: "Stuffer", full: true })).code, 200);
+  assert.strictEqual((await callDev("/api/board/dash", undefined, other, n, ip)).code, 403);
+  assert.strictEqual((await callDev("/api/me", undefined, other, n, ip)).code, 403);
+  assert.strictEqual((await callDev("/api/me", undefined, other, n, "198.51.100.21")).code, 200);
+  await adm("/unblock", { name: "Stuffer" });
+  assert.strictEqual((await callDev("/api/me", undefined, other, n, ip)).code, 200);
 });

@@ -475,18 +475,19 @@ function tooManyNewAccounts(ip) {
 }
 // [2026-12-22] blocks against someone who comes back with new accounts (/block on the admin port):
 // a blocked device (browser) can look but not do anything; a blocked address can't make accounts
-// (the others already on it keep theirs), and that one runs out, since addresses change hands
+// (the others already on it keep theirs), and that one runs out, since addresses change hands.
+// With full: true it is an IP ban: nothing at all from that address (staff aside)
 DB.banned.devices = DB.banned.devices || {};
 DB.banned.ips = DB.banned.ips || {};
 function blocked(kind, key) { const e = key && DB.banned[kind][key]; return !!e && (!e.until || e.until > now()); }
-function blockPlayer(p, by, days) {
+function blockPlayer(p, by, days, full) {
   if (DEV_SHOWN[p.lc]) return null;
   const until = now() + Math.max(1, Math.min(365, Math.floor(Number(days)) || 30)) * 86400000;
   const devices = Object.keys(p.seen || {}), ips = [...new Set((p.ips || []).map((x) => netKey(x.ip)))];
   for (const d of devices) DB.banned.devices[d] = { for: p.lc, at: now(), by };
-  for (const i of ips) DB.banned.ips[i] = { for: p.lc, at: now(), by, until };
+  for (const i of ips) DB.banned.ips[i] = { for: p.lc, at: now(), by, until, all: full === true };
   save("banned");
-  log("BLOCKED", p.name, "devices:", devices.length, "addresses:", ips.length, "by", by || "?");
+  log("BLOCKED", p.name, "devices:", devices.length, "addresses:", ips.length, full === true ? "(IP ban)" : "", "by", by || "?");
   return { devices: devices.length, addresses: ips.length, until };
 }
 function unblockName(name, by) {
@@ -1207,6 +1208,8 @@ async function handle(req, res) {
   const me = playerFor(req);
   const device = devOf(req);
   if (me) ipSeen(me, ip);
+  const ipBan = blocked("ips", netKey(ip)) && DB.banned.ips[netKey(ip)];
+  if (ipBan && ipBan.all && !roleOf(me) && p0 !== "/api/signout") return fail(403, "This internet connection has been blocked. If you think that's a mistake, write to hello@digitsandkineto.com.");
   if (req.method === "POST" && blocked("devices", device) && !roleOf(me) && p0 !== "/api/signout" && p0 !== "/api/oops") return fail(403, "This device has been blocked. If you think that's a mistake, write to hello@digitsandkineto.com.");
   // [2026-12-18] an address or account that kept hitting limits is held off for a while (not staff)
   if (!roleOf(me)) {
@@ -2437,7 +2440,7 @@ function adminCmd(a, b, q, post, by) {
     return bad ? R(403, { error: bad }) : R(200, { ok: true });
   }
   if (a === "/block") {
-    const done = blockPlayer(p, by, b.days);
+    const done = blockPlayer(p, by, b.days, b.full);
     return done ? R(200, { ok: true, ...done }) : R(403, { error: "That's a developer: they can't be blocked." });
   }
   if (a === "/tempban") {
