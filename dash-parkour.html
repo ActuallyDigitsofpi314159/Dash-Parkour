@@ -28505,19 +28505,21 @@ function program() {
     var currentY = initialY;
     __p.imageMode(__p.CENTER);
     arcAlign(__p.LEFT);
-    arcSize(s / 6.5);
+    var headSz = ACH2_ON ? s / 8.5 : s / 6.5; // [2026-12-23] (a bit smaller on /test)
+    arcSize(headSz);
     var hoverRadiusSq = s * 0.5 * (s * 0.5);
     for (var c = 0; c < classNames.length; c++) {
       var className = classNames[c];
       var list = groupedAchievements[className] || [];
       var currentX = startX;
+      ach2SecY[className] = currentY; // [2026-12-23] (where it is, for the tabs)
       // [v1.6] each section's name on a coloured tab
-      var tabCol = className === "General" ? __p.color(0, 120, 255) : className === "Obstacles" ? __p.color(235, 120, 0) : className === "Events" ? __p.color(214, 30, 42) : __p.color(0, 165, 80);
-      var tabW = arcMeasureLine(className, s / 6.5) + 26;
+      var tabCol = className === "General" ? __p.color(0, 120, 255) : className === "Obstacles" ? __p.color(235, 120, 0) : className === "Events" ? __p.color(214, 30, 42) : className === "Multiplayer" ? __p.color(150, 60, 220) : __p.color(0, 165, 80);
+      var tabW = arcMeasureLine(className, headSz) + 26;
       __p.fill(tabCol);
       __p.stroke(0);
       __p.strokeWeight(4);
-      __p.rect(startX - s / 2.3 - 13, currentY - s / 1.4 - s / 5, tabW, s / 3.2, 10);
+      __p.rect(startX - s / 2.3 - 13, currentY - s / 1.4 - (ACH2_ON ? s / 6.4 : s / 5), tabW, ACH2_ON ? s / 4 : s / 3.2, 10);
       __p.stroke(255);
       arcText(className, startX - s / 2.3, currentY - s / 1.4);
       for (var i = 0, len = list.length; i < len; i++) {
@@ -30619,7 +30621,14 @@ function program() {
       this.vy += this.gravity * DT;
       if (this.y > 1000) {
         unlockAchievement("So Long");
+        if (!this.a2Void) {
+          this.a2Void = true;
+          ach2BoingVoid(this); // [2026-12-23] So long, be Gone (/test)
+        }
       }
+    }
+    if (this.state !== "falling") {
+      this.a2Void = false;
     }
 
     // Change Boing Y always
@@ -44116,6 +44125,9 @@ function program() {
     if (p.x < this.x) {
       p.lastHurtBy = "lost the race to ECH0"; // [v5] for the multiplayer death message
       p.health = 0;
+      if (!(typeof MP !== "undefined" && (MP.spectating || MP.specRun))) {
+        ach2Unlock("a2Area0"); // [2026-12-23] into Area 0, the trail behind him (/test)
+      }
     }
 
     // Run the Jump Array Engine
@@ -47148,6 +47160,9 @@ function program() {
     pr.then(function (j) {
       res.state = j.denied ? "denied" : "ok";
       res.j = j;
+      if (!j.denied && j.counted) {
+        ach2BoardCheck(index); // [2026-12-23] Built Different (/test)
+      }
       if (j.rec && R) {
         dkSendRec(j.rec, R);
       }
@@ -51031,6 +51046,388 @@ function program() {
   };
   //]
 
+  // ===================================================================
+  // [2026-12-23] NEW ACHIEVEMENTS, on /test only for now (ACH2_ON: the page is under /test/).
+  // Ten new badges; a Multiplayer section (second to last, Events stays last) with Emotional
+  // Support and Full House moved into it; and the category tabs on the Goals screen and in
+  // the shop (fixed buttons on the right, middle height: a press scrolls to that section).
+  // While they're only on /test they're kept on this device (localStorage "dashparkour-ach2"),
+  // not in the save code: a new save-code layout comes when they move to the main site.
+  // Tiers: Green = Rare, Red = Legendary, Purple = Impossible (the ring colours).
+  // ===================================================================
+  var ACH2_ON = function () {
+    try {
+      return !!window.dashTestSite || /^\/test\//.test(window.location.pathname || "");
+    } catch (e) {
+      return false;
+    }
+  }();
+  var ACH2 = [
+    { key: "a2Chad", name: "What a Chad", img: "a2ChadIcon", description: "Who needs those anyway?", tutorial: "Beat a level without touching a checkpoint.", rarity: "Rare", class: "General" },
+    { key: "a2Comeback", name: "Comeback Kid", img: "a2ComebackIcon", description: "Way to power through", tutorial: "Finish a level after more than 20 deaths.", rarity: "Rare", class: "General" },
+    { key: "a2BeGone", name: "So long, be Gone", img: "a2BeGoneIcon", description: "Is that legal?", tutorial: "Send 2 Boings into the void within a minute of each other.", rarity: "Legendary", class: "General" },
+    { key: "a2Chaos", name: "Chaos", img: "a2ChaosIcon", description: "I can't even read the chat.", tutorial: "Play in a party with 12 people.", rarity: "Legendary", class: "Multiplayer" },
+    { key: "a2Built", name: "Built Different", img: "a2BuiltIcon", description: "I am speed", tutorial: "Get #1 on a level's leaderboard (with at least 5 players on it).", rarity: "Impossible", class: "General" },
+    { key: "a2Area0", name: "Area 0", img: "a2Area0Icon", description: "Um... Where does that lead?", tutorial: "Fall into Area 0.", rarity: "Legendary", class: "Obstacles" },
+    { key: "a2Legend", name: "Absolute Legend", img: "a2LegendIcon", description: "How long did this take you?", tutorial: "Beat every level without taking damage.", rarity: "Impossible", class: "Worlds" },
+    { key: "a2Popular", name: "Popular", img: "a2PopularIcon", description: "Dashes, Dashes, one at a time!", tutorial: "Create a party that fills to the max for at least 5 minutes.", rarity: "Legendary", class: "Multiplayer" },
+    { key: "a2Photo", name: "Photo Finish", img: "a2PhotoIcon", description: "Do we need a tiebreaker?", tutorial: "Finish a multiplayer race within 0.5 seconds of another player.", rarity: "Legendary", class: "Multiplayer" },
+    { key: "a2Timing", name: "Timing Master", img: "a2TimingIcon", description: "Best reflexes in the game", tutorial: "Finish a FREEZE level without getting caught.", rarity: "Legendary", class: "Multiplayer" }
+  ];
+  var ach2ByKey = {};
+  ACH2.forEach(function (a) {
+    ach2ByKey[a.key] = a;
+  });
+  // what this device has: k = the badges, legend = the levels beaten without damage (bits 0-15)
+  var ach2Data = { k: {}, legend: 0 };
+  try {
+    var a2Saved = JSON.parse(window.localStorage.getItem("dashparkour-ach2") || "null");
+    if (a2Saved && typeof a2Saved === "object") {
+      ach2Data.k = a2Saved.k && typeof a2Saved.k === "object" ? a2Saved.k : {};
+      ach2Data.legend = a2Saved.legend | 0;
+    }
+  } catch (e) {}
+  var ach2Save = function ach2Save() {
+    try {
+      window.localStorage.setItem("dashparkour-ach2", JSON.stringify(ach2Data));
+    } catch (e) {}
+  };
+  // Absolute Legend's "Left:" list, like Parkour Master's
+  var ach2LegendTutorial = function ach2LegendTutorial() {
+    var base = "Beat every level without taking damage.";
+    if (ach2Data.k.a2Legend) {
+      return base;
+    }
+    var out = [];
+    for (var a = 0; a < 4; a++) {
+      var an = a === 3 ? "X" : a + 1 + "",
+        miss = [];
+      for (var q = 0; q < 4; q++) {
+        if (!(ach2Data.legend & 1 << a * 4 + q)) {
+          miss.push(an + "-" + (q + 1));
+        }
+      }
+      if (miss.length === 4) {
+        out.push("area " + an);
+      } else if (miss.length) {
+        out.push(miss.join(" "));
+      }
+    }
+    return out.length ? base + " Left: " + out.join(", ") : base;
+  };
+  var ach2Init0 = initAchievements;
+  initAchievements = function () {
+    ach2Init0();
+    if (!ACH2_ON) {
+      return;
+    }
+    var at = achievements.length;
+    for (var i = 0; i < achievements.length; i++) {
+      var b = achievements[i];
+      if (b.name === "Emotional Support" || b.name === "Full House") {
+        b.class = "Multiplayer";
+      }
+      if (b.name === "That's new") {
+        at = i; // (the new General ones go before the secret one)
+      }
+    }
+    var add = ACH2.map(function (a) {
+      achievementStates[a.key] = !!ach2Data.k[a.key];
+      return {
+        name: a.name,
+        img: imgs[a.img] && imgs[a.img].mImg ? null : imgs[a.img],
+        description: a.description,
+        tutorial: a.key === "a2Legend" ? ach2LegendTutorial() : a.tutorial,
+        rarity: a.rarity,
+        class: a.class,
+        locked: !achievementStates[a.key]
+      };
+    });
+    achievements.splice.apply(achievements, [at, 0].concat(add));
+    ach2FixOrder();
+  };
+  // the Multiplayer section: second to last (before Events when it's there)
+  var ach2FixOrder = function ach2FixOrder() {
+    if (!ACH2_ON || badgeClassOrder.indexOf("Multiplayer") >= 0) {
+      return;
+    }
+    var order = badgeClassOrder.slice(0),
+      ev = order.indexOf("Events");
+    order.splice(ev < 0 ? order.length : ev, 0, "Multiplayer");
+    badgeClassOrder = order;
+  };
+  var ach2Unlock = function ach2Unlock(key) {
+    var a = ach2ByKey[key];
+    if (!ACH2_ON || !a || ach2Data.k[key] || DKV.on) {
+      return;
+    }
+    ach2Data.k[key] = 1;
+    ach2Save();
+    achievementStates[key] = true;
+    initAchievements();
+    groupBadges();
+    if (achToastOn) {
+      sfx("achievement");
+      if (achNewKeys.indexOf(key) < 0) {
+        achNewKeys.push(key);
+      }
+      achSaveNew();
+      achToasts.push({ name: a.name, t: 0 });
+    }
+  };
+  // ---- this attempt at a level: a checkpoint touched, damage taken, FREEZE outs ----
+  var ach2Lv = { cp: false, hurt: false, fz: false, done: false, dLv: -1, d0: 0, voids: [], fullSince: 0 };
+  var ach2Reset0 = resetStats;
+  resetStats = function () {
+    ach2Lv.cp = false;
+    ach2Lv.hurt = false;
+    ach2Lv.fz = false;
+    ach2Lv.done = false;
+    return ach2Reset0.apply(this, arguments);
+  };
+  // every frame of a level (single player and multiplayer)
+  var ach2Tick = function ach2Tick() {
+    if (!ACH2_ON || !p) {
+      return;
+    }
+    if (checkpointReached) {
+      ach2Lv.cp = true;
+    }
+    if (p.health < 99.5 || p.deathTriggered) {
+      ach2Lv.hurt = true;
+    }
+    // (deaths count from the first go at this level until it's finished, retries included)
+    if (ach2Lv.dLv !== currentLevel) {
+      ach2Lv.dLv = currentLevel;
+      ach2Lv.d0 = deaths;
+    }
+  };
+  var ach2HasCp = function ach2HasCp(index) {
+    var L = levels[index];
+    var list = L && L.levels ? L.levels : [L];
+    for (var i = 0; i < list.length; i++) {
+      var objs = list[i] && list[i].objects || [];
+      for (var j = 0; j < objs.length; j++) {
+        if (objs[j].type === "checkpoint") {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+  // a finished level (once per finish)
+  var ach2Record0 = recordLevelTime;
+  recordLevelTime = function recordLevelTime(index) {
+    var r = ach2Record0.apply(this, arguments);
+    if (!ACH2_ON || ach2Lv.done || typeof MP !== "undefined" && (MP.specRun || MP.spectating) || DKV.on || levelTainted) {
+      return r;
+    }
+    ach2Lv.done = true;
+    if (!ach2Lv.cp && ach2HasCp(index)) {
+      ach2Unlock("a2Chad");
+    }
+    if (ach2Lv.dLv === index && deaths - ach2Lv.d0 > 20) {
+      ach2Unlock("a2Comeback");
+    }
+    ach2Lv.dLv = -1; // (the next go at it counts from 0 again)
+    if (!ach2Lv.hurt && index >= 0 && index < 16 && !(ach2Data.legend & 1 << index)) {
+      ach2Data.legend |= 1 << index;
+      ach2Save();
+      if (ach2Data.legend === 65535) {
+        ach2Unlock("a2Legend");
+      } else {
+        initAchievements(); // (its "Left:" list)
+        groupBadges();
+      }
+    }
+    return r;
+  };
+  // So long, be Gone: two different Boings into the void within a minute
+  var ach2BoingVoid = function ach2BoingVoid(b) {
+    if (!ACH2_ON) {
+      return;
+    }
+    var now = Date.now();
+    ach2Lv.voids = ach2Lv.voids.filter(function (v) {
+      return now - v.t < 60000;
+    });
+    for (var i = 0; i < ach2Lv.voids.length; i++) {
+      if (ach2Lv.voids[i].b !== b) {
+        ach2Unlock("a2BeGone");
+      }
+    }
+    ach2Lv.voids.push({ b: b, t: now });
+  };
+  // every frame, on any screen: Chaos (12 in the party) and Popular (your party full for 5 minutes)
+  var ach2MpTick = function ach2MpTick() {
+    if (!ACH2_ON || typeof MP === "undefined" || !MP.active) {
+      ach2Lv.fullSince = 0;
+      return;
+    }
+    var n = mpCount();
+    if (n >= 12) {
+      ach2Unlock("a2Chaos");
+    }
+    var full = MP.isHost && SRV.party && SRV.party.max >= 2 && n >= SRV.party.max;
+    if (!full) {
+      ach2Lv.fullSince = 0;
+    } else if (!ach2Lv.fullSince) {
+      ach2Lv.fullSince = Date.now();
+    } else if (Date.now() - ach2Lv.fullSince >= 300000) {
+      ach2Unlock("a2Popular");
+    }
+  };
+  // Timing Master: your own finish in FREEZE, never out on a red light this level
+  var ach2RaceFinish = function ach2RaceFinish() {
+    if (ACH2_ON && MP.mode === "freeze" && !ach2Lv.fz) {
+      ach2Unlock("a2Timing");
+    }
+  };
+  // Photo Finish: the host hears every finish of a RACE; two players within 0.5 s of each
+  // other get a message (games without the new badges ignore it)
+  var ach2Fins = { ses: null, list: [] };
+  var ach2FinHeard = function ach2FinHeard(m, spec) {
+    if (!MP.isHost || spec || MP.mode !== "race" || m.ses !== MP.session) {
+      return;
+    }
+    if (ach2Fins.ses !== m.ses) {
+      ach2Fins = { ses: m.ses, list: [] };
+    }
+    var now = Date.now();
+    for (var i = 0; i < ach2Fins.list.length; i++) {
+      var f = ach2Fins.list[i];
+      if (f.id !== m.id && now - f.t <= 500) {
+        var pm = { t: "a2pf", ses: m.ses, ids: [f.id, m.id] };
+        mpBroadcast(pm);
+        mpHandle(pm, MP.myId);
+      }
+    }
+    ach2Fins.list.push({ id: m.id, t: now });
+  };
+  // Built Different: #1 on a level's board (after a time counts, and once a visit on the Goals screen)
+  var ach2BoardCheck = function ach2BoardCheck(index) {
+    if (!ACH2_ON || ach2Data.k.a2Built || !window.DKScores || !window.DKScores.player || !window.DKScores.call) {
+      return;
+    }
+    window.DKScores.call("/board/dash-" + (index + 1) + "?n=1").then(function (j) {
+      // (#1 of at least 5 players, the same rule as the scores server's builtDifferent)
+      if (j && j.me && j.me.r === 1 && (j.me.of || j.players || 0) >= 5) {
+        ach2Unlock("a2Built");
+      }
+    }, function () {});
+  };
+  var ach2Scanned = false;
+  var ach2BoardScan = function ach2BoardScan() {
+    if (ach2Scanned || !ACH2_ON || ach2Data.k.a2Built || !window.DKScores || !window.DKScores.player) {
+      return;
+    }
+    ach2Scanned = true;
+    for (var i = 0; i < 16; i++) {
+      ach2BoardCheck(i);
+    }
+  };
+  // ---- the tabs: fixed buttons down the right side, middle height ----
+  // tabs: [{ label, short, col, y (where the section is now, on screen) }]; pick(i) scrolls there
+  var ach2TabLatch = false;
+  var ach2TabHov = {};
+  var ach2Tabs = function ach2Tabs(key, tabs, cy, room, activeY, pick) {
+    if (!tabs.length) {
+      return;
+    }
+    if (!__p.mouseIsPressed) {
+      ach2TabLatch = false;
+    }
+    var full = room >= 96;
+    var w = full ? __p.constrain(room - 10, 96, 124) : 40,
+      h = 36,
+      gap = 8;
+    var top = cy - (tabs.length * h + (tabs.length - 1) * gap) / 2;
+    var xR = 600 + widePad;
+    var active = 0;
+    for (var a = 0; a < tabs.length; a++) {
+      if (tabs[a].y <= activeY) {
+        active = a;
+      }
+    }
+    __p.pushStyle();
+    for (var i = 0; i < tabs.length; i++) {
+      var T = tabs[i],
+        y = top + i * (h + gap);
+      var on = !transitionActive && worldMouseX > xR - w - 12 && worldMouseX < xR && worldMouseY > y && worldMouseY < y + h;
+      var hk = key + i;
+      ach2TabHov[hk] = __p.lerp(ach2TabHov[hk] || 0, on ? 1 : 0, dtLerp(0.25));
+      var out = (i === active ? 10 : 0) + 6 * ach2TabHov[hk];
+      var x = xR - w - out;
+      __p.noStroke();
+      __p.fill(0, 0, 0, 45);
+      __p.rect(x + 3, y + 4, w + out + 20, h, 10);
+      __p.stroke(0);
+      __p.strokeWeight(i === active ? 4 : 3);
+      __p.fill(T.col);
+      __p.rect(x, y, w + out + 20, h, 10);
+      if (i === active) {
+        __p.noStroke();
+        __p.fill(255, 255, 255, 60);
+        __p.rect(x + 4, y + 4, w + out - 4, h * 0.38, 7);
+      }
+      var label = full ? T.label : T.short;
+      var sz = __p.min(9, (w - 16) / __p.max(1, arcMeasureLine(label, 1)));
+      arcAlign(__p.CENTER);
+      arcSize(sz);
+      __p.stroke(255);
+      arcText(label, x + w / 2, y + h / 2);
+      if (on) {
+        __p.cursor(__p.HAND);
+        if (__p.mouseIsPressed && !ach2TabLatch) {
+          ach2TabLatch = true;
+          pick(i);
+        }
+      }
+    }
+    arcAlign(__p.LEFT);
+    __p.popStyle();
+  };
+  var ACH2_CLASS_COL = { General: [0, 120, 255], Obstacles: [235, 120, 0], Worlds: [0, 165, 80], Multiplayer: [150, 60, 220], Events: [214, 30, 42] };
+  var ach2SecY = {};
+  // the Goals screen's tabs (s: the badge size)
+  var ach2GoalsTabs = function ach2GoalsTabs(s) {
+    if (!ACH2_ON) {
+      return;
+    }
+    var want = 196 + 26 + s / 1.4 + s / 5; // (a section's first row just under the header)
+    var tabs = [];
+    for (var i = 0; i < badgeClassOrder.length; i++) {
+      var c = badgeClassOrder[i];
+      if (ach2SecY[c] === undefined) {
+        continue;
+      }
+      var col = ACH2_CLASS_COL[c] || [0, 165, 80];
+      tabs.push({ label: c, short: c.slice(0, 3).toUpperCase(), col: __p.color(col[0], col[1], col[2]), y: ach2SecY[c], cls: c });
+    }
+    ach2Tabs("g", tabs, 400, widePad + 600 - 490, want + 40, function (k) {
+      targetY = __p.constrain(startY + want - tabs[k].y, goalsMinY, 300);
+    });
+  };
+  var ach2ShopSecs = [];
+  // the shop's tabs: Area 1, 2, 3, X (once it's open), Special (once you have one) and Event (while it has a skin to show)
+  var ach2ShopTabs = function ach2ShopTabs() {
+    if (!ACH2_ON) {
+      return;
+    }
+    var names = { "1": "Area 1", "2": "Area 2", "3": "Area 3", X: "Area X", S: "Special", E: "Event" };
+    var tabs = [];
+    for (var i = 0; i < ach2ShopSecs.length; i++) {
+      var S = ach2ShopSecs[i];
+      if (!names[S.areaId] || !S.show || S.y === undefined) {
+        continue;
+      }
+      tabs.push({ label: names[S.areaId], short: S.areaId, col: S.col, y: displayY(S.y - 20), at: S.y });
+    }
+    ach2Tabs("s", tabs, 355, widePad + 600 - 580, 300, function (k) {
+      targetScroll = __p.constrain(tabs[k].at - 20 - 150, 0, 1000 + holShopMore());
+    });
+  };
+
   // Loading setup [
   // Images for you to load
   var imgs = {
@@ -51453,6 +51850,322 @@ function program() {
       }
     }
   };
+
+  // [2026-12-23] the new achievements' pictures (/test only: see ACH2_ON). Placeholder art
+  // made from the game's own sprites where there is one, until the mock-ups come.
+  if (ACH2_ON) {
+    // a real Dash (the Player sprite), any colour (dashTint), centred on x, y
+    var A2_EYE_X = 9, A2_EYE_Y = -5, A2_TROPHY_DX = 200, A2_TROPHY_DY = 175, A2_CUP_Y = 245;
+    // (opt: hurt = his hurt face; vx = which way his eyes look; brows = determined eyebrows,
+    // the ones the Mustache skin has)
+    var a2Dash = function a2Dash(x, y, sc, tint, rot, mouth, opt) {
+      opt = opt || {};
+      var pl = new Player(0, 0, 0);
+      pl.mouth = mouth || "smile";
+      if (opt.hurt) {
+        pl.hurtFrames = 30;
+      }
+      if (opt.vx) {
+        pl.vx = opt.vx;
+      }
+      var base0 = Player.prototype.drawBase;
+      if (opt.brows) {
+        Player.prototype.drawBase = function (w, h, c, fX, fY) {
+          base0.apply(this, arguments);
+          var u = this.w / 40,
+            so = this.w * 0.25;
+          __p.stroke(0);
+          __p.strokeWeight(2.6 * u);
+          __p.line(fX / 2 - so - 7 * u, fY - 12 * u, fX / 2 - so + 6 * u, fY - 6.5 * u);
+          __p.line(fX / 2 + so + 7 * u, fY - 12 * u, fX / 2 + so - 6 * u, fY - 6.5 * u);
+        };
+      }
+      var keepTint = dashTint;
+      dashTint = tint === undefined ? null : tint;
+      __p.pushMatrix();
+      __p.translate(x, y);
+      __p.rotate(rot || 0);
+      __p.scale(sc);
+      try {
+        pl.draw();
+      } finally {
+        Player.prototype.drawBase = base0;
+      }
+      __p.popMatrix();
+      dashTint = keepTint;
+    };
+    // the levels' grey ground along the bottom
+    var a2Ground = function a2Ground(y) {
+      __p.noStroke();
+      __p.fill(150);
+      __p.rect(-20, y, 640, 700 - y, 30);
+    };
+    // graph paper like the levels' background
+    var a2Paper = function a2Paper(bg, line) {
+      __p.background(bg);
+      __p.stroke(line);
+      __p.strokeWeight(6);
+      for (var g = 0; g <= 600; g += 75) {
+        __p.line(g, 0, g, 600);
+        __p.line(0, g, 600, g);
+      }
+    };
+    // the level's end: its blue pad with green bubbles rising off it
+    var a2Portal = function a2Portal(x, y, w) {
+      __p.noStroke();
+      var bub = [[-0.35, -0.9, 0.11], [-0.1, -1.5, 0.08], [0.2, -1.1, 0.1], [0.38, -1.8, 0.07], [0.05, -2.3, 0.06]];
+      for (var i = 0; i < bub.length; i++) {
+        __p.fill(0, 200, 100, 190);
+        __p.ellipse(x + bub[i][0] * w, y + bub[i][1] * w * 0.3, bub[i][2] * w, bub[i][2] * w);
+      }
+      __p.fill(0, 75, 255);
+      __p.stroke(0);
+      __p.strokeWeight(w / 40);
+      __p.rect(x - w / 2, y - w * 0.065, w, w * 0.13, w * 0.08);
+    };
+    // a checkpoint as the levels draw it: a grey pole on a base, with its red flag
+    var a2Checkpoint = function a2Checkpoint(x, y, s) {
+      __p.noStroke();
+      __p.fill(170);
+      __p.rect(x - s * 0.5, y - s * 0.1, s, s * 0.2, s * 0.1);
+      __p.rect(x - s * 0.1, y - s * 1.15, s * 0.2, s * 1.1, s * 0.08);
+      __p.noStroke();
+      __p.fill(210, 0, 0);
+      __p.beginShape();
+      __p.vertex(x + s * 0.1, y - s * 1.12);
+      __p.bezierVertex(x + s * 0.35, y - s * 1.05, x + s * 0.55, y - s * 0.95, x + s * 0.8, y - s * 0.92);
+      __p.bezierVertex(x + s * 0.55, y - s * 0.82, x + s * 0.35, y - s * 0.72, x + s * 0.1, y - s * 0.66);
+      __p.endShape(__p.CLOSE);
+      __p.fill(255, 255, 255, 90);
+      __p.rect(x - s * 0.06, y - s * 1.1, s * 0.05, s * 0.9, s * 0.03);
+    };
+    imgs.a2ChadIcon = {
+      // What a Chad: a checkpoint nobody reached (still grey), Dash already past it
+      w: __p.width,
+      h: __p.height,
+      mImg: function mImg() {
+        a2Paper(__p.color(236, 250, 255), __p.color(150, 215, 255));
+        __p.noStroke();
+        __p.fill(150);
+        __p.rect(-20, 430, 640, 200, 30);
+        a2Checkpoint(262, 432, 290);
+      }
+    };
+    imgs.a2ChaosIcon = {
+      // Chaos: a pile of twelve Dashes in every colour
+      w: __p.width,
+      h: __p.height,
+      mImg: function mImg() {
+        __p.background(255, 236, 236);
+        var cols = [[255, 0, 0], [0, 110, 255], [0, 190, 80], [255, 190, 0], [170, 60, 255], [255, 120, 200], [0, 200, 220], [255, 110, 0], [120, 120, 120], [30, 30, 30], [140, 90, 40], [255, 255, 255]];
+        var at = [[140, 470, -20], [300, 490, 8], [460, 470, 25], [210, 370, 15], [390, 375, -12], [100, 290, 35], [300, 280, -5], [500, 290, -30], [195, 190, -18], [405, 185, 20], [300, 100, 10], [480, 120, -40]];
+        for (var i = 0; i < at.length; i++) {
+          var c = cols[i];
+          a2Dash(at[i][0], at[i][1], 3.1, __p.color(c[0], c[1], c[2]), at[i][2], i % 3 ? "open" : undefined);
+        }
+      }
+    };
+    imgs.a2Area0Icon = {
+      // Area 0: the thing trailing behind ECH0, and Dash falling into it
+      w: __p.width,
+      h: __p.height,
+      mImg: function mImg() {
+        ech0Background(-400, -500);
+        __p.noStroke();
+        for (var r = 0; r < 6; r++) {
+          __p.fill(150, 60, 255, 30);
+          __p.ellipse(300, 330, 420 - r * 60, 420 - r * 60);
+        }
+        a2Dash(300, 300, 4.2, undefined, 28, "open", { hurt: true });
+      }
+    };
+    imgs.a2LegendIcon = {
+      // Absolute Legend: "1%"
+      w: __p.width,
+      h: __p.height,
+      mImg: function mImg() {
+        __p.background(70, 0, 130);
+        __p.noStroke();
+        for (var r = 0; r < 5; r++) {
+          __p.fill(255, 215, 80, 26);
+          __p.ellipse(300, 300, 520 - r * 80, 520 - r * 80);
+        }
+        arcAlign(__p.CENTER);
+        __p.stroke(40, 0, 80);
+        arcSize(84);
+        arcText("1%", 312, 322);
+        __p.stroke(255, 215, 80);
+        arcText("1%", 300, 310);
+        arcAlign(__p.LEFT);
+      }
+    };
+    imgs.a2PopularIcon = {
+      // Popular: Dash in sunglasses, in a spotlight
+      w: __p.width,
+      h: __p.height,
+      mImg: function mImg() {
+        __p.background(25, 20, 45);
+        __p.noStroke();
+        __p.fill(255, 245, 190, 70);
+        __p.quad(250, -20, 350, -20, 520, 560, 80, 560);
+        __p.fill(255, 245, 190, 110);
+        __p.ellipse(300, 520, 440, 90);
+        a2Dash(300, 370, 6, undefined, 0);
+        // the shades (over his eyes)
+        var gy = 370 + A2_EYE_Y * 6;
+        __p.fill(15);
+        __p.stroke(15);
+        __p.strokeWeight(10);
+        __p.rect(300 - A2_EYE_X * 6 - 46, gy - 26, 92, 54, 16);
+        __p.rect(300 + A2_EYE_X * 6 - 46, gy - 26, 92, 54, 16);
+        __p.line(300 - A2_EYE_X * 6 + 40, gy - 12, 300 + A2_EYE_X * 6 - 40, gy - 12);
+        __p.noStroke();
+        __p.fill(255, 255, 255, 120);
+        __p.rect(300 - A2_EYE_X * 6 - 34, gy - 18, 28, 12, 6);
+        __p.rect(300 + A2_EYE_X * 6 - 34, gy - 18, 28, 12, 6);
+      }
+    };
+    imgs.a2PhotoIcon = {
+      // Photo Finish: two Dashes coming down on the end portal together, and a camera flash
+      w: __p.width,
+      h: __p.height,
+      mImg: function mImg() {
+        a2Paper(__p.color(236, 250, 255), __p.color(150, 215, 255));
+        a2Ground(470);
+        a2Portal(300, 462, 420);
+        // (coming down side by side, each eyeing the other)
+        a2Dash(200, 330, 4, undefined, -6, "closed", { vx: 9, brows: true });
+        a2Dash(400, 318, 4, __p.color(0, 110, 255), 6, "closed", { vx: -9, brows: true });
+      }
+    };
+    imgs.a2BeGoneIcon = {
+      // So long, be Gone: like So Long, with two Boings on their way down
+      w: __p.width,
+      h: __p.height,
+      mImg: function mImg() {
+        drawIdleBoing(200, 500, 250);
+        drawIdleBoing(400, 500, 250);
+      }
+    };
+    imgs.a2TimingIcon = {
+      // Timing Master: Parkour Master turned round, on a red light
+      w: __p.width,
+      h: __p.height,
+      mImg: function mImg() {
+        __p.background(255, 225, 225);
+        __p.noStroke();
+        for (var r = 0; r < 5; r++) {
+          __p.fill(255, 0, 0, 40);
+          __p.ellipse(300, 310, 520 - r * 70, 500 - r * 70);
+        }
+        // his cape, drawn still behind him (the cloth one moves)
+        var k = 470 / 360,
+          cx = 300,
+          cy = 300;
+        __p.pushMatrix();
+        __p.translate(cx, cy);
+        __p.scale(k);
+        __p.translate(-300, -285);
+        __p.noStroke();
+        __p.fill(40, 20, 120);
+        __p.beginShape();
+        __p.vertex(300 - 126.3, 281.4);
+        __p.vertex(300 + 126.3, 276);
+        __p.bezierVertex(300 + 150, 330, 300 + 165, 400, 300 + 150, 455);
+        __p.bezierVertex(300 + 60, 470, 300 - 60, 470, 300 - 150, 455);
+        __p.bezierVertex(300 - 165, 400, 300 - 150, 330, 300 - 126.3, 281.4);
+        __p.endShape(__p.CLOSE);
+        __p.popMatrix();
+        pmNoCape = true;
+        parkMast(cx, cy, 470, undefined);
+        pmNoCape = false;
+      }
+    };
+    imgs.a2ComebackIcon = {
+      // Comeback Kid: Dash made it to the portal, dizzy (spirals for eyes)
+      w: __p.width,
+      h: __p.height,
+      mImg: function mImg() {
+        a2Paper(__p.color(236, 255, 240), __p.color(160, 230, 180));
+        a2Ground(478);
+        a2Portal(300, 470, 380);
+        var x = 300,
+          y = 330,
+          sz = 230;
+        __p.noStroke();
+        __p.fill(255, 0, 0);
+        __p.rect(x - sz / 2, y - sz / 2, sz, sz, sz * 0.25);
+        var spiral = function (cx, cy, r) {
+          __p.noStroke();
+          __p.fill(255);
+          __p.ellipse(cx, cy, r * 2.2, r * 2.2);
+          __p.noFill();
+          __p.stroke(0);
+          __p.strokeWeight(6);
+          __p.beginShape();
+          for (var a = 0; a < 720; a += 15) {
+            var rr = r * a / 720;
+            __p.vertex(cx + Math.cos(a * Math.PI / 180) * rr, cy + Math.sin(a * Math.PI / 180) * rr);
+          }
+          __p.endShape();
+        };
+        spiral(x - 50, y - 25, 34);
+        spiral(x + 50, y - 25, 34);
+        __p.noFill();
+        __p.stroke(0);
+        __p.strokeWeight(9);
+        __p.beginShape();
+        for (var k = 0; k <= 6; k++) {
+          __p.vertex(x - 60 + k * 20, y + 60 + (k % 2 ? 12 : 0));
+        }
+        __p.endShape();
+        // stars going round his head
+        __p.fill(255, 220, 40);
+        __p.strokeWeight(4);
+        for (var st = 0; st < 3; st++) {
+          var ang = st * 2.1 + 0.4;
+          var px = x + Math.cos(ang) * 150,
+            py = y - 140 + Math.sin(ang) * 30;
+          __p.beginShape();
+          for (var q = 0; q < 10; q++) {
+            var rq = q % 2 ? 9 : 22;
+            __p.vertex(px + Math.cos(q * Math.PI / 5 - Math.PI / 2) * rq, py + Math.sin(q * Math.PI / 5 - Math.PI / 2) * rq);
+          }
+          __p.endShape(__p.CLOSE);
+        }
+      }
+    };
+    imgs.a2BuiltIcon = {
+      // Built Different: the trophy, with #1 on it
+      w: __p.width,
+      h: __p.height,
+      mImg: function mImg() {
+        __p.background(70, 0, 130);
+        __p.noStroke();
+        for (var r = 0; r < 5; r++) {
+          __p.fill(255, 215, 80, 30);
+          __p.ellipse(300, 300, 540 - r * 80, 540 - r * 80);
+        }
+        __p.fill(211, 175, 55);
+        achievementsLogo(300 - A2_TROPHY_DX, 300 - A2_TROPHY_DY, 400);
+        // "#1" on the cup, over its star (the font has no #: it's drawn)
+        __p.noStroke();
+        __p.fill(211, 175, 55);
+        __p.ellipse(300, A2_CUP_Y, 150, 130);
+        var cy1 = A2_CUP_Y - 45;
+        __p.stroke(255);
+        __p.strokeWeight(11);
+        __p.line(262, cy1 + 10, 254, cy1 + 82);
+        __p.line(286, cy1 + 10, 278, cy1 + 82);
+        __p.line(244, cy1 + 31, 300, cy1 + 31);
+        __p.line(240, cy1 + 61, 296, cy1 + 61);
+        __p.strokeWeight(15);
+        __p.line(340, cy1 + 2, 340, cy1 + 90);
+        __p.line(340, cy1 + 2, 320, cy1 + 22);
+        __p.line(318, cy1 + 90, 362, cy1 + 90);
+      }
+    };
+  }
   var skinsLoaded = false;
 
   // Delay before loading each image. Generally 0 is fine, but if you have large images that take longer to load they could jump, so you can increase this to make it appear less jumpy.
@@ -51696,6 +52409,7 @@ function program() {
       mpTick(); // [MP] network + input edge detection
       admTick(); // [ADMIN]
       admAfterTick();
+      ach2MpTick(); // [2026-12-23] Chaos, Popular (/test)
       if (!goalsReady) {
         initAchievements();
         groupBadges();
@@ -51838,6 +52552,8 @@ function program() {
             //]
             break;
           case "Goals":
+            ach2FixOrder(); // [2026-12-23]
+            ach2BoardScan();
             if (achNewCount) {
               achNewKeys = []; // [v1.1] seen
               achSaveNew();
@@ -51890,6 +52606,7 @@ function program() {
               arcText("Click a badge to see what it is and how to earn it.", 70 - __p.min(widePad, 30), 110, 360);
             }
             drawBadgeDetails(100, 100, 18);
+            ach2GoalsTabs(badgeSpacing); // [2026-12-23] the section tabs (/test)
             backButton(40 - widePad, 40, 50);
             //]
             break;
@@ -52311,11 +53028,13 @@ function program() {
             __p.image(skinCache[0], 55, displayY(currentY + 60));
             equipButton(15, displayY(currentY + 100), 80, 0, 39);
             currentY += 200;
+            ach2ShopSecs = sections; // [2026-12-23] (for the tabs)
             for (var s = 0; s < sections.length; s++) {
               var sec = sections[s];
               if (!sec.show) {
                 continue;
               }
+              sec.y = currentY;
               if (sec.unlocked) {
                 __p.stroke(0);
                 arcSize(18);
@@ -52417,6 +53136,7 @@ function program() {
             __p.stroke(0);
             voucherCountText(480, 60, 100);
             lvlVoucher(420, 45, 100);
+            ach2ShopTabs(); // [2026-12-23] the area tabs (/test)
             backButton(40 - widePad, 40, 50);
 
             //]
@@ -53302,6 +54022,7 @@ function program() {
             }
             mpGuardWaiting(); // [MP]
             admGuard(); // [ADMIN] invincible
+            ach2Tick(); // [2026-12-23] new achievements (/test)
             if (p.health <= 0 && !p.deathTriggered) {
               deaths++;
               if (dkPlay && !DKV.on) {
@@ -59059,6 +59780,7 @@ function program() {
     if (MP.finished || MP.spectating || MP.specRun) {
       return; // [v1.7] (spectators aren't in the race: one used to win it)
     }
+    ach2RaceFinish(); // [2026-12-23] Timing Master (/test)
     MP.finished = true;
     var msg = {
       t: "fin",
@@ -60130,6 +60852,7 @@ function program() {
     p.lastHurtBy = why;
     p.health = 0;
     p.hurtFrames = 15;
+    ach2Lv.fz = true; // [2026-12-23] (no Timing Master this level)
     MP.fzOutPend = true; // (until the death plays: past the red light's guard and Invincible)
     MP.fzOutLife = MP.lifeN || 0; // [v1.10] (this life only: see mpFzTick)
   };
@@ -61027,10 +61750,17 @@ function program() {
         var finSpec = m.id === MP.myId ? MP.spectating || MP.specRun : !!finPl && (finPl.spec || !!(finPl.st && finPl.st.spc));
         // [v1.7] one result per race: after the results closed, a late finish
         // decided it again (a second RACE OVER, with new percents, and its unlock)
+        ach2FinHeard(m, finSpec); // [2026-12-23] Photo Finish (/test)
         if (MP.isHost && m.ses === MP.session && !MP.raceDecided && !finSpec && MP.raceDoneSes !== m.ses) {
           MP.raceDecided = true;
           MP.raceDoneSes = m.ses;
           mpEndRace(m.id);
+        }
+        return;
+      case "a2pf":
+        // [2026-12-23] Photo Finish: you finished within 0.5 s of another player (/test)
+        if (m.ses === MP.session && m.ids && m.ids.indexOf(MP.myId) >= 0) {
+          ach2Unlock("a2Photo");
         }
         return;
       case "race":
