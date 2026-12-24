@@ -229,6 +229,14 @@ function open(o) {
       if (f.endsWith(".json")) { const bid = f.slice(0, -5); if (BID.test(bid) && !wanted.has(bid)) remove(bid); }
     }
   }
+  // [2026-12-24] with no origin, reading window.caches throws, and Unity's loader reads it before
+  // anything else: it stopped at its loading bar. Put first in each page, this makes it "not there".
+  const SHIM = "<script>try{window.caches}catch(e){Object.defineProperty(window,'caches',{value:void 0})}</script>";
+  const shimmed = (buf) => {
+    const head = buf.toString("latin1").search(/<head[\s>]/i); // (latin1: one character a byte, so the place is the byte)
+    const at = head < 0 ? 0 : buf.indexOf(">", head) + 1;
+    return Buffer.concat([buf.subarray(0, at), Buffer.from(SHIM), buf.subarray(at)]);
+  };
   // the file a request names, sent: false if there is none. (Who may see it has been decided already.)
   function send(req, res, bid, rel) {
     // (this server's own address, written out: in a sandbox with no origin, 'self' matches nothing)
@@ -240,14 +248,17 @@ function open(o) {
     const file = path.join(BDIR, bid, ...rel.split("/"));
     let st;
     try { st = fs.statSync(file); } catch (e) { return false; }
+    let page = null;
+    if (/\.html?$/i.test(rel) && !f.enc) { try { page = shimmed(fs.readFileSync(file)); } catch (e) { return false; } }
     const h = {
-      "Content-Type": f.type, "Content-Length": st.size, ...(f.enc ? { "Content-Encoding": f.enc } : {}),
+      "Content-Type": f.type, "Content-Length": page ? page.length : st.size, ...(f.enc ? { "Content-Encoding": f.enc } : {}),
       "Access-Control-Allow-Origin": "*", "Cross-Origin-Resource-Policy": "cross-origin", "Cache-Control": "private, max-age=600",
       "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
       "Content-Security-Policy": csp(self)
     };
     res.writeHead(200, h);
     if (req.method === "HEAD") { res.end(); return true; }
+    if (page) { res.end(page); return true; }
     const s = fs.createReadStream(file);
     s.on("error", () => res.destroy());
     s.pipe(res);
