@@ -98,6 +98,6 @@ module.exports = { key: "new-languages-1", entries: [].concat(
     ["Classes", "records and structs", "Small value types"],
     ["Errors", "try, catch and finally", "Handle something going wrong"],
     ["Errors", "reading compiler messages", "What CS errors in Code Lab mean"],
-    ["Code Lab", "C# in Code Lab", "Mono and Roslyn, the older C#, why Main must be static, how Input works"]
+    ["Code Lab", "C# in Code Lab", "C# 15 on .NET 11, what doesn't work in the browser, and how Input works"]
   ])
 ) };
