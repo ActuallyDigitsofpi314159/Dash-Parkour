@@ -66187,7 +66187,8 @@ function program() {
   // [v1.8] the start screen on the website (before the first click): the Area 1 grid,
   // the logo, your Dash bouncing in the middle, a parade of skins hopping by, and a
   // pulsing CLICK TO START (the save code button under it is part of the page)
-  var startScreenSkins = null;
+  var startScreenSkins = null,
+    startScreenSkinsEv = null;
   var dashStartScreen = function dashStartScreen() {
     var t = __p.millis() / 1000;
     __p.pushStyle();
@@ -66199,11 +66200,15 @@ function program() {
       __p.ellipse(300, 300, 160 + k * 52, 120 + k * 40);
     }
     // the parade along the bottom
-    if (!startScreenSkins) {
-      startScreenSkins = skins.map(function (sk) {
+    // ([2026-12-23] the Events skins only while the event runs, then only for those who
+    // earned them, like the shop: Santa Dash no longer hops by for everyone after Jan 1)
+    var paradeEv = typeof holShowEvent === "function" ? holShowEvent() : false;
+    if (!startScreenSkins || startScreenSkinsEv !== paradeEv) {
+      startScreenSkinsEv = paradeEv;
+      startScreenSkins = skins.filter(function (sk) {
+        return sk.id !== 1 && sk.id !== 22 && (sk.area !== "E" || paradeEv);
+      }).map(function (sk) {
         return sk.id;
-      }).filter(function (id) {
-        return id !== 1 && id !== 22;
       });
     }
     var span = wideW + 160,
