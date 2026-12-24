@@ -231,7 +231,14 @@ function open(o) {
   }
   // [2026-12-24] with no origin, reading window.caches throws, and Unity's loader reads it before
   // anything else: it stopped at its loading bar. Put first in each page, this makes it "not there".
-  const SHIM = "<script>try{window.caches}catch(e){Object.defineProperty(window,'caches',{value:void 0})}</script>";
+  // [2026-12-24] It also answers Code Lab's "take a thumbnail": the biggest canvas as a JPEG of up to 250 x 250.
+  // (WebGL keeps its picture only if asked when the context is made, so it is asked for here.)
+  const SHIM = "<script>try{window.caches}catch(e){Object.defineProperty(window,'caches',{value:void 0})}" +
+    "(function(){var P=HTMLCanvasElement.prototype,g=P.getContext;P.getContext=function(t,a){if(/webgl/i.test(t))a=Object.assign({},a,{preserveDrawingBuffer:true});return g.call(this,t,a)};" +
+    "addEventListener('message',function(e){if(e.source!==parent||!e.data||e.data.type!=='dk-shot')return;var u='';try{" +
+    "var c=Array.prototype.slice.call(document.querySelectorAll('canvas')).sort(function(x,y){return y.width*y.height-x.width*x.height})[0];" +
+    "var k=Math.min(1,250/Math.max(c.width,c.height)),o=document.createElement('canvas');o.width=Math.max(1,Math.floor(c.width*k));o.height=Math.max(1,Math.floor(c.height*k));" +
+    "o.getContext('2d').drawImage(c,0,0,o.width,o.height);u=o.toDataURL('image/jpeg',0.82)}catch(x){}parent.postMessage({type:'dk-shot',url:u},'*')})})()</script>";
   const shimmed = (buf) => {
     const head = buf.toString("latin1").search(/<head[\s>]/i); // (latin1: one character a byte, so the place is the byte)
     const at = head < 0 ? 0 : buf.indexOf(">", head) + 1;
