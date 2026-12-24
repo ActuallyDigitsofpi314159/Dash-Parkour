@@ -790,8 +790,8 @@ function open(opts) {
   const BUILDS = require("./scores-lab-builds").open({ dir: DIR, now, log });
   // [2026-12-21] a linked GitHub account: a Godot or Unity program is shown from its maker's own github.io site (nothing stored here)
   const GH = require("./scores-lab-github").open({ dir: DIR, now, log });
-  // (game uploads kept on this server are switched off unless DK_LAB_UPLOADS=1: the games stay on GitHub)
-  const UPLOADS = () => process.env.DK_LAB_UPLOADS === "1";
+  // [2026-12-24] game uploads kept on this server are on; DK_LAB_UPLOADS=0 switches them off
+  const UPLOADS = () => process.env.DK_LAB_UPLOADS !== "0";
   // the address of a Godot or Unity program has to be on its maker's own linked GitHub Pages: "" if so, else what to tell them
   const pagesOwner = (ownerId, files) => {
     const web = files && files.web;

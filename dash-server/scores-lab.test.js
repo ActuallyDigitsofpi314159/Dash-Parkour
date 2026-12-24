@@ -852,7 +852,7 @@ test("GitHub links: a code in the bio proves the account; one name, one account;
   BIOS["alice-dev"] = "bio " + (await call("/api/lab/github/start", { login: "alice-dev" }, b)).j.github.pending.code;
   assert.strictEqual((await call("/api/lab/github/check", {}, b)).j.github.login, "alice-dev");
   // the uploads kept on this server are off unless switched on
-  process.env.DK_LAB_UPLOADS = "";
+  process.env.DK_LAB_UPLOADS = "0";
   const q = (await make(b, { format: "unity", files: { web: "" } })).j.program;
   const up = await fetch(base + "/api/lab/build?id=" + q.id, { method: "POST", headers: { "Content-Type": "application/zip", "X-DK-Key": b, Origin: "https://digitsandkineto.com", "CF-Connecting-IP": ipOfKey(b) }, body: Buffer.from("PK") });
   assert.strictEqual(up.status, 403);
