@@ -51090,7 +51090,7 @@ function program() {
   //]
 
   // ===================================================================
-  // [2026-12-23] NEW ACHIEVEMENTS, on /test only for now (ACH2_ON: the page is under /test/).
+  // [2026-12-23] NEW ACHIEVEMENTS: on /test now, everywhere from January 4, 2027 (ACH2_ON).
   // Ten new badges; a Multiplayer section (second to last, Events stays last) with Emotional
   // Support and Full House moved into it; and the category tabs on the Goals screen and in
   // the shop (fixed buttons on the right, middle height: a press scrolls to that section).
@@ -51099,13 +51099,19 @@ function program() {
   // main site's game still reads every code).
   // Tiers: Green = Rare, Red = Legendary, Purple = Impossible (the ring colours).
   // ===================================================================
-  var ACH2_ON = function () {
+  // [2026-12-24] They open on January 4, 2027 at midnight by the player's own clock (the moment
+  // the "NEW Achievements coming JAN. 4TH" banner ends: ACH_BAN_TO), and right away on /test.
+  // Nothing of them shows before that. A game left open over that midnight turns them on as
+  // it plays (ach2AcctTick: ach2TurnOn).
+  var ACH2_FROM = ACH_BAN_TO;
+  var ach2Opens = function ach2Opens() {
     try {
-      return !!window.dashTestSite || /^\/test\//.test(window.location.pathname || "");
+      return !!window.dashTestSite || /^\/test\//.test(window.location.pathname || "") || Date.now() >= ACH2_FROM;
     } catch (e) {
       return false;
     }
-  }();
+  };
+  var ACH2_ON = ach2Opens();
   var ACH2 = [
     { key: "a2Chad", name: "What a Chad", img: "a2ChadIcon", description: "Who needs those anyway?", tutorial: "Beat a level without touching a checkpoint.", rarity: "Rare", class: "General" },
     { key: "a2Comeback", name: "Comeback Kid", img: "a2ComebackIcon", description: "Way to power through", tutorial: "Finish a level after more than 20 deaths.", rarity: "Rare", class: "General" },
@@ -51158,7 +51164,7 @@ function program() {
       }
     } catch (e) {}
     // (and the ones in this save file's code, when it's this account's: see ach2FromSave)
-    if (typeof ach2AddCode === "function" && ach2AddCode()) {
+    if (ACH2_ON && typeof ach2AddCode === "function" && ach2AddCode()) {
       ach2Save();
     }
   };
@@ -51207,7 +51213,8 @@ function program() {
   // (add: another device's save merged in, so both codes' count; otherwise this save file's code
   // was loaded and only its badges are kept for later: another account's never carry over)
   var ach2FromSave = function ach2FromSave(data, add) {
-    if (!ACH2_ON || !data || DKV.on) {
+    // (before they open, only noted: added when they do, see ach2TurnOn)
+    if (!data || DKV.on) {
       return;
     }
     if (!add) {
@@ -51224,7 +51231,7 @@ function program() {
         ach2CodeLegend |= 1 << f;
       }
     }
-    if (ach2AddCode()) {
+    if (ACH2_ON && ach2AddCode()) {
       ach2Save();
     }
   };
@@ -51391,8 +51398,22 @@ function program() {
       ach2SyncBusy = false;
     });
   };
+  // [2026-12-24] the new achievements open now: this account's badges (and its save code's), the
+  // Multiplayer section, and the Goals screen with them
+  var ach2TurnOn = function ach2TurnOn() {
+    ACH2_ON = true;
+    ach2Load();
+    ach2SyncSince = 0;
+    ach2SyncSent = "";
+    ach2Scanned = false;
+    initAchievements();
+    groupBadges();
+  };
   // every frame: another account signed in (its own badges), and the account kept up to date
   var ach2AcctTick = function ach2AcctTick() {
+    if (!ACH2_ON && ach2Opens()) {
+      ach2TurnOn(); // [2026-12-24] (January 4 came while the game was open)
+    }
     if (!ACH2_ON || DKV.on) {
       return;
     }
@@ -51521,7 +51542,7 @@ function program() {
   // other get a message (games without the new badges ignore it)
   var ach2Fins = { ses: null, list: [] };
   var ach2FinHeard = function ach2FinHeard(m, spec) {
-    if (!MP.isHost || spec || MP.mode !== "race" || m.ses !== MP.session) {
+    if (!ACH2_ON || !MP.isHost || spec || MP.mode !== "race" || m.ses !== MP.session) {
       return;
     }
     if (ach2Fins.ses !== m.ses) {
@@ -52085,9 +52106,10 @@ function program() {
     }
   };
 
-  // [2026-12-23] the new achievements' pictures (/test only: see ACH2_ON). Placeholder art
-  // made from the game's own sprites where there is one, until the mock-ups come.
-  if (ACH2_ON) {
+  // [2026-12-23] the new achievements' pictures. Placeholder art made from the game's own
+  // sprites where there is one, until the mock-ups come. ([2026-12-24] made every time, even
+  // before January 4: the game can turn the achievements on while it's open, see ach2TurnOn)
+  {
     // a real Dash (the Player sprite), any colour (dashTint), centred on x, y
     var A2_EYE_X = 9, A2_EYE_Y = -5, A2_TROPHY_DX = 200, A2_TROPHY_DY = 175, A2_CUP_Y = 245;
     // (opt: hurt = his hurt face; vx = which way his eyes look; brows = determined eyebrows,
