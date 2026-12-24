@@ -727,13 +727,24 @@ function open(opts) {
     return out;
   }
 
+  // [2026-12-24] the folded parts a save keeps: the first line of each, per file. Left out: what was there stays.
+  function foldsIn(fmt, sent, was) {
+    if (!sent || typeof sent !== "object") return was;
+    const out = {};
+    for (const k of FORMATS[fmt]) {
+      const rows = [...new Set((Array.isArray(sent[k]) ? sent[k] : []).filter((n) => Number.isInteger(n) && n >= 0 && n < 1e6))].sort((a, b) => a - b).slice(0, 500);
+      if (rows.length) out[k] = rows;
+    }
+    return Object.keys(out).length ? out : undefined;
+  }
+
   function view(m, files, me, nameOf) {
     const C = cfOf(m.id);
     return {
       id: m.id, format: m.format, title: m.title, description: m.desc, ...(tagsOf(m.desc).length ? { tags: tagsOf(m.desc) } : {}),
       author: who(m.by, nameOf, m.name),
       at: m.at, up: m.up, v: m.v, hidden: !!(m.hidden || m.mod), ...(m.mod ? { modHidden: true } : {}),
-      ...(m.canvas ? { canvas: m.canvas } : {}), ...(m.th ? { thumb: m.th } : {}),
+      ...(m.canvas ? { canvas: m.canvas } : {}), ...(m.th ? { thumb: m.th } : {}), ...(m.folds ? { folds: m.folds } : {}),
       size: m.size, max: SRC_MAX, copy: m.copy.map((c) => "Copyright (c) " + c.y + " " + c.n),
       votes: m.votes || 0, ...(me && V[m.id] && V[m.id][me.id] ? { voted: true } : {}),
       parent: parentView(m, nameOf), origin: originView(m, nameOf), spinoffs: visibleKids(m.id, nameOf).length,
@@ -766,7 +777,10 @@ function open(opts) {
     return arr;
   }
   // a program in a list
-  const card = (m, nameOf) => ({ id: m.id, format: m.format, title: m.title, author: who(m.by, nameOf, m.name), at: m.at, up: m.up, votes: m.votes || 0, ...(tagsOf(m.desc).length ? { tags: tagsOf(m.desc) } : {}), ...(m.th ? { thumb: m.th } : {}), ...(m.parent ? { spinoff: true } : {}), ...(m.hidden || m.mod ? { hidden: true } : {}) });
+  // (made by someone: its owner, or a person who edits it with them)
+  const madeBy = (m, aid) => m.by === aid || !!(m.collab && m.collab[aid]);
+  const others = (m, nameOf) => Object.keys(m.collab || {}).map(Number).filter((x) => x !== m.by && nameOf(x));
+  const card = (m, nameOf) => ({ ...(others(m, nameOf).length ? { with: others(m, nameOf).map((x) => who(x, nameOf)) } : {}), id: m.id, format: m.format, title: m.title, author: who(m.by, nameOf, m.name), at: m.at, up: m.up, votes: m.votes || 0, ...(tagsOf(m.desc).length ? { tags: tagsOf(m.desc) } : {}), ...(m.th ? { thumb: m.th } : {}), ...(m.parent ? { spinoff: true } : {}), ...(m.hidden || m.mod ? { hidden: true } : {}) });
   // in the lists: not hidden (by its owner or a moderator), and its account is still there
   const listed = (m, nameOf) => !m.hidden && !m.mod && !!nameOf(m.by);
   // [2026-12-18] documentation: the entries, and the programs people send for them (scores-lab-docs.js)
@@ -927,11 +941,11 @@ function open(opts) {
     }
     return out.sort((a, b) => b.at - a.at);
   }
-  function cview(c, me, owner, nameOf) {
+  function cview(c, me, owner, nameOf, co) {
     return {
       id: c.id, kind: c.k || "tip", ...(c.re ? { re: c.re } : {}), author: who(c.by, nameOf, c.name), text: c.x, at: c.at,
       ...(c.up ? { edited: c.up } : {}), ...(c.pin ? { pin: true } : {}), score: c.s || 0,
-      ...(me && c.v && c.v[me.id] ? { myVote: c.v[me.id] } : {}), ...(me && me.id === c.by ? { mine: true } : {}), ...(c.by === owner ? { owner: true } : {})
+      ...(me && c.v && c.v[me.id] ? { myVote: c.v[me.id] } : {}), ...(me && me.id === c.by ? { mine: true } : {}), ...(c.by === owner || (co && co[c.by]) ? { owner: true } : {})
     };
   }
   // shown: not deleted, and its account is still there; pinned first, then by votes, then newest
@@ -1061,7 +1075,8 @@ function open(opts) {
         const name = nameOf(aid);
         if (!name) return fail(404, "There's no D&K account like that (or it's gone).", { gone: true });
         const mine = !!me && me.id === aid;
-        const arr = Object.values(I.programs).filter((m) => m.by === aid && (!m.mod || mine)).sort(url.searchParams.get("sort") === "votes" ? (a, b) => (b.votes || 0) - (a.votes || 0) || b.at - a.at : (a, b) => b.at - a.at); // [2026-12-19] ?sort=votes: most votes first (otherwise newest first)
+        // (ones made together are on everyone's profile; hidden ones only on the owner's)
+        const arr = Object.values(I.programs).filter((m) => (m.by === aid ? !m.mod || mine : madeBy(m, aid) && listed(m, nameOf))).sort(url.searchParams.get("sort") === "votes" ? (a, b) => (b.votes || 0) - (a.votes || 0) || b.at - a.at : (a, b) => b.at - a.at); // [2026-12-19] ?sort=votes: most votes first (otherwise newest first)
         return ok({ author: who(aid, nameOf), ...page(arr, url, nameOf) });
       }
       // ---- a program's spin-offs (direct ones, not hidden): most votes first ----
@@ -1107,7 +1122,7 @@ function open(opts) {
         if (why) return ok({ profile: { id: aid, name: nameOf(aid), [why]: true, bio: "", pins: [], programs: 0 } });
         const pr = P[aid] || {};
         const pins = (pr.pins || []).map((x) => I.programs[x]).filter((x) => x && listed(x, nameOf));
-        const count = Object.values(I.programs).filter((x) => x.by === aid && listed(x, nameOf)).length;
+        const count = Object.values(I.programs).filter((x) => madeBy(x, aid) && listed(x, nameOf)).length;
         return ok({ profile: { ...who(aid, nameOf), bio: pr.bio || "", pins: pins.map((x) => card(x, nameOf)), programs: count, ...(pr.sub ? { sub: subView(aid, pr.sub, me, nameOf, ctx.role) } : {}), ...(me && me.id === aid && pr.avNew ? { avPending: true } : {}), ...(me && me.id === aid ? { mine: true, pinIds: pr.pins || [] } : {}) } });
       }
       // ---- [2026-12-17] your notifications (and how many are new) ----
@@ -1151,7 +1166,7 @@ function open(opts) {
         const top = shown.filter((x) => !x.re).slice(0, 500);
         const tops = new Set(top.map((x) => x.id));
         const replies = shown.filter((x) => x.re && tops.has(x.re)).sort((a, z) => a.at - z.at);
-        const comments = top.map((x) => ({ ...cview(x, me, m.by, nameOf), replies: replies.filter((r) => r.re === x.id).map((r) => cview(r, me, m.by, nameOf)) }));
+        const comments = top.map((x) => ({ ...cview(x, me, m.by, nameOf, m.collab), replies: replies.filter((r) => r.re === x.id).map((r) => cview(r, me, m.by, nameOf, m.collab)) }));
         return ok({ comments, ...(C.lock ? { locked: true } : {}), ...(me && me.id === m.by ? { mine: true } : {}), ...(me && ctx.role === "dev" ? { multiVote: true } : {}) });
       }
       return fail(404, "Not found.");
@@ -1289,8 +1304,9 @@ function open(opts) {
       if ((usedBy.get(me.id) || 0) + zfiles.length > spaceMax) return fail(403, SPACE_TEXT, { full: true });
       if (dataFull(me.id, size + (th.buf ? th.buf.length : 0))) return fail(429, DATA_TEXT, { dayData: true });
       const id = newId((x) => !!I.programs[x] || fs.existsSync(fileOf(x)));
+      const folds = foldsIn(fmt, b.folds, parent && b.files === undefined ? parent.folds : undefined);
       if (th.buf) writeWhole(thumbOf(id), th.buf);
-      const meta = { id, by: me.id, name: me.name, format: fmt, title: t.title, desc: t.desc, ...(t.raw ? { raw: t.raw } : {}), ...(cv.canvas ? { canvas: cv.canvas } : {}), ...(th.buf ? { th: at } : {}), copy, ...(parent ? { parent: { id: parent.id, title: parent.title, name: nameOf(parent.by) || parent.name, by: parent.by } } : {}), at, up: at, v: 1, hidden: !!b.hidden, size, zs: zfiles.length, h: sha(files) };
+      const meta = { id, by: me.id, name: me.name, ...(folds ? { folds } : {}), format: fmt, title: t.title, desc: t.desc, ...(t.raw ? { raw: t.raw } : {}), ...(cv.canvas ? { canvas: cv.canvas } : {}), ...(th.buf ? { th: at } : {}), copy, ...(parent ? { parent: { id: parent.id, title: parent.title, name: nameOf(parent.by) || parent.name, by: parent.by } } : {}), at, up: at, v: 1, hidden: !!b.hidden, size, zs: zfiles.length, h: sha(files) };
       writeFile(meta, zfiles);
       keep(meta, 0);
       addKid(meta);
@@ -1699,7 +1715,7 @@ function open(opts) {
     if (c === "/vote") {
       if (over("labvote", pkey, LIMITS.voteHour, 3600000) || ipOver("labvoteip", IP_LIMITS.voteHour, 3600000)) return fail(429, "That's a lot of votes. Wait a few minutes.");
       const on = !!b.on, had = !!(V[id] && V[id][me.id]);
-      if (on && m.by === me.id) return fail(403, "You can't vote for your own program.", { own: true });
+      if (on && madeBy(m, me.id)) return fail(403, "You can't vote for your own program.", { own: true });
       if (on !== had) {
         if (on) (V[id] = V[id] || {})[me.id] = now();
         else { delete V[id][me.id]; if (!Object.keys(V[id]).length) delete V[id]; }
@@ -1719,7 +1735,9 @@ function open(opts) {
       const ci = commentIn(b.text);
       if (ci.error) return fail(400, ci.error);
       if (C.list.length >= COMMENTS_MAX) return fail(403, "This program has all the comments it can hold.");
-      let kind = b.kind === "q" ? "q" : "tip", re = null;
+      // kinds: q question, c comment, u update (makers only), tip = tips and thanks
+      let kind = ["q", "c", "u"].includes(b.kind) ? b.kind : "tip", re = null;
+      if (kind === "u" && !b.re && !madeBy(m, me.id)) return fail(403, "Only the people who made it post updates.");
       if (b.re !== undefined && b.re !== null && b.re !== "") {
         const to = C.list.find((y) => y.id === String(b.re) && !y.del);
         if (!to) return fail(404, "The comment you're replying to is gone.", { gone: true });
@@ -1739,7 +1757,7 @@ function open(opts) {
         const told = new Set([top.by, me.id]);
         for (const y of C.list) if (y.re === re && !y.del && !told.has(y.by)) { told.add(y.by); noteTo(y.by, { ...n, k: "thread" }); }
       }
-      return ok({ comment: cview(x, me, m.by, nameOf) });
+      return ok({ comment: cview(x, me, m.by, nameOf, m.collab) });
     }
     // a comment of this program: { id, cid }
     const commentOf = (C) => { const cid = String(b.cid || ""); return SUB_RE.test(cid) ? C.list.find((x) => x.id === cid && !x.del) : null; };
@@ -1755,7 +1773,7 @@ function open(opts) {
       const y = { ...x, x: ci.x, up: now(), hist: (x.hist || []).concat(x.raw || x.x).slice(-5) };
       if (ci.raw) y.raw = ci.raw; else delete y.raw;
       saveC(id, { ...C, list: C.list.map((z) => (z === x ? y : z)) });
-      return ok({ comment: cview(y, me, m.by, nameOf) });
+      return ok({ comment: cview(y, me, m.by, nameOf, m.collab) });
     }
     // ---- delete your comment (kept for moderation, never shown again): { id, cid } ----
     if (c === "/comment/delete") {
@@ -1933,8 +1951,11 @@ function open(opts) {
       delete next.votes;
       if (owner) { if (t.raw) next.raw = t.raw; else delete next.raw; }
       if (cv.canvas) next.canvas = cv.canvas; else delete next.canvas;
+      const folds = foldsIn(m.format, b.folds, m.folds);
+      if (folds) next.folds = folds; else delete next.folds;
+      const foldsChange = JSON.stringify(folds) !== JSON.stringify(m.folds);
       const filesChange = fi && sha(fi.files) !== m.h;
-      if (!filesChange && !th.buf && next.title === m.title && next.desc === m.desc && JSON.stringify(next.raw) === JSON.stringify(m.raw) && next.name === m.name && JSON.stringify(next.canvas) === JSON.stringify(m.canvas)) {
+      if (!filesChange && !foldsChange && !th.buf && next.title === m.title && next.desc === m.desc && JSON.stringify(next.raw) === JSON.stringify(m.raw) && next.name === m.name && JSON.stringify(next.canvas) === JSON.stringify(m.canvas)) {
         return ok({ program: view(m, fi ? fi.files : null, me, nameOf), same: true }); // (nothing changed: nothing written)
       }
       if ((filesChange || th.buf) && !roomLeft()) return fail(507, FULL_TEXT, { noRoom: true });
