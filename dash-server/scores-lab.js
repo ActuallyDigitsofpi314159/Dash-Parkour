@@ -669,6 +669,31 @@ function open(opts) {
   const roles = new Map();
   const devDoc = (m, me) => !!me && roles.get(me.id) === "dev" && DOCS.isDoc(m.id);
   const canEdit = (m, me) => !!me && (m.by === me.id || !!(m.collab && m.collab[me.id]) || devDoc(m, me));
+  // [2026-12-24] a collab or invites map without one person (undefined: nobody left)
+  const without = (map, uid) => { const rest = { ...map }; delete rest[uid]; return Object.keys(rest).length ? rest : undefined; };
+  // [2026-12-24] once: Digitsofpi was added to programs without being asked. Each becomes a request they can accept
+  let unaskedRun = null;
+  function unasked(idOfName, nameOf) {
+    const marker = path.join(DIR, "invites-1.done");
+    if (unaskedRun || fs.existsSync(marker)) return unaskedRun;
+    const uid = idOfName("digitsofpi");
+    if (!uid) return null;
+    unaskedRun = (async () => {
+      let n = 0, left = 0;
+      for (const id of Object.keys(I.programs)) {
+        const m = I.programs[id];
+        if (!m || !m.collab || !m.collab[uid] || m.by === uid) continue;
+        if (await setMeta(m, { collab: without(m.collab, uid), invites: { ...(m.invites || {}), [uid]: now() } })) {
+          n++;
+          noteTo(uid, { k: "collab", by: m.by, name: nameOf(m.by), pid: id, title: m.title });
+        } else left++;
+      }
+      if (!left) fs.writeFileSync(marker, String(n));
+      lists.at = 0;
+      log("CODE LAB: " + n + " programs Digitsofpi was added to are requests now");
+    })().catch((e) => log("CODE LAB: invites move failed", e.message)).finally(() => { unaskedRun = null; });
+    return unaskedRun;
+  }
   async function roomOf(m) {
     let r = rooms.get(m.id);
     if (r) return r;
@@ -753,6 +778,9 @@ function open(opts) {
       // ([2026-12-17] the people who edit it with its owner; collab: you're one of them)
       ...(m.collab ? { editors: Object.keys(m.collab).map(Number).filter((x) => nameOf(x)).map((x) => who(x, nameOf)) } : {}),
       ...(me && m.by !== me.id && ((m.collab && m.collab[me.id]) || devDoc(m, me)) ? { collab: true } : {}),
+      // [2026-12-24] requests nobody has answered yet: the owner sees who, the person asked sees that they were
+      ...(me && me.id === m.by && m.invites ? { invites: Object.keys(m.invites).map(Number).filter((x) => nameOf(x)).map((x) => who(x, nameOf)) } : {}),
+      ...(me && m.invites && m.invites[me.id] ? { invited: true } : {}),
       ...(m.build ? { build: buildView(m, me) } : {}),
       ...(files ? { files: withHeaders(files, m.copy) } : {})
     };
@@ -980,6 +1008,7 @@ function open(opts) {
     if (ctx.hasName) mentionOk = ctx.hasName;
     if (ctx.me) roles.set(ctx.me.id, ctx.role);
     const { me, ok, fail, over, nameOf } = ctx;
+    await unasked(idOfName, nameOf);
     const c = p0.slice(8); // "/program", "/create"...
     const TOO_BIG = "That program is too big: a program's code can be up to 1 MB.";
     const GONE = "There's no program at that link (it may have been deleted).";
@@ -1837,14 +1866,22 @@ function open(opts) {
     if (c === "/collab/remove") {
       const uid = Math.floor(Number(b.uid)) || me.id;
       if (uid !== me.id && m.by !== me.id) return fail(403, "Only the program's owner can do that.");
-      if (!m.collab || !m.collab[uid]) return ok({ program: view(m, null, me, nameOf) });
-      const rest = { ...m.collab };
-      delete rest[uid];
-      const next = await setMeta(m, { collab: Object.keys(rest).length ? rest : undefined });
+      if (!(m.collab && m.collab[uid]) && !(m.invites && m.invites[uid])) return ok({ program: view(m, null, me, nameOf) });
+      const next = await setMeta(m, { collab: without(m.collab, uid), invites: without(m.invites, uid) });
       if (!next) return fail(409, "This program changed meanwhile. Open it again.", { stale: true });
       const room = rooms.get(id);
       if (room) { room.people.delete(uid); room.pv++; wake(room); }
       log("CODE LAB:", me.name, uid === me.id ? "left" : "took " + (nameOf(uid) || uid) + " off", id);
+      return ok({ program: view(next, null, me, nameOf) });
+    }
+    // ---- [2026-12-24] the person asked to edit it says yes or no: { id, yes }. Nothing is theirs until yes. ----
+    if (c === "/collab/answer") {
+      if (!m.invites || !m.invites[me.id]) return fail(404, "That request isn't there anymore.");
+      const yes = b.yes === true;
+      const next = await setMeta(m, { invites: without(m.invites, me.id), ...(yes ? { collab: { ...(m.collab || {}), [me.id]: now() } } : {}) });
+      if (!next) return fail(409, "This program changed meanwhile. Open it again.", { stale: true });
+      if (yes) noteTo(m.by, { k: "collabok", by: me.id, name: me.name, pid: id, title: m.title });
+      log("CODE LAB:", me.name, yes ? "accepted" : "turned down", "editing", id);
       return ok({ program: view(next, null, me, nameOf) });
     }
     // ---- [2026-12-17] live editing: an edit { id, rev, cid, seq, ops, cur } made on version rev
@@ -1903,18 +1940,19 @@ function open(opts) {
     // the rest: one of your own programs ([2026-12-17] or one you edit with its owner: saving)
     if (m.by !== me.id && !(c === "/save" && canEdit(m, me))) return fail(403, "That's someone else's program. Make a spin-off to change it.", { mine: false });
 
-    // ---- [2026-12-17] let someone edit it with you: { id, name } (their username) ----
+    // ---- [2026-12-17] let someone edit it with you: { id, name } (their username). [2026-12-24] a request they answer ----
     if (c === "/collab/invite") {
       if (over("labinvite", pkey, LIMITS.inviteHour, 3600000)) return fail(429, "That's a lot of invites. Wait a while.");
       const uid = idOfName(oneLine(b.name).toLowerCase());
       if (!uid || !nameOf(uid)) return fail(404, "There's no D&K account with that name.");
       if (uid === me.id) return fail(400, "It's your program already.");
       if (m.collab && m.collab[uid]) return ok({ program: view(m, null, me, nameOf), already: true });
-      if (Object.keys(m.collab || {}).length >= COLLAB_MAX) return fail(400, "That's " + COLLAB_MAX + " people already, the most for a program.");
-      const next = await setMeta(m, { collab: { ...(m.collab || {}), [uid]: now() } });
+      if (m.invites && m.invites[uid]) return ok({ program: view(m, null, me, nameOf), asked: true });
+      if (Object.keys({ ...m.collab, ...m.invites }).length >= COLLAB_MAX) return fail(400, "That's " + COLLAB_MAX + " people already, the most for a program.");
+      const next = await setMeta(m, { invites: { ...(m.invites || {}), [uid]: now() } });
       if (!next) return fail(409, "This program changed meanwhile. Open it again.", { stale: true });
       noteTo(uid, { k: "collab", by: me.id, name: me.name, pid: id, title: m.title });
-      log("CODE LAB:", me.name, "let", nameOf(uid), "edit", id);
+      log("CODE LAB:", me.name, "asked", nameOf(uid), "to edit", id);
       return ok({ program: view(next, null, me, nameOf) });
     }
     if (busy.has(id)) return fail(409, "Still saving the last change. Try again in a moment.", { busy: true });

@@ -1286,8 +1286,18 @@ test("collaborators: the owner lets people edit; they edit live together and sav
   assert.strictEqual((await call("/api/lab/collab/invite", { id: p.id, name: "nobody_here_x" }, own)).code, 404);
   let r = await call("/api/lab/collab/invite", { id: p.id, name: "collab_pal" }, own);
   assert.strictEqual(r.code, 200, JSON.stringify(r.j));
-  assert.deepStrictEqual(r.j.program.editors.map((x) => x.name), ["Collab_Pal"]);
+  assert.deepStrictEqual(r.j.program.invites.map((x) => x.name), ["Collab_Pal"]);
+  assert.strictEqual(r.j.program.editors, undefined, "only asked, so far");
   assert.strictEqual((await call("/api/lab/notes", undefined, pal)).j.notes[0].kind, "collab");
+  // asked is not added: no access, no credit
+  assert.strictEqual((await get(p.id, pal)).j.program.invited, true);
+  assert.strictEqual((await get(p.id, pal)).j.program.collab, undefined);
+  assert.strictEqual((await call("/api/lab/live?id=" + p.id + "&join=1", undefined, pal)).code, 403);
+  assert.strictEqual((await call("/api/lab/collab/answer", { id: p.id, yes: true }, other)).code, 404, "only the one asked");
+  r = await call("/api/lab/collab/answer", { id: p.id, yes: true }, pal);
+  assert.strictEqual(r.code, 200, JSON.stringify(r.j));
+  assert.deepStrictEqual(r.j.program.editors.map((x) => x.name), ["Collab_Pal"]);
+  assert.strictEqual((await call("/api/lab/notes", undefined, own)).j.notes[0].kind, "collabok");
   assert.strictEqual((await get(p.id, pal)).j.program.collab, true);
   // both come in: the same text
   const j1 = (await call("/api/lab/live?id=" + p.id + "&join=1", undefined, own)).j;
@@ -1664,6 +1674,7 @@ test("live chat: the people editing together talk; others can't; it's kept for t
   const o = await named("Chat_Owner"), b = await named("Chat_Buddy"), x = await named("Chat_Outsider");
   const p = (await make(o, { title: "Together" })).j.program;
   assert.strictEqual((await call("/api/lab/collab/invite", { id: p.id, name: "Chat_Buddy" }, o)).code, 200);
+  assert.strictEqual((await call("/api/lab/collab/answer", { id: p.id, yes: true }, b)).code, 200);
   const j1 = await call("/api/lab/live?id=" + p.id + "&join=1", undefined, o);
   assert.strictEqual(j1.code, 200, JSON.stringify(j1.j));
   assert.strictEqual((await call("/api/lab/live?id=" + p.id + "&join=1", undefined, b)).code, 200);
