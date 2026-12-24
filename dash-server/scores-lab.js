@@ -93,6 +93,11 @@ const IP_LIMITS = { createHour: 40, saveHour: 600, comment10: 60, commentDay: 60
 // A new account (its first NEW_DAYS days) gets less: NEW_CREATE_DAY programs a day and
 // NEW_ACCOUNT_MAX of space, so a pile of new accounts can't fill the disk.
 const NEW_DAYS = 7, NEW_CREATE_DAY = 10, NEW_ACCOUNT_MAX = 5 * 1024 * 1024;
+// [2026-12-23] And in its first 24 hours, code as typed: NEW_PROGRAM_MAX in one program,
+// NEW_CODE_MAX in all of them together (junk 1 MB programs from brand-new accounts). A spin-off
+// of someone else's program can be as big as that one (and NEW_SPIN_ROOM more); only what it
+// adds counts towards the total.
+const NEW_PROGRAM_MAX = 256 * 1024, NEW_CODE_MAX = 1024 * 1024, NEW_SPIN_ROOM = 32 * 1024;
 // And nothing grows (programs, saves, thumbnails, comments, posts) while Code Lab's programs
 // add up to LAB_MAX, or the disk has less than DISK_FREE_MIN free (env: LAB_MAX,
 // LAB_DISK_FREE_MIN, in bytes). Phone notice when it happens.
@@ -642,7 +647,7 @@ function open(opts) {
   function parentView(m, nameOf) {
     if (!m.parent) return null;
     const p = I.programs[m.parent.id];
-    if (p) return { id: p.id, title: p.title, name: nameOf(p.by) || p.name };
+    if (p) return { id: p.id, title: p.title, name: nameOf(p.by) || p.name, ...(nameOf(p.by) ? {} : { gone: true }) };
     const g = I.gone[m.parent.id] || m.parent;
     return { id: m.parent.id, title: g.title, name: nameOf(g.by) || g.name, gone: true };
   }
@@ -651,7 +656,7 @@ function open(opts) {
     let p = m, n = 0;
     while (p.parent && n++ < 200) { const up = I.programs[p.parent.id]; if (!up) break; p = up; }
     if (p === m || (m.parent && p.id === m.parent.id)) return null;
-    return { id: p.id, title: p.title, name: nameOf(p.by) || p.name, ...(p.parent ? { gone: true } : {}) };
+    return { id: p.id, title: p.title, name: nameOf(p.by) || p.name, ...(p.parent || !nameOf(p.by) ? { gone: true } : {}) };
   }
   const visibleKids = (id, nameOf) => [...(kids.get(id) || [])].map((k) => I.programs[k]).filter((k) => k && listed(k, nameOf));
   // ---- [2026-12-17] live editing. While a program with collaborators is open, its editors
@@ -964,6 +969,9 @@ function open(opts) {
     const c = p0.slice(8); // "/program", "/create"...
     const TOO_BIG = "That program is too big: a program's code can be up to 1 MB.";
     const GONE = "There's no program at that link (it may have been deleted).";
+    // [2026-12-23] a deleted or banned account's programs can't be opened, by anyone (they stay
+    // on disk: undeleting the account brings them back)
+    const prog = (pid) => { const m = I.programs[pid]; return m && nameOf(m.by) ? m : undefined; };
     if (req.method === "GET" && c.startsWith("/play/")) {
       // [2026-12-21] a game build's files: /play/<build>/<path>, or /play/<build>.<private code>/<path> while it waits for a moderator
       if (over("labplay", ctx.ip, 4000, 60000)) return fail(429, "Too many requests. Slow down a little.");
@@ -974,7 +982,7 @@ function open(opts) {
       try { rel = parts.map(decodeURIComponent).join("/"); } catch (e) { return fail(404, "Not found."); }
       if (!rel || rel.endsWith("/")) rel += "index.html";
       const man = BUILDS.manifest(bid || "");
-      const m = man && I.programs[man.pid];
+      const m = man && prog(man.pid);
       if (!m || !m.build || m.build.bid !== bid) return fail(404, "Not found.");
       const may = (pv && pv === m.build.pv) || (ASSETS.buildState(bid) === "ok" && listed(m, nameOf));
       if (!may || !BUILDS.send(req, res, bid, rel)) return fail(404, "Not found.");
@@ -988,7 +996,7 @@ function open(opts) {
       if (c === "/config") return ok({ formats: FORMAT_NAMES, max: SRC_MAX, titleMax: TITLE_MAX, descMax: DESC_MAX, commentMax: COMMENT_MAX, reasons: REPORT_REASONS, ...(me ? { me: { id: me.id, name: me.name, ...(P[me.id] && P[me.id].av ? { av: P[me.id].av } : {}) } } : {}) });
       // ---- a program, with its code (anyone with its link) ----
       if (c === "/program") {
-        const m = ID_RE.test(id) && I.programs[id];
+        const m = ID_RE.test(id) && prog(id);
         if (!m) return fail(404, GONE, { gone: true });
         const { files } = await readFiles(id);
         const docFor = !m.hidden && !m.mod && DOCS.entryFor(m.id);
@@ -998,7 +1006,7 @@ function open(opts) {
       // ?id=&rev=&pv= again and again: it answers when there are new edits (since rev), or
       // someone came, left or moved their cursor (pv), or after 25 seconds anyway ----
       if (c === "/live") {
-        const m = ID_RE.test(id) && I.programs[id];
+        const m = ID_RE.test(id) && prog(id);
         if (!m) return fail(404, GONE, { gone: true });
         if (!me) return fail(401, "Sign in to your D&K account to edit with others.");
         if (!canEdit(m, me)) return fail(403, "You can't edit this program (anymore).", { noAccess: true });
@@ -1030,7 +1038,7 @@ function open(opts) {
       if (c === "/cards") {
         const ids = String(url.searchParams.get("ids") || "").split(",").filter((k) => ID_RE.test(k)).slice(0, 20);
         const cards = {};
-        for (const k of ids) { const m = I.programs[k]; if (m && !m.mod) cards[k] = card(m, nameOf); }
+        for (const k of ids) { const m = prog(k); if (m && !m.mod) cards[k] = card(m, nameOf); }
         return ok({ cards });
       }
       // ---- the lists: Recent, Votes, Hot (?page=) ----
@@ -1073,7 +1081,7 @@ function open(opts) {
       }
       // ---- [2026-12-17] a program's thumbnail: ?id= (&v= its version, for caching) ----
       if (c === "/thumb") {
-        const m = ID_RE.test(id) && I.programs[id];
+        const m = ID_RE.test(id) && prog(id);
         let buf = null;
         if (m && m.th && !m.mod) try { buf = await fs.promises.readFile(thumbOf(id)); } catch (e) {}
         if (!buf) return fail(404, "No thumbnail.");
@@ -1135,7 +1143,7 @@ function open(opts) {
       }
       // ---- a program's comments ----
       if (c === "/comments") {
-        const m = ID_RE.test(id) && I.programs[id];
+        const m = ID_RE.test(id) && prog(id);
         if (!m) return fail(404, GONE, { gone: true });
         const C = cfOf(id);
         // (Tips & Thanks and Questions, each comment with its replies, oldest first)
@@ -1155,7 +1163,7 @@ function open(opts) {
     if (c === "/build") {
       if (!UPLOADS()) { res.setHeader("Connection", "close"); return fail(403, "Games are shown from your GitHub Pages site: link your GitHub account and put the site’s address in the program."); }
       const id = String(url.searchParams.get("id") || "");
-      const m = ID_RE.test(id) && I.programs[id];
+      const m = ID_RE.test(id) && prog(id);
       const closeIt = () => res.setHeader("Connection", "close");
       if (!m) { closeIt(); return fail(404, GONE, { gone: true }); }
       if (m.by !== me.id) { closeIt(); return fail(403, "Only the person who made a program can upload its game.", { noAccess: true }); }
@@ -1209,6 +1217,17 @@ function open(opts) {
     const ipOver = (kind, max, ms) => !staff && over(kind, ipKey, max, ms);
     const fresh = !staff && !!me.at && now() - me.at < NEW_DAYS * 86400000;
     const spaceMax = lifted(me.id) ? Infinity : fresh ? NEW_ACCOUNT_MAX : ACCOUNT_MAX;
+    // [2026-12-23] the first day's limits on code (NEW_PROGRAM_MAX, NEW_CODE_MAX)
+    const dayOne = !staff && !!me.at && now() - me.at < 86400000 && !lifted(me.id);
+    // (what a program adds of its own: not what it copied from someone else's)
+    const othersPart = (m) => { const p = m.parent && I.programs[m.parent.id]; return p && p.by !== m.by ? p.size : 0; };
+    const dayOneProblem = (size, from, skip) => {
+      if (!dayOne) return "";
+      if (size > Math.max(NEW_PROGRAM_MAX, from ? from + NEW_SPIN_ROOM : 0)) return "For an account's first day, a program's code can be up to " + (NEW_PROGRAM_MAX >> 10) + " KB. Try again tomorrow.";
+      let all = Math.max(0, size - from);
+      for (const m of Object.values(I.programs)) if (m.by === me.id && m.id !== skip) all += Math.max(0, m.size - othersPart(m));
+      return all > NEW_CODE_MAX ? "For an account's first day, its programs' code can add up to " + (NEW_CODE_MAX >> 20) + " MB. Try again tomorrow." : "";
+    };
     const SPACE_TEXT = fresh ? "New accounts get " + (NEW_ACCOUNT_MAX >> 20) + " MB of Code Lab space for their first " + NEW_DAYS + " days. Delete a program to make room, or wait a few days." : "Your programs have used all of your Code Lab space. Delete some to make more.";
 
     // ---- [2026-12-21] linking a GitHub account: /github (what is linked), /github/start { login }, /github/check, /github/unlink ----
@@ -1233,7 +1252,7 @@ function open(opts) {
     if (c === "/create" || c === "/spinoff") {
       let parent = null;
       if (c === "/spinoff") {
-        parent = ID_RE.test(String(b.id || "")) && I.programs[String(b.id)];
+        parent = ID_RE.test(String(b.id || "")) && prog(String(b.id));
         if (!parent) return fail(404, GONE, { gone: true });
       }
       watch(me.id, "make", () => crypto.createHash("sha1").update(JSON.stringify(b.files || b.title || "")).digest("hex"));
@@ -1264,6 +1283,8 @@ function open(opts) {
         files = fi.files; size = fi.size;
         if (EMBED[fmt]) { const why = pagesOwner(me.id, files); if (why) return fail(400, why, { needGithub: true }); }
       }
+      const early = dayOneProblem(size, parent && parent.by !== me.id ? parent.size : 0);
+      if (early) return fail(403, early, { newAccount: true });
       const zfiles = await squeeze(Buffer.from(JSON.stringify(files)));
       if ((usedBy.get(me.id) || 0) + zfiles.length > spaceMax) return fail(403, SPACE_TEXT, { full: true });
       if (dataFull(me.id, size + (th.buf ? th.buf.length : 0))) return fail(429, DATA_TEXT, { dayData: true });
@@ -1671,7 +1692,7 @@ function open(opts) {
 
     // the rest: a program
     const id = String(b.id || "");
-    const m = ID_RE.test(id) && I.programs[id];
+    const m = ID_RE.test(id) && prog(id);
     if (!m) return fail(404, GONE, { gone: true });
 
     // ---- vote for it, or take the vote back: { id, on } (one vote per account) ----
@@ -1900,6 +1921,10 @@ function open(opts) {
       if (cv.error) return fail(400, cv.error);
       const th = thumbIn(b.thumb);
       if (th.error) return fail(400, th.error);
+      if (fi && fi.size > m.size) {
+        const early = dayOneProblem(fi.size, othersPart(m), id);
+        if (early) return fail(403, early, { newAccount: true });
+      }
       // ([2026-12-17] a collaborator saves the code (and canvas, thumbnail) only: the title,
       // description and author stay the owner's)
       const owner = m.by === me.id;
@@ -2243,4 +2268,4 @@ function open(opts) {
   return { handle, admin, flush, load, tidy: testTidy, put: testPut, relist: () => { lists.at = 0; }, contests: () => K, index: () => I, votes: () => V, reports: () => R, fileOf, thumbOf, used: (pid) => usedBy.get(pid) || 0, profiles: () => P, notes: () => NT, bots: BOT, setLabMax: (n) => { labMax = n || LAB_MAX; } };
 }
 
-module.exports = { open, pagesUrl, FORMATS, SRC_MAX, BODY_MAX, LIMITS, IP_LIMITS, NEW_DAYS, NEW_CREATE_DAY, NEW_ACCOUNT_MAX, ACCOUNT_MAX, REPORT_REASONS, HOT_GRAVITY, HOT_OFFSET, header, stripHeader, unpack, jpegSize, thumbIn, canvasIn };
+module.exports = { open, pagesUrl, FORMATS, SRC_MAX, BODY_MAX, LIMITS, IP_LIMITS, NEW_DAYS, NEW_CREATE_DAY, NEW_ACCOUNT_MAX, NEW_PROGRAM_MAX, NEW_CODE_MAX, ACCOUNT_MAX, REPORT_REASONS, HOT_GRAVITY, HOT_OFFSET, header, stripHeader, unpack, jpegSize, thumbIn, canvasIn };

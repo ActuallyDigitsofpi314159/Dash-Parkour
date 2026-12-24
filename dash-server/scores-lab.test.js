@@ -323,7 +323,7 @@ test("titles and descriptions are filtered (as typed kept for moderators only); 
   assert.strictEqual((await make(k, { title: "" })).j.program.title, "Untitled");
 });
 
-test("bans: a temp ban can open programs but not make, save, hide or delete; a ban's programs stay, with their author's name", async () => {
+test("bans: a temp ban can open programs but not make, save, hide or delete; a permanent ban's programs stop opening", async () => {
   const k = await named("Lab_Banned");
   const p = (await make(k, { title: "Before the ban" })).j.program;
   assert.strictEqual((await call("/api/tempban", { name: "Lab_Banned", secs: 600 }, await kin())).code, 200);
@@ -337,8 +337,7 @@ test("bans: a temp ban can open programs but not make, save, hide or delete; a b
   assert.strictEqual((await call("/api/ban", { name: "Lab_Banned" }, await kin())).code, 200);
   assert.strictEqual((await make(k)).code, 401, "the account is gone");
   const g = await get(p.id);
-  assert.strictEqual(g.code, 200, "the program stays");
-  assert.strictEqual(g.j.program.author.name, "Lab_Banned", "with the name kept when it was saved");
+  assert.strictEqual(g.code, 404, "a banned account's program doesn't open");
 });
 
 test("delete: the file goes and the link stops working; the space is freed", async () => {
@@ -398,7 +397,7 @@ test("Recent, Votes and Hot: hidden programs and banned creators' programs aren'
   // Hot: A's 3 votes / (72 + 24)^1.5 is less than B's 1 vote / (0 + 24)^1.5
   assert.deepStrictEqual(ids(await whole("/api/lab/list?sort=hot"), want), [b.id, a.id, c.id], "new votes count more");
   assert.strictEqual((await call("/api/lab/list?sort=oldest")).code, 400);
-  // a banned creator: out of the lists (the programs stay, hidden)
+  // a banned creator: out of the lists, and the link doesn't open either
   const bk = await named("List_Banned");
   const bp = (await make(bk, { title: "List banned one" })).j.program;
   S.LAB.relist();
@@ -406,7 +405,7 @@ test("Recent, Votes and Hot: hidden programs and banned creators' programs aren'
   assert.strictEqual((await call("/api/ban", { name: "List_Banned" }, await kin())).code, 200);
   S.LAB.relist();
   assert.strictEqual(ids(await whole("/api/lab/list?sort=recent"), [bp.id]).length, 0);
-  assert.strictEqual((await get(bp.id)).code, 200, "still opens by its link");
+  assert.strictEqual((await get(bp.id)).code, 404, "nor by its link");
 });
 
 test("search: title matches first (whole, start, a word, anywhere), then creators' names; each by votes", async () => {
@@ -1355,11 +1354,12 @@ test("against bots: a new account makes 10 programs a day with 5 MB; one address
   assert.match(no.j.error, /new account/);
   // its space: 5 MB, not 50 (random code doesn't compress: about 1 MB stored each)
   const k2 = await named("Fresh_Two", true);
+  Object.values(S.DB.players.list).find((x) => x.lc === "fresh_two").at -= 2 * 86400000; // (past its first day)
   const big = () => ({ js: "// " + crypto.randomBytes(750000).toString("base64") + "\n" });
   let full = null;
   for (let i = 0; i < 8 && !full; i++) { const r = await make(k2, { files: big() }); if (r.code !== 200) full = r; }
   assert.ok(full, "a new account fills up");
-  assert.strictEqual(full.code, 403);
+  assert.strictEqual(full.code, 403, full.j.error);
   assert.match(full.j.error, /New accounts get 5 MB/);
   // one address, many accounts: comments share the address's limit
   const owner = await named("Ip_Owner");
@@ -1834,4 +1834,43 @@ test("notices: something hidden is told with the reason, until closed", async ()
   assert.strictEqual(n.from.name, "D&K team");
   assert.strictEqual((await call("/api/notices/seen", { id: me.notices[0].id }, a)).code, 200);
   assert.strictEqual((await call("/api/social/poll", undefined, a)).j.notices, undefined);
+});
+
+test("an account's first day: 256 KB a program, 1 MB in all; a big spin-off is fine; older accounts aren't held", async () => {
+  const code = (bytes) => ({ js: "//" + "x".repeat(bytes - 3) + "\n" });
+  const old = await named("Day_Old");
+  const big = await make(old, { files: code(600 * 1024) });
+  assert.strictEqual(big.code, 200, JSON.stringify(big.j.error));
+  const k = await named("Day_One", true);
+  const no = await make(k, { files: code(L.NEW_PROGRAM_MAX + 1) });
+  assert.strictEqual(no.code, 403);
+  assert.match(no.j.error, /first day.*256 KB/);
+  const spin = await call("/api/lab/spinoff", { id: big.j.program.id, title: "Mine now" }, k);
+  assert.strictEqual(spin.code, 200, "a copy of someone's big program: " + JSON.stringify(spin.j.error));
+  const small = await make(k);
+  const grow = await save(k, { id: small.j.program.id, v: 1, files: code(L.NEW_PROGRAM_MAX + 1) });
+  assert.strictEqual(grow.code, 403, "nor by saving");
+  // (a second account: the tests before this one have the server in its slow-down, with halved limits)
+  const k2 = await named("Day_Total", true);
+  for (let i = 0; i < 4; i++) assert.strictEqual((await make(k2, { files: code(250 * 1024) })).code, 200, "program " + (i + 1));
+  const full = await make(k2, { files: code(100 * 1024) });
+  assert.strictEqual(full.code, 403, full.j.error);
+  assert.match(full.j.error, /add up to 1 MB/);
+});
+
+test("a deleted account's programs can't be opened by anyone, and come back with it", async () => {
+  const k = await named("Going_Away"), other = await named("Staying");
+  const pid = (await make(k)).j.program.id;
+  const spin = (await call("/api/lab/spinoff", { id: pid, title: "A copy" }, other)).j.program.id;
+  const p = Object.values(S.DB.players.list).find((x) => x.lc === "going_away");
+  delete S.DB.players.list[p.id]; // (as a delete or a ban leaves it)
+  assert.strictEqual((await get(pid)).code, 404);
+  assert.strictEqual((await get(pid, await kin())).code, 404, "staff too");
+  assert.strictEqual((await call("/api/lab/comments?id=" + pid)).code, 404);
+  assert.deepStrictEqual((await call("/api/lab/cards?ids=" + pid)).j.cards, {});
+  assert.strictEqual((await call("/api/lab/spinoff", { id: pid }, other)).code, 404);
+  assert.strictEqual((await call("/api/lab/vote", { id: pid, on: true }, other)).code, 404);
+  assert.strictEqual((await get(spin)).j.program.parent.gone, true);
+  S.DB.players.list[p.id] = p;
+  assert.strictEqual((await get(pid)).code, 200);
 });
