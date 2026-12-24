@@ -28505,7 +28505,7 @@ function program() {
     var currentY = initialY;
     __p.imageMode(__p.CENTER);
     arcAlign(__p.LEFT);
-    var headSz = ACH2_ON ? s / 8.5 : s / 6.5; // [2026-12-23] (a bit smaller on /test)
+    var headSz = s / 8.5; // [2026-12-23] (a bit smaller than s / 6.5, so the headings fit nicely)
     arcSize(headSz);
     var hoverRadiusSq = s * 0.5 * (s * 0.5);
     for (var c = 0; c < classNames.length; c++) {
@@ -28519,7 +28519,7 @@ function program() {
       __p.fill(tabCol);
       __p.stroke(0);
       __p.strokeWeight(4);
-      __p.rect(startX - s / 2.3 - 13, currentY - s / 1.4 - (ACH2_ON ? s / 6.4 : s / 5), tabW, ACH2_ON ? s / 4 : s / 3.2, 10);
+      __p.rect(startX - s / 2.3 - 13, currentY - s / 1.4 - s / 6.4, tabW, s / 4, 10);
       __p.stroke(255);
       arcText(className, startX - s / 2.3, currentY - s / 1.4);
       for (var i = 0, len = list.length; i < len; i++) {
@@ -51079,17 +51079,45 @@ function program() {
     ach2ByKey[a.key] = a;
   });
   // what this device has: k = the badges, legend = the levels beaten without damage (bits 0-15)
-  var ach2Data = { k: {}, legend: 0 };
-  try {
-    var a2Saved = JSON.parse(window.localStorage.getItem("dashparkour-ach2") || "null");
-    if (a2Saved && typeof a2Saved === "object") {
-      ach2Data.k = a2Saved.k && typeof a2Saved.k === "object" ? a2Saved.k : {};
-      ach2Data.legend = a2Saved.legend | 0;
-    }
-  } catch (e) {}
+  // kept on this device for each D&K account ("": a guest), and with the account (ach2Sync).
+  // The account's names for them (the profile pages show these):
+  var A2_ACCT = { a2Chad: "whatAChad", a2Chaos: "chaos", a2Area0: "areaZero", a2Legend: "absoluteLegend", a2Popular: "popular", a2Photo: "photoFinish", a2BeGone: "soLongBeGone", a2Timing: "timingMaster", a2Comeback: "comebackKid", a2Built: "builtDifferent" };
+  var ach2Data = { k: {}, legend: 0 },
+    ach2WhoK = null;
+  var ach2Who = function ach2Who() {
+    return window.DKScores && window.DKScores.player ? String(window.DKScores.player.name).toLowerCase() : "";
+  };
+  var ach2Load = function ach2Load() {
+    ach2WhoK = ach2Who();
+    ach2Data = { k: {}, legend: 0 };
+    try {
+      var a2Saved = JSON.parse(window.localStorage.getItem("dashparkour-ach2:" + ach2WhoK) || "null");
+      if (a2Saved && typeof a2Saved === "object") {
+        ach2Data.k = a2Saved.k && typeof a2Saved.k === "object" ? a2Saved.k : {};
+        ach2Data.legend = a2Saved.legend | 0;
+      }
+    } catch (e) {}
+    // (earned with the first /test version on Dec 23, 2026: kept)
+    try {
+      var jan = JSON.parse(window.localStorage.getItem("dashparkour-jan:" + ach2WhoK) || "null");
+      if (jan && typeof jan === "object") {
+        for (var k in A2_ACCT) {
+          if ((jan.got || []).indexOf(A2_ACCT[k]) >= 0) {
+            ach2Data.k[k] = 1;
+          }
+        }
+        (jan.fl || []).forEach(function (i) {
+          if (i >= 0 && i < 16) {
+            ach2Data.legend |= 1 << i;
+          }
+        });
+      }
+    } catch (e) {}
+  };
+  ach2Load();
   var ach2Save = function ach2Save() {
     try {
-      window.localStorage.setItem("dashparkour-ach2", JSON.stringify(ach2Data));
+      window.localStorage.setItem("dashparkour-ach2:" + (ach2WhoK || ""), JSON.stringify(ach2Data));
     } catch (e) {}
   };
   // Absolute Legend's "Left:" list, like Parkour Master's
@@ -51173,6 +51201,104 @@ function program() {
       }
       achSaveNew();
       achToasts.push({ name: a.name, t: 0 });
+    }
+  };
+  // ---- with the D&K account: every DASH badge goes to it (the profile pages, the player's
+  // other devices), and the scores server says when Built Different is earned ----
+  var ach2SyncSent = "",
+    ach2SyncAt = 0,
+    ach2SyncBusy = false,
+    ach2SyncSince = 0;
+  var ach2Sync = function ach2Sync() {
+    var S = window.DKScores;
+    if (!ACH2_ON || !S || !S.player || !S.call || DKV.on || window.__dashFresh || !dkSync || ach2SyncBusy) {
+      return;
+    }
+    if (!ach2SyncSince) {
+      ach2SyncSince = Date.now();
+    }
+    var owner = String(dashAcctOf(dashFileNo()) || "").toLowerCase();
+    // (not until the save here is surely this account's)
+    if (Date.now() - ach2SyncSince < 8000 || owner && owner !== ach2WhoK) {
+      return;
+    }
+    var got = achUnlockedKeys().filter(function (k) {
+      return !ach2ByKey[k];
+    }).concat(["welcome"]);
+    for (var k in A2_ACCT) {
+      if (ach2Data.k[k]) {
+        got.push(A2_ACCT[k]);
+      }
+    }
+    for (var i = 0; i < 16; i++) {
+      if (ach2Data.legend & 1 << i) {
+        got.push("fl" + i);
+      }
+    }
+    if (typeof holAllFound === "function" && holAllFound()) {
+      got.push("dashingAllTheWay");
+    }
+    var sig = ach2WhoK + ":" + got.join(",");
+    if (sig === ach2SyncSent) {
+      return;
+    }
+    ach2SyncSent = sig;
+    ach2SyncBusy = true;
+    var who = ach2WhoK;
+    S.call("/dash/badges", { got: got }).then(function (j) {
+      ach2SyncBusy = false;
+      if (!j || who !== ach2Who()) {
+        return;
+      }
+      var mine = {};
+      for (var k in A2_ACCT) {
+        mine[A2_ACCT[k]] = k;
+      }
+      var changed = false;
+      (j.got || []).forEach(function (n) {
+        var fl = /^fl(\d+)$/.exec(n);
+        if (fl && +fl[1] < 16 && !(ach2Data.legend & 1 << +fl[1])) {
+          ach2Data.legend |= 1 << +fl[1];
+          changed = true;
+        } else if (mine[n] && !ach2Data.k[mine[n]] && (j.earned || []).indexOf(n) < 0) {
+          ach2Data.k[mine[n]] = 1; // (from another device: not a new unlock)
+          changed = true;
+        }
+      });
+      if (!ach2Data.k.a2Legend && ach2Data.legend === 65535) {
+        ach2Data.k.a2Legend = 1;
+        changed = true;
+      }
+      if (changed) {
+        ach2Save();
+        initAchievements();
+        groupBadges();
+      }
+      (j.earned || []).forEach(function (n) {
+        if (mine[n]) {
+          ach2Unlock(mine[n]);
+        }
+      });
+    }, function () {
+      ach2SyncBusy = false;
+    });
+  };
+  // every frame: another account signed in (its own badges), and the account kept up to date
+  var ach2AcctTick = function ach2AcctTick() {
+    if (!ACH2_ON || DKV.on) {
+      return;
+    }
+    if (ach2Who() !== ach2WhoK) {
+      ach2Load();
+      ach2SyncSince = 0;
+      ach2SyncSent = "";
+      ach2Scanned = false;
+      initAchievements();
+      groupBadges();
+    }
+    if (Date.now() - ach2SyncAt >= 1000) {
+      ach2SyncAt = Date.now(); // (once a second: frameCount counts in fractions here)
+      ach2Sync();
     }
   };
   // ---- this attempt at a level: a checkpoint touched, damage taken, FREEZE outs ----
@@ -62336,6 +62462,7 @@ function program() {
     dkvTick(); // [v1.11] opened with a review link
     dkSignupAsk(); // [v1.13] sign up, or play as a guest
     dkSaveTick(); // [v1.11] progress kept with the D&K username
+    ach2AcctTick(); // [2026-12-23] the January achievements, per account
     mpLinkedUnlock(); // [v1.1]
     // a press is latched by the mousedown event too, so very slow frames can't miss it
     MP.click = MP.clickLatch || __p.mouseIsPressed && !MP.mousePrev;
