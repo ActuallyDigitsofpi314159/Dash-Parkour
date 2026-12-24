@@ -23333,7 +23333,11 @@ function program() {
   };
 
   // Make system from template (Double Boolean Mask Split Version)
-  var makeSaveSystem = function makeSaveSystem(template) {
+  // [2027 achievements] hi (optional): more true/false keys, kept in the first mask's bits from
+  // 28 up, which the layout never uses (at most 23 of them). An older game reading the code
+  // only looks at its own bits, so it reads the code just the same.
+  var makeSaveSystem = function makeSaveSystem(template, hi) {
+    hi = hi || [];
     var keys = [];
     var kinds = [];
     var scales = [];
@@ -23376,6 +23380,11 @@ function program() {
             }
           }
           boolIndex++;
+        }
+      }
+      for (var h = 0; h < hi.length; h++) {
+        if (obj[hi[h]]) {
+          boolMask1 += Math.pow(2, 28 + h);
         }
       }
 
@@ -23444,6 +23453,9 @@ function program() {
       var boolMask2 = second.value;
       pos = second.next;
       var out = {};
+      for (var h = 0; h < hi.length; h++) {
+        out[hi[h]] = __p.floor(boolMask1 / Math.pow(2, 28 + h)) % 2 === 1;
+      }
       var boolIndex = 0;
       for (var i = 0; i < keys.length; i++) {
         if (kinds[i] === "b") {
@@ -27543,6 +27555,28 @@ function program() {
   }
   SAVE_TEMPLATE_Y.holiday = 0;
   var SaveY = makeSaveSystem(SAVE_TEMPLATE_Y);
+  // [2027 achievements] the ten new badges in the save code, with no new layout: the code
+  // still starts "uuuuu" and the game on the main site (and any copy from before) reads it
+  // exactly as before. The badges are ten more true/false keys after the 1.14 ones (the
+  // second mask's free bits), and Absolute Legend's levels (beaten without damage, 1-1 ..
+  // X-4) are the first mask's bits 28-43 (makeSaveSystem's hi). A code without them loads
+  // with none, and the game only ever adds badges from a code (see ach2FromSave), so a code
+  // the main site wrote (it leaves them out) never takes one away. Never reorder these.
+  var SAVE_A2_KEYS = ["a2Chad", "a2Comeback", "a2BeGone", "a2Chaos", "a2Built", "a2Area0", "a2Legend", "a2Popular", "a2Photo", "a2Timing"];
+  var SAVE_A2_FL = [];
+  for (var KeyF = 0; KeyF < 16; KeyF++) {
+    SAVE_A2_FL.push("a2Fl" + KeyF);
+  }
+  var SAVE_TEMPLATE_Z = {};
+  for (var KeyZ in SAVE_TEMPLATE_Y) {
+    if (SAVE_TEMPLATE_Y.hasOwnProperty(KeyZ)) {
+      SAVE_TEMPLATE_Z[KeyZ] = SAVE_TEMPLATE_Y[KeyZ];
+    }
+  }
+  for (var KeyA = 0; KeyA < SAVE_A2_KEYS.length; KeyA++) {
+    SAVE_TEMPLATE_Z[SAVE_A2_KEYS[KeyA]] = false;
+  }
+  var SaveZ = makeSaveSystem(SAVE_TEMPLATE_Z, SAVE_A2_FL); // ("uuuuu", like SaveY)
   achievementStates.fullHouse = false; // [v1.10] (after the older layouts: saved in mpModes)
   // Read either kind of code; null if it isn't one.
   var savedPlayerName = "";
@@ -27552,7 +27586,7 @@ function program() {
       return null;
     }
     if (str.slice(0, 5) === "uuuuu") {
-      return SaveY.load(str.slice(5)); // [v1.14]
+      return SaveZ.load(str.slice(5)); // [v1.14] ([2027 achievements] SaveY plus the new badges)
     }
     if (str.slice(0, 4) === "uuuu") {
       return SaveX.load(str.slice(4)); // [v1.10]
@@ -28181,12 +28215,15 @@ function program() {
     data.mpModes = (mpModesPlayed & 15) + (achievementStates.fullHouse ? 16 : 0); // [v1.10]
     delete data.fullHouse; // (in mpModes)
     data.holiday = typeof holSaveBits === "function" ? holSaveBits() : 0; // [v1.14]
+    if (typeof ach2ToSave === "function") {
+      ach2ToSave(data); // [2027 achievements]
+    }
     return data;
   };
   var generateSaveString = function generateSaveString() {
     var dataToPack = exportLiveGlobalsToObj();
     dataToPack.playerName = savePlayerName();
-    return "uuuuu" + SaveY.save(dataToPack); // [v1.14] (the newest layout)
+    return "uuuuu" + SaveZ.save(dataToPack); // [v1.14] (the newest layout; [2027 achievements] SaveZ)
   };
   var applyLoadedDataToGlobals = function applyLoadedDataToGlobals(data) {
     if (data === null || data === undefined) {
@@ -28268,6 +28305,9 @@ function program() {
     // device's stay as they are)
     if (typeof data.holiday === "number") {
       holLoadBits(data.holiday, false);
+    }
+    if (typeof ach2FromSave === "function") {
+      ach2FromSave(data, false); // [2027 achievements] (only adds)
     }
     syncSkinAndAchievementStates();
     holSkinsOwned(); // [HOLIDAY 2026] (Santa Dash: from the save once earned, see holWon)
@@ -48351,6 +48391,9 @@ function program() {
     if (typeof d.holiday === "number" && typeof holLoadBits === "function") {
       holLoadBits(d.holiday, true); // [v1.14] (the presents either one has)
     }
+    if (typeof ach2FromSave === "function") {
+      ach2FromSave(d, true); // [2027 achievements] (the badges either one has)
+    }
     syncSkinAndAchievementStates();
     // [2026-12-17] (Santa Dash: never from another device's save, only from the event's rule.
     // A save from /test, where it's had from the start, gave it to players on the main game)
@@ -51051,8 +51094,9 @@ function program() {
   // Ten new badges; a Multiplayer section (second to last, Events stays last) with Emotional
   // Support and Full House moved into it; and the category tabs on the Goals screen and in
   // the shop (fixed buttons on the right, middle height: a press scrolls to that section).
-  // While they're only on /test they're kept on this device (localStorage "dashparkour-ach2"),
-  // not in the save code: a new save-code layout comes when they move to the main site.
+  // They're kept on this device for each account (localStorage "dashparkour-ach2:<name>"), with
+  // the account, and ([2026-12-24]) in the save code: see SAVE_A2_KEYS (no new layout, so the
+  // main site's game still reads every code).
   // Tiers: Green = Rare, Red = Legendary, Purple = Impossible (the ring colours).
   // ===================================================================
   var ACH2_ON = function () {
@@ -51113,12 +51157,76 @@ function program() {
         });
       }
     } catch (e) {}
+    // (and the ones in this save file's code, when it's this account's: see ach2FromSave)
+    if (typeof ach2AddCode === "function" && ach2AddCode()) {
+      ach2Save();
+    }
   };
   ach2Load();
   var ach2Save = function ach2Save() {
     try {
       window.localStorage.setItem("dashparkour-ach2:" + (ach2WhoK || ""), JSON.stringify(ach2Data));
     } catch (e) {}
+  };
+  // ---- in the save code too (SaveZ, see SAVE_A2_KEYS): the badges and Absolute Legend's levels ----
+  var ach2ToSave = function ach2ToSave(data) {
+    if (!ACH2_ON) {
+      return;
+    }
+    for (var i = 0; i < ACH2.length; i++) {
+      data[ACH2[i].key] = !!ach2Data.k[ACH2[i].key];
+    }
+    for (var f = 0; f < 16; f++) {
+      data["a2Fl" + f] = !!(ach2Data.legend & 1 << f);
+    }
+  };
+  // a save code's badges, added to the ones here (never taking any away: a code the main site
+  // wrote has none). They go to the save file's own account (or a guest's), and are kept for when
+  // that account signs in (ach2Load), since at the start the game may not know who's playing yet.
+  var ach2CodeK = {},
+    ach2CodeLegend = 0;
+  var ach2AddCode = function ach2AddCode() {
+    // (dashFileNo is made further down: a code loaded before that is File 1's)
+    var owner = String(dashAcctOf(typeof dashFileNo === "function" ? dashFileNo() : 1) || "").toLowerCase();
+    if (owner && owner !== ach2WhoK) {
+      return false;
+    }
+    var more = false;
+    for (var k in ach2CodeK) {
+      if (ach2ByKey[k] && !ach2Data.k[k]) {
+        ach2Data.k[k] = 1;
+        more = true;
+      }
+    }
+    if ((ach2Data.legend | ach2CodeLegend) !== ach2Data.legend) {
+      ach2Data.legend |= ach2CodeLegend;
+      more = true;
+    }
+    return more;
+  };
+  // (add: another device's save merged in, so both codes' count; otherwise this save file's code
+  // was loaded and only its badges are kept for later: another account's never carry over)
+  var ach2FromSave = function ach2FromSave(data, add) {
+    if (!ACH2_ON || !data || DKV.on) {
+      return;
+    }
+    if (!add) {
+      ach2CodeK = {};
+      ach2CodeLegend = 0;
+    }
+    for (var i = 0; i < ACH2.length; i++) {
+      if (data[ACH2[i].key] === true) {
+        ach2CodeK[ACH2[i].key] = 1;
+      }
+    }
+    for (var f = 0; f < 16; f++) {
+      if (data["a2Fl" + f] === true) {
+        ach2CodeLegend |= 1 << f;
+      }
+    }
+    if (ach2AddCode()) {
+      ach2Save();
+    }
   };
   // Absolute Legend's "Left:" list, like Parkour Master's
   var ach2LegendTutorial = function ach2LegendTutorial() {
@@ -52006,8 +52114,14 @@ function program() {
           __p.line(fX / 2 + so + 7 * u, fY - 12 * u, fX / 2 + so - 6 * u, fY - 6.5 * u);
         };
       }
-      var keepTint = dashTint;
+      // (always the plain Dash, whatever skin the player has on, and no holiday hat:
+      // the pictures are made once, when the game loads)
+      var keepTint = dashTint,
+        keepSkin = currentSkin,
+        keepNoProp = skinNoProp;
       dashTint = tint === undefined ? null : tint;
+      currentSkin = 0;
+      skinNoProp = true;
       __p.pushMatrix();
       __p.translate(x, y);
       __p.rotate(rot || 0);
@@ -52016,6 +52130,8 @@ function program() {
         pl.draw();
       } finally {
         Player.prototype.drawBase = base0;
+        currentSkin = keepSkin;
+        skinNoProp = keepNoProp;
       }
       __p.popMatrix();
       dashTint = keepTint;
@@ -52026,15 +52142,30 @@ function program() {
       __p.fill(150);
       __p.rect(-20, y, 640, 700 - y, 30);
     };
-    // graph paper like the levels' background
-    var a2Paper = function a2Paper(bg, line) {
-      __p.background(bg);
-      __p.stroke(line);
-      __p.strokeWeight(6);
-      for (var g = 0; g <= 600; g += 75) {
-        __p.line(g, 0, g, 600);
-        __p.line(0, g, 600, g);
+    // a world's background, as its levels have it: the same slanted grid (worldBackground)
+    // in that world's colours, a little closer up so its lines show on a small badge
+    var a2Paper = function a2Paper(world) {
+      var t = worlds[world - 1],
+        k = 1.5,
+        spacing = 64,
+        over = spacing * 3;
+      // (the levels' background pulses lighter and back: this is halfway)
+      __p.background(__p.red(t.bg) + 30, __p.green(t.bg) + 30, __p.blue(t.bg) + 30);
+      __p.pushMatrix();
+      __p.translate(300, 300);
+      __p.scale(k);
+      __p.translate(-300, -300);
+      __p.stroke(t.line);
+      __p.strokeWeight(4.5 / k);
+      __p.noFill();
+      for (var x = -over; x <= 600 + over; x += spacing) {
+        __p.line(x + 70, -over, x - 70, 600 + over);
       }
+      for (var i = -20; i <= 40; i++) {
+        var wy = i * spacing;
+        __p.line(-over, wy * 0.8 - 30, 600 + over, wy * 1.25);
+      }
+      __p.popMatrix();
     };
     // the level's end: its blue pad with green bubbles rising off it
     var a2Portal = function a2Portal(x, y, w) {
@@ -52070,7 +52201,7 @@ function program() {
       w: __p.width,
       h: __p.height,
       mImg: function mImg() {
-        a2Paper(__p.color(236, 250, 255), __p.color(150, 215, 255));
+        a2Paper(1); // (Area 1's)
         __p.noStroke();
         __p.fill(150);
         __p.rect(-20, 430, 640, 200, 30);
@@ -52156,7 +52287,7 @@ function program() {
       w: __p.width,
       h: __p.height,
       mImg: function mImg() {
-        a2Paper(__p.color(236, 250, 255), __p.color(150, 215, 255));
+        a2Paper(1); // (Area 1's)
         a2Ground(470);
         a2Portal(300, 462, 420);
         // (coming down side by side, each eyeing the other)
@@ -52174,37 +52305,49 @@ function program() {
       }
     };
     imgs.a2TimingIcon = {
-      // Timing Master: Parkour Master turned round, on a red light
+      // Timing Master: Parkour Master turned away, the way he is on a green light in FREEZE
+      // (his back, no face, and his cape hanging over it), in a green glow
       w: __p.width,
       h: __p.height,
       mImg: function mImg() {
-        __p.background(255, 225, 225);
+        __p.background(225, 250, 230);
         __p.noStroke();
         for (var r = 0; r < 5; r++) {
-          __p.fill(255, 0, 0, 40);
+          __p.fill(20, 200, 70, 40);
           __p.ellipse(300, 310, 520 - r * 70, 500 - r * 70);
         }
-        // his cape, drawn still behind him (the cloth one moves)
-        var k = 470 / 360,
+        var s = 380,
           cx = 300,
-          cy = 300;
-        __p.pushMatrix();
-        __p.translate(cx, cy);
-        __p.scale(k);
-        __p.translate(-300, -285);
+          cy = 270; // (his hands inside the circle, like the Parkour Master badge)
+        pmNoCape = true;
+        parkMast(cx, cy, s, undefined);
+        pmNoCape = false;
+        // his back: the body again over the front (no face)
+        __p.fill(253, 147, 255);
+        __p.stroke(0);
+        __p.strokeWeight(s / 100);
+        __p.beginShape();
+        __p.vertex(cx, cy - s / 2.67);
+        __p.vertex(cx - s / 2.85, cy - s / 100);
+        __p.vertex(cx, cy + s / 3.07);
+        __p.vertex(cx + s / 2.85, cy - s / 40);
+        __p.endShape(__p.CLOSE);
+        // and the cape over it, from his shoulders down (still: the cloth one moves)
         __p.noStroke();
         __p.fill(40, 20, 120);
         __p.beginShape();
-        __p.vertex(300 - 126.3, 281.4);
-        __p.vertex(300 + 126.3, 276);
-        __p.bezierVertex(300 + 150, 330, 300 + 165, 400, 300 + 150, 455);
-        __p.bezierVertex(300 + 60, 470, 300 - 60, 470, 300 - 150, 455);
-        __p.bezierVertex(300 - 165, 400, 300 - 150, 330, 300 - 126.3, 281.4);
+        __p.vertex(cx - s / 3, cy - s / 12);
+        __p.vertex(cx + s / 3, cy - s / 12);
+        __p.bezierVertex(cx + s * 0.37, cy + s * 0.12, cx + s * 0.4, cy + s * 0.3, cx + s * 0.36, cy + s * 0.47);
+        __p.bezierVertex(cx + s * 0.15, cy + s * 0.5, cx - s * 0.15, cy + s * 0.5, cx - s * 0.36, cy + s * 0.47);
+        __p.bezierVertex(cx - s * 0.4, cy + s * 0.3, cx - s * 0.37, cy + s * 0.12, cx - s / 3, cy - s / 12);
         __p.endShape(__p.CLOSE);
-        __p.popMatrix();
-        pmNoCape = true;
-        parkMast(cx, cy, 470, undefined);
-        pmNoCape = false;
+        // (two folds)
+        __p.stroke(25, 10, 85);
+        __p.strokeWeight(s / 80);
+        __p.noFill();
+        __p.line(cx - s * 0.12, cy + s * 0.02, cx - s * 0.15, cy + s * 0.44);
+        __p.line(cx + s * 0.12, cy + s * 0.02, cx + s * 0.15, cy + s * 0.44);
       }
     };
     imgs.a2ComebackIcon = {
@@ -52212,7 +52355,7 @@ function program() {
       w: __p.width,
       h: __p.height,
       mImg: function mImg() {
-        a2Paper(__p.color(236, 255, 240), __p.color(160, 230, 180));
+        a2Paper(2); // (Area 2's)
         a2Ground(478);
         a2Portal(300, 470, 380);
         var x = 300,
