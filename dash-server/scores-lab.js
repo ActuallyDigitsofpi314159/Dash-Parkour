@@ -572,6 +572,84 @@ function open(opts) {
       return next;
     } finally { busy.delete(m.id); }
   }
+  // [2026-12-25] an account that's banned or deleted takes its votes (on programs and comments) and
+  // its subscriptions (to subpages and contests) with it. What was taken comes back, so a deleted
+  // account that's put back gets them again. Returns { accountId: { votes, cvotes, subs, follows } }
+  function takeAccounts(ids) {
+    const gone = new Set(ids.map(Number)), out = {};
+    if (!gone.size) return out;
+    const of = (id) => out[id] || (out[id] = { votes: {}, cvotes: [], subs: {}, follows: [] });
+    for (const pid of Object.keys(V)) {
+      let hit = false;
+      for (const a of Object.keys(V[pid])) if (gone.has(Number(a))) { of(Number(a)).votes[pid] = V[pid][a]; delete V[pid][a]; hit = true; }
+      if (!hit) continue;
+      if (I.programs[pid]) { I.programs[pid].votes = Object.keys(V[pid]).length; dirty = true; }
+      if (!Object.keys(V[pid]).length) delete V[pid];
+      votesDirty = true;
+      lists.at = 0;
+    }
+    for (const pid of Object.keys(I.programs)) {
+      if (!fs.existsSync(cfileOf(pid))) continue;
+      const C = cfOf(pid);
+      let hit = false;
+      const list = C.list.map((c) => {
+        const mine = Object.keys(c.v || {}).filter((a) => gone.has(Number(a)));
+        if (!mine.length) return c;
+        hit = true;
+        const v = { ...c.v };
+        for (const a of mine) { of(Number(a)).cvotes.push([pid, c.id, v[a]]); delete v[a]; }
+        return { ...c, v, s: Object.values(v).reduce((t, n) => t + n, 0) };
+      });
+      if (hit) saveC(pid, { ...C, list });
+    }
+    for (const [owner, pr] of Object.entries(P)) for (const a of Object.keys((pr.sub && pr.sub.subs) || {})) {
+      if (!gone.has(Number(a))) continue;
+      of(Number(a)).subs[owner] = pr.sub.subs[a];
+      delete pr.sub.subs[a];
+      profilesDirty = true;
+    }
+    let contests = false;
+    for (const k of Object.values(K)) {
+      const mine = (k.subs || []).filter((a) => gone.has(Number(a)));
+      if (!mine.length) continue;
+      for (const a of mine) of(Number(a)).follows.push(k.id);
+      K[k.id] = { ...k, subs: k.subs.filter((a) => !gone.has(Number(a))) };
+      contests = true;
+    }
+    if (contests) saveK();
+    flush();
+    return out;
+  }
+  function giveBack(id, was) {
+    if (!was) return;
+    for (const [pid, at] of Object.entries(was.votes || {})) {
+      if (!I.programs[pid]) continue;
+      (V[pid] = V[pid] || {})[id] = at;
+      I.programs[pid].votes = Object.keys(V[pid]).length;
+      votesDirty = dirty = true;
+      lists.at = 0;
+    }
+    for (const [pid, cid, v] of was.cvotes || []) {
+      if (!I.programs[pid]) continue;
+      const C = cfOf(pid);
+      if (C.list.some((c) => c.id === cid)) saveC(pid, { ...C, list: C.list.map((c) => { if (c.id !== cid) return c; const nv = { ...(c.v || {}), [id]: v }; return { ...c, v: nv, s: Object.values(nv).reduce((t, n) => t + n, 0) }; }) });
+    }
+    for (const [owner, at] of Object.entries(was.subs || {})) if (P[owner] && P[owner].sub) { (P[owner].sub.subs = P[owner].sub.subs || {})[id] = at; profilesDirty = true; }
+    let contests = false;
+    for (const cid of was.follows || []) if (K[cid] && !(K[cid].subs || []).includes(id)) { K[cid] = { ...K[cid], subs: (K[cid].subs || []).concat(id) }; contests = true; }
+    if (contests) saveK();
+    flush();
+  }
+  // every account that has a vote or a subscription anywhere
+  function voterIds() {
+    const out = new Set();
+    for (const v of Object.values(V)) for (const a of Object.keys(v)) out.add(Number(a));
+    for (const pid of Object.keys(I.programs)) if (fs.existsSync(cfileOf(pid))) for (const c of cfOf(pid).list) for (const a of Object.keys(c.v || {})) out.add(Number(a));
+    for (const pr of Object.values(P)) for (const a of Object.keys((pr.sub && pr.sub.subs) || {})) out.add(Number(a));
+    for (const k of Object.values(K)) for (const a of k.subs || []) out.add(Number(a));
+    return [...out];
+  }
+
   // a program goes for good, with its comments and votes (its spin-offs stay: they keep its
   // title and author)
   function removeProgram(m, by) {
@@ -2332,7 +2410,7 @@ function open(opts) {
   // (for the tests: put files into a program as they are, headers and all, and run the tidy again)
   const testPut = async (id, files) => { const m = I.programs[id]; writeFile({ ...m }, await squeeze(Buffer.from(JSON.stringify(files)))); };
   const testTidy = async () => { try { fs.unlinkSync(path.join(DIR, "tidy-1.done")); } catch (e) { /* none */ } await tidy(); };
-  return { handle, admin, flush, load, tidy: testTidy, put: testPut, relist: () => { lists.at = 0; }, contests: () => K, index: () => I, votes: () => V, reports: () => R, fileOf, thumbOf, used: (pid) => usedBy.get(pid) || 0, profiles: () => P, notes: () => NT, bots: BOT, setLabMax: (n) => { labMax = n || LAB_MAX; } };
+  return { handle, admin, flush, load, takeAccounts, giveBack, voterIds, tidy: testTidy, put: testPut, relist: () => { lists.at = 0; }, contests: () => K, index: () => I, votes: () => V, reports: () => R, fileOf, thumbOf, used: (pid) => usedBy.get(pid) || 0, profiles: () => P, notes: () => NT, bots: BOT, setLabMax: (n) => { labMax = n || LAB_MAX; } };
 }
 
 module.exports = { open, pagesUrl, FORMATS, SRC_MAX, BODY_MAX, LIMITS, IP_LIMITS, NEW_DAYS, NEW_CREATE_DAY, NEW_ACCOUNT_MAX, NEW_PROGRAM_MAX, NEW_CODE_MAX, ACCOUNT_MAX, REPORT_REASONS, HOT_GRAVITY, HOT_OFFSET, header, stripHeader, unpack, jpegSize, thumbIn, canvasIn };

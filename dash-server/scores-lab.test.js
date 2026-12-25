@@ -1904,3 +1904,30 @@ test("comments: the same one again is refused, here or on many programs; who vot
   assert.strictEqual(r.j.programs[0].voters[0].name, "Rep_Talker");
   assert.strictEqual((await call("/api/admin/votes", { name: "rep_owner" }, k)).code, 403);
 });
+
+test("a deleted or banned account's votes and subscriptions go; a restore brings a deleted one's back; old leftovers are swept", async () => {
+  const owner = await named("Gone_Owner"), a = await named("Gone_Alt"), b = await named("Gone_Bad"), k = await kin();
+  const id = (await make(owner, { title: "Voted on" })).j.program.id;
+  const cm = (await call("/api/lab/comment", { id, text: "mine to vote on" }, owner)).j.comment;
+  for (const who of [a, b]) {
+    assert.strictEqual((await call("/api/lab/vote", { id, on: true }, who)).code, 200);
+    assert.strictEqual((await call("/api/lab/comment/vote", { id, cid: cm.id, v: 1 }, who)).code, 200);
+  }
+  const idOf = (n) => Object.values(S.DB.players.list).find((p) => p.name === n).id;
+  const bad = idOf("Gone_Bad"), alt = idOf("Gone_Alt");
+  const count = () => S.LAB.index().programs[id].votes;
+  assert.strictEqual(count(), 2);
+  assert.strictEqual((await call("/api/admin/ban", { name: "Gone_Bad" }, k)).code, 200);
+  assert.strictEqual(count(), 1);
+  assert.ok(!(bad in S.LAB.votes()[id]));
+  // (deleted: on the Account page)
+  assert.strictEqual((await call("/api/delete", { name: "Gone_Alt", pass: PW, confirm: "DELETE" }, a)).code, 200);
+  assert.strictEqual(count(), 0);
+  assert.strictEqual((await call("/api/admin/undelete", { name: "Gone_Alt" }, k)).code, 200);
+  assert.strictEqual(count(), 1);
+  assert.ok(alt in S.LAB.votes()[id]);
+  // a leftover from before: the account is gone, its vote isn't
+  S.LAB.votes()[id][bad] = Date.now();
+  assert.ok(S.goneSweep() >= 1);
+  assert.deepStrictEqual(Object.keys(S.LAB.votes()[id]).map(Number), [alt]);
+});

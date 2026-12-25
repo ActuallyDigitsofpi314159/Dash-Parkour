@@ -1053,6 +1053,7 @@ function banPlayer(p, by, msgs, why) {
   delete DB.players.list[p.id];
   byName.delete(p.lc);
   for (const k of p.keys || []) byKey.delete(k);
+  LAB.takeAccounts([p.id]); // ([2026-12-25] its votes and subscriptions go too)
   // ([2026-12-15] with its device keys and the marked lines, for the ban box)
   // ([2026-12-25] and its addresses, for the same 90 days as a live account's, to find its other accounts)
   DB.banned.names[p.lc] = { name: p.name, at: now(), by: by || "", keys: (p.keys || []).slice(), ...(p.ips && p.ips.length ? { ips: p.ips.map((x) => ({ ...x })) } : {}), msgs: cleanMsgs(msgs), ...(cleanWhy(why) ? { why: cleanWhy(why) } : {}) };
@@ -1105,6 +1106,7 @@ function deleteAccount(p, by) {
   delete DB.players.list[p.id];
   byName.delete(p.lc);
   for (const k of p.keys || []) byKey.delete(k);
+  kept.lab = LAB.takeAccounts([p.id])[p.id] || {}; // ([2026-12-25] off the counts now; back with a restore)
   DB.deleted.list[p.id] = kept;
   for (const w of ["boards", "denied", "review", "play", "saves", "resets", "players", "deleted"]) save(w);
   saveRuns();
@@ -1123,6 +1125,7 @@ function undeleteAccount(name, by) {
   for (const [board, v] of Object.entries(e.denied || {})) (DB.denied[board] = DB.denied[board] || {})[p.id] = v;
   for (const [g, rec] of Object.entries(e.play || {})) playOf(g).p[p.id] = rec;
   if (e.saves) DB.saves[p.id] = e.saves;
+  LAB.giveBack(p.id, e.lab);
   delete DB.deleted.list[e.id];
   for (const w of ["boards", "denied", "play", "saves", "players", "deleted"]) save(w);
   log("ACCOUNT PUT BACK", p.name, "by", by || "?");
@@ -1136,6 +1139,19 @@ function deletedPrune(t = now()) {
   return n;
 }
 setInterval(deletedPrune, 3600000).unref();
+// [2026-12-25] at start: the votes and subscriptions of accounts banned or deleted before they went
+// with them. Only ids that were really given out, and never when there are no players at all
+function goneSweep() {
+  if (!Object.keys(DB.players.list).length) return 0;
+  const gone = LAB.voterIds().filter((id) => id > 0 && id < DB.players.next && !DB.players.list[id]);
+  const was = LAB.takeAccounts(gone);
+  let kept = 0;
+  for (const id of gone) { const e = DB.deleted.list[id]; if (e && was[id] && !e.lab) { e.lab = was[id]; kept++; } }
+  if (kept) save("deleted");
+  if (gone.length) log("CODE LAB: removed the votes and subscriptions of", gone.length, "banned or deleted accounts");
+  return gone.length;
+}
+goneSweep();
 
 // every board starts again from nothing: the scores, runs waiting for review, "Denied"
 // notes and playtime. Accounts and saved progress stay. Games going on now: a Wumpus
@@ -2645,4 +2661,4 @@ if (require.main === module) {
   server.listen(PORT, HOST, () => log("D&K scores on http://" + HOST + ":" + PORT + PREFIX));
   admin.listen(ADMIN_PORT, "127.0.0.1", () => log("admin on 127.0.0.1:" + ADMIN_PORT));
 }
-module.exports = { LAB, aeroSweep, deletedPrune, ipsPrune, nerfOldDash, DASH_CLOCK_LIVE, server, admin, flush, DB, runs, mazeRuns, timedRuns, saveRuns, loadRuns, sweepRuns, dayKey, BOARDS, dashTime, dashMs, retimeReviews, reviewNotice, dropReview };
+module.exports = { LAB, aeroSweep, goneSweep, deletedPrune, ipsPrune, nerfOldDash, DASH_CLOCK_LIVE, server, admin, flush, DB, runs, mazeRuns, timedRuns, saveRuns, loadRuns, sweepRuns, dayKey, BOARDS, dashTime, dashMs, retimeReviews, reviewNotice, dropReview };
