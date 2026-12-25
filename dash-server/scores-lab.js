@@ -802,6 +802,36 @@ function open(opts) {
     })().catch((e) => log("CODE LAB: docs fill failed", e.message)).finally(() => { filledRun = null; });
     return filledRun;
   }
+  // [2026-12-25] once: lazerman1's p5 fill, turned down for its blank description, is finished for them and approved
+  let fillFixRun = null;
+  function fillFix() {
+    const marker = path.join(DIR, "docfill-2.done"), pid = "mqigudkk71d7";
+    if (fillFixRun || fs.existsSync(marker)) return fillFixRun;
+    fillFixRun = (async () => {
+      const m = I.programs[pid];
+      if (!m || DOCS.pidOf("p5/fill")) return fs.writeFileSync(marker, "skipped");
+      if (busy.has(pid)) return;
+      busy.add(pid);
+      try {
+        const { files } = await readFiles(pid);
+        const js = String(files.js || "").replace("drawn after if before the next fill command", "drawn after it, until the next fill command").replace(/perameter/g, "parameter");
+        const out = { ...files, js };
+        const zfiles = await squeeze(Buffer.from(JSON.stringify(out)));
+        if (I.programs[pid] !== m) return;
+        const desc = "fill: The inside color\n\nParameters:\n- red, green, blue: numbers from 0 to 255 (how much of each color)\n- or one number from 0 (black) to 255 (white), or a color name or hex like \"#ff0000\"\n- alpha (optional, with numbers): 0 is see-through, 255 is solid\n\nReturns: nothing you need (it sets the color for the shapes drawn after it)\n\nExample: fill(255, 0, 0); rect(20, 20, 200, 200);";
+        const next = { ...m, desc, title: "Documentation: fill", size: m.size + Buffer.byteLength(js) - Buffer.byteLength(String(files.js || "")), h: sha(out), zs: zfiles.length, v: m.v + 1, up: now() };
+        delete next.raw;
+        delete next.votes;
+        writeFile(next, zfiles);
+        keep(next, m.zs);
+      } finally { busy.delete(pid); }
+      DOCS.revive("p5/fill", pid, { id: 1, name: "Digitsofpi" });
+      lists.at = 0;
+      fs.writeFileSync(marker, "done");
+      log("CODE LAB: p5 fill documentation finished and approved");
+    })().catch((e) => log("CODE LAB: fill fix failed", e.message)).finally(() => { fillFixRun = null; });
+    return fillFixRun;
+  }
   async function roomOf(m) {
     let r = rooms.get(m.id);
     if (r) return r;
@@ -1122,6 +1152,7 @@ function open(opts) {
     const { me, ok, fail, over, nameOf } = ctx;
     await unasked(idOfName, nameOf);
     await fillDocs();
+    await fillFix();
     const c = p0.slice(8); // "/program", "/create"...
     const TOO_BIG = "That program is too big: a program's code can be up to 1 MB.";
     const GONE = "There's no program at that link (it may have been deleted).";

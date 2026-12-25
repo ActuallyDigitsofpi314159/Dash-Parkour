@@ -343,7 +343,20 @@ function open(o) {
   // [2026-12-21] the entry a program is the documentation of, so its page can offer to send a better one
   const entryFor = (pid) => { const e = Object.values(D.entries).find((x) => x.pid === pid); return e ? { id: e.id, name: e.name } : null; };
 
-  return { get, post, entryFor, pidOf: (id) => (D.entries[id] || {}).pid, entries: () => D.entries, subs: () => D.subs, isDoc: (pid) => Object.values(D.entries).some((e) => e.pid === pid) };
+  // [2026-12-25] a turned-down (or waiting) submission approved after all, for an entry with no docs yet
+  function revive(eid, pid, by) {
+    const e = D.entries[eid];
+    const s = e && !e.pid && Object.values(D.subs).filter((x) => x.entry === eid && x.pid === pid && (x.state === "rejected" || x.state === "pending")).sort((a, z) => z.at - a.at)[0];
+    const m = s && I().programs[pid];
+    if (!m) return false;
+    delete s.note;
+    approve(e, s, by);
+    noteTo(s.by, { k: "docs", by: by.id, name: by.name, pid, title: m.title, x: "Your program is now the documentation for " + e.name + "." });
+    save();
+    return true;
+  }
+
+  return { get, post, entryFor, revive, pidOf: (id) => (D.entries[id] || {}).pid, entries: () => D.entries, subs: () => D.subs, isDoc: (pid) => Object.values(D.entries).some((e) => e.pid === pid) };
 }
 
 module.exports = { open, LIBS };
