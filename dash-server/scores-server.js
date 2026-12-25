@@ -483,7 +483,8 @@ setInterval(() => { const t = now(); for (const [k, b] of buckets) if (t - b.t >
 // 35 in a day), and for the whole site, against bots spread over many addresses
 function tooManyNewAccounts(ip) {
   if (ip === "127.0.0.1" || ip === "::1" || ip === "::ffff:127.0.0.1") return over("newname", ip, 500, 3600000); // (this computer: the tests)
-  const home = /^(10\.|192\.168\.)/.test(ip); // (a home network: never what the tunnel says; the tests)
+  // (no exemption for a home network: only the tests, which make hundreds of accounts, switch one on)
+  const home = process.env.DK_TEST_NETS === "1" && /^(10\.|192\.168\.)/.test(ip);
   // [2026-12-25] a cooldown: three a minute, so a script can't make its whole hour's worth at once
   if (!home && over("newnameburst", ip, 3, 60000)) return true;
   if (over("newname", ip, 10, 3600000) || over("newnameday", ip, 40, 86400000)) return true;

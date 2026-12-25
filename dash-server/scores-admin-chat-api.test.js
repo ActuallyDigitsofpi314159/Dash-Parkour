@@ -14,6 +14,7 @@ fs.writeFileSync(path.join(DIR, "admins.json"), JSON.stringify([{ name: "kineto"
 process.env.DATA_DIR = path.join(DIR, "data");
 process.env.ADMINS_FILE = path.join(DIR, "admins.json");
 process.env.QUIET = "1";
+process.env.DK_TEST_NETS = "1"; // (10.x and 192.168.x skip some sign-up limits, in the tests only)
 process.env.PARTY_ADMIN = ""; // (no party server to kick from)
 // phone notices go to a stand-in for ntfy, to see what Digits and Kineto would get
 const http = require("http");

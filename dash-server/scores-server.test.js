@@ -14,6 +14,7 @@ fs.writeFileSync(path.join(DIR, "admins.json"), JSON.stringify([{ name: "kineto"
 process.env.DATA_DIR = path.join(DIR, "data");
 process.env.ADMINS_FILE = path.join(DIR, "admins.json");
 process.env.QUIET = "1";
+process.env.DK_TEST_NETS = "1"; // (10.x and 192.168.x skip some sign-up limits, in the tests only)
 // (the GeoIP database, if this computer has a copy: GEOIP_TEST=/path/to/dbip-city-lite.mmdb)
 if (process.env.GEOIP_TEST) process.env.GEOIP_FILE = process.env.GEOIP_TEST;
 // phone notices go to a stand-in for ntfy, to see what Digits and Kineto would get
