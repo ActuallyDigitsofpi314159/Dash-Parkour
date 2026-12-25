@@ -22,6 +22,9 @@ const FONTS = /^fonts\.(?:googleapis|gstatic)\.com$/;
 const NASA = /^(?:[a-z0-9-]+\.)*nasa\.gov$/;
 const isFree = (h, kind) => kind !== "game" && (FONTS.test(h) || (NASA.test(h) && kind !== "script" && kind !== "style") || (kind === "link" ? FREE_LINK.test(h) || FREE_CODE.test(h) : (kind === "script" || kind === "style") && FREE_CODE.test(h)));
 
+// the site's own profile pictures: that address only ever serves pictures a moderator already approved
+const AVATAR = "https://party.digitsandkineto.com/scores/api/lab/avatar";
+
 function open(o) {
   const { dir, now, log } = o;
   const FILE = path.join(dir, "assets.json.gz");
@@ -48,7 +51,7 @@ function open(o) {
       if (!u) return;
       kind = kind || kindOf(u);
       const h = host(u);
-      if (isFree(h, kind)) return;
+      if (isFree(h, kind) || u === AVATAR) return;
       if (!out.has(u)) out.set(u, kind);
     };
     // [2026-12-21] a Godot or Unity program is one address, checked by hand like the rest (never free, whoever hosts it)
@@ -110,7 +113,7 @@ function open(o) {
   const buildState = (bid) => (A.u[buildKey(bid)] || {}).state || "wait";
   const dropBuild = (bid) => { if (A.u[buildKey(bid)]) { delete A.u[buildKey(bid)]; save(); } };
   const list = () => {
-    const all = Object.values(A.u).filter((x) => x.state !== "wait" || x.kind === "build" || !isFree(host(x.url), x.kind)); // (ones written down before they were free)
+    const all = Object.values(A.u).filter((x) => x.state !== "wait" || x.kind === "build" || (x.url !== AVATAR && !isFree(host(x.url), x.kind))); // (ones written down before they were free)
     return {
       waiting: all.filter((x) => x.state === "wait").sort((a, z) => a.at - z.at).slice(0, 200),
       decided: all.filter((x) => x.state !== "wait").sort((a, z) => (z.decided ? z.decided.at : 0) - (a.decided ? a.decided.at : 0)).slice(0, 60)
