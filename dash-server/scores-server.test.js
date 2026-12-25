@@ -2385,14 +2385,24 @@ test("DASH holiday event: one per account, a device only until it signs in", asy
   assert.ok("holiday" in (await adm("/stats")).j);
 });
 
-test("new accounts: 15 an hour from one address, and one IPv6 /64 counts as one address", async () => {
+test("new accounts: three a minute and 10 an hour from one address, and one IPv6 /64 counts as one address", async () => {
   const make = (name, ip) => call("/api/name", { name, pass: PW, mode: "create" }, undefined, ip);
-  for (let i = 0; i < 15; i++) assert.strictEqual((await make("Flood_v4_" + i, "203.0.113.9")).code, 200, "account " + (i + 1));
-  assert.strictEqual((await make("Flood_v4_x", "203.0.113.9")).code, 429);
-  assert.strictEqual((await make("Other_house", "203.0.113.10")).code, 200, "someone else still can");
-  for (let i = 0; i < 15; i++) assert.strictEqual((await make("Flood_v6_" + i, "2001:db8:5:6::" + (i + 1).toString(16))).code, 200);
-  assert.strictEqual((await make("Flood_v6_x", "2001:0db8:0005:0006:ffff:1:2:3")).code, 429, "another address in the same /64");
-  assert.strictEqual((await make("Next_net", "2001:db8:5:7::1")).code, 200, "the next /64 is its own");
+  clockOn();
+  try {
+    assert.strictEqual((await make("Flood_v4_0", "203.0.113.9")).code, 200);
+    assert.strictEqual((await make("Flood_v4_1", "203.0.113.9")).code, 200);
+    assert.strictEqual((await make("Flood_v4_2", "203.0.113.9")).code, 200);
+    assert.strictEqual((await make("Flood_v4_x", "203.0.113.9")).code, 429, "the fourth in a minute");
+    assert.strictEqual((await make("Other_house", "203.0.113.10")).code, 200, "someone else still can");
+    for (let i = 3; i < 10; i++) { skew += 61000; assert.strictEqual((await make("Flood_v4_" + i, "203.0.113.9")).code, 200, "account " + (i + 1)); }
+    skew += 61000;
+    assert.strictEqual((await make("Flood_v4_y", "203.0.113.9")).code, 429, "10 an hour");
+    assert.strictEqual((await make("Flood_v6_0", "2001:db8:5:6::1")).code, 200);
+    assert.strictEqual((await make("Flood_v6_1", "2001:db8:5:6::2")).code, 200);
+    assert.strictEqual((await make("Flood_v6_2", "2001:db8:5:6::3")).code, 200);
+    assert.strictEqual((await make("Flood_v6_x", "2001:0db8:0005:0006:ffff:1:2:3")).code, 429, "another address in the same /64");
+    assert.strictEqual((await make("Next_net", "2001:db8:5:7::1")).code, 200, "the next /64 is its own");
+  } finally { clockOff(); }
 });
 
 test("/block: the device can look but not do anything, its address makes no new accounts; /unblock", async () => {

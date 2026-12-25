@@ -483,8 +483,11 @@ setInterval(() => { const t = now(); for (const [k, b] of buckets) if (t - b.t >
 // 35 in a day), and for the whole site, against bots spread over many addresses
 function tooManyNewAccounts(ip) {
   if (ip === "127.0.0.1" || ip === "::1" || ip === "::ffff:127.0.0.1") return over("newname", ip, 500, 3600000); // (this computer: the tests)
-  if (over("newname", ip, 15, 3600000) || over("newnameday", ip, 60, 86400000)) return true;
-  if (/^(10\.|192\.168\.)/.test(ip)) return false; // (a home network: never what the tunnel says; the tests)
+  const home = /^(10\.|192\.168\.)/.test(ip); // (a home network: never what the tunnel says; the tests)
+  // [2026-12-25] a cooldown: three a minute, so a script can't make its whole hour's worth at once
+  if (!home && over("newnameburst", ip, 3, 60000)) return true;
+  if (over("newname", ip, 10, 3600000) || over("newnameday", ip, 40, 86400000)) return true;
+  if (home) return false;
   return over("newnameall", "all", 60, 3600000) || over("newnamealld", "all", 200, 86400000);
 }
 // [2026-12-22] blocks against someone who comes back with new accounts (/block on the admin port):
@@ -1427,7 +1430,7 @@ async function handle(req, res) {
     // [2026-12-14] an email only from someone 13 or older, or with a parent's OK (the box ticked)
     if (email && b.age !== true) return fail(400, AGE_TEXT, { needAge: true });
     if (blocked("ips", netKey(ip))) return fail(403, "New accounts are switched off for this internet connection. If you need one, write to hello@digitsandkineto.com.");
-    if (tooManyNewAccounts(ip)) return fail(429, "Too many new accounts right now. Try again later.");
+    if (tooManyNewAccounts(ip)) return fail(429, "Too many new accounts from here. Wait a minute and try again (if it still says this, try later).");
     const p = { id: DB.players.next++, name, lc, keys: [], pass: await hashPass(pass), email, at: now(), hide: false, dev: dev || "" };
     DB.players.list[p.id] = p;
     byName.set(lc, p.id);
