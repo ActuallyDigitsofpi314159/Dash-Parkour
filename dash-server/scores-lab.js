@@ -1036,7 +1036,7 @@ function open(opts) {
       if (c !== "/live" && over("labget", ctx.ip, 600, 60000)) return fail(429, "Too many requests. Slow down a little.");
       const id = String(url.searchParams.get("id") || "");
       // ---- what the website needs to know: the formats, the limits, the report reasons ----
-      if (c === "/config") return ok({ formats: FORMAT_NAMES, max: SRC_MAX, titleMax: TITLE_MAX, descMax: DESC_MAX, commentMax: COMMENT_MAX, reasons: REPORT_REASONS, ...(me ? { me: { id: me.id, name: me.name, ...(P[me.id] && P[me.id].av ? { av: P[me.id].av } : {}) } } : {}) });
+      if (c === "/config") return ok({ formats: FORMAT_NAMES, max: SRC_MAX, titleMax: TITLE_MAX, descMax: DESC_MAX, commentMax: COMMENT_MAX, reasons: REPORT_REASONS, ...(me ? { me: { id: me.id, name: me.name, ...(P[me.id] && P[me.id].display ? { display: String(P[me.id].display).replace(BIDI, "") } : {}), ...(P[me.id] && P[me.id].av ? { av: P[me.id].av } : {}) } } : {}) });
       // ---- a program, with its code (anyone with its link) ----
       if (c === "/program") {
         const m = ID_RE.test(id) && prog(id);
