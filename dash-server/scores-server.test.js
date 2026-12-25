@@ -2458,3 +2458,15 @@ test("admin /delete: gone, then put back with /undelete", async () => {
   assert.strictEqual((await adm("/undelete", { name: "Del_Me" })).code, 200);
   assert.strictEqual(here(), true);
 });
+
+test("a ban keeps the account's addresses: the list names the other accounts on them, without the addresses", async () => {
+  const ip = "192.0.2.55";
+  const mk = async (name) => (await call("/api/name", { name, pass: PW, mode: "create" }, undefined, ip)).j.key;
+  for (const n of ["Keeper_One", "Keeper_Two"]) await call("/api/me", undefined, await mk(n), ip);
+  const k = await kin();
+  assert.strictEqual((await call("/api/admin/ban", { name: "Keeper_One" }, k)).code, 200);
+  const list = (await call("/api/admin/banned", {}, k)).j.banned;
+  const x = list.find((y) => y.name === "Keeper_One");
+  assert.deepStrictEqual(x.others, ["Keeper_Two"]);
+  assert.ok(!("ips" in x) && !JSON.stringify(list).includes(ip), "no address is sent");
+});

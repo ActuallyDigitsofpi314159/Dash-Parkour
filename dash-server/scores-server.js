@@ -436,6 +436,14 @@ function ipsPrune() {
     if (!p.ips.length) delete p.ips;
   }
   if (n) save("players");
+  let m = 0;
+  for (const e of Object.values((DB.banned && DB.banned.names) || {})) {
+    if (!e.ips) continue;
+    const keep = e.ips.filter((x) => x.last >= old);
+    if (keep.length !== e.ips.length) { m += e.ips.length - keep.length; e.ips = keep; }
+    if (!e.ips.length) delete e.ips;
+  }
+  if (m) save("banned");
 }
 ipsPrune();
 setInterval(ipsPrune, 3600000).unref();
@@ -1046,7 +1054,8 @@ function banPlayer(p, by, msgs, why) {
   byName.delete(p.lc);
   for (const k of p.keys || []) byKey.delete(k);
   // ([2026-12-15] with its device keys and the marked lines, for the ban box)
-  DB.banned.names[p.lc] = { name: p.name, at: now(), by: by || "", keys: (p.keys || []).slice(), msgs: cleanMsgs(msgs), ...(cleanWhy(why) ? { why: cleanWhy(why) } : {}) };
+  // ([2026-12-25] and its addresses, for the same 90 days as a live account's, to find its other accounts)
+  DB.banned.names[p.lc] = { name: p.name, at: now(), by: by || "", keys: (p.keys || []).slice(), ...(p.ips && p.ips.length ? { ips: p.ips.map((x) => ({ ...x })) } : {}), msgs: cleanMsgs(msgs), ...(cleanWhy(why) ? { why: cleanWhy(why) } : {}) };
   if (DB.notices[p.id]) { delete DB.notices[p.id]; save("notices"); }
   for (const k of p.keys || []) byBannedKey.set(k, p.lc);
   for (const w of ["boards", "denied", "review", "play", "saves", "resets", "players", "banned"]) save(w);
@@ -2513,7 +2522,7 @@ function adminCmd(a, b, q, post, by) {
     return R(200, { ok: true });
   }
   if (a === "/oops") return R(200, { oops: OOPS.slice().reverse() });
-  if (a === "/banned") return R(200, { banned: Object.values(DB.banned.names).map(({ keys, ...x }) => x).concat(Object.values(DB.players.list).filter((p) => lockLeft(p)).map((p) => ({ name: p.name, at: p.lock.at, by: p.lock.by, until: p.lock.until }))) }); // ([2026-12-12] with the temp bans: until)
+  if (a === "/banned") return R(200, { banned: Object.values(DB.banned.names).map(({ keys, ips, ...x }) => { const own = new Set((ips || []).map((y) => netKey(y.ip))); const others = own.size ? Object.values(DB.players.list).filter((p) => (p.ips || []).some((y) => own.has(netKey(y.ip)))).map((p) => p.name) : []; return { ...x, ...(others.length ? { others } : {}) }; }).concat(Object.values(DB.players.list).filter((p) => lockLeft(p)).map((p) => ({ name: p.name, at: p.lock.at, by: p.lock.by, until: p.lock.until }))) }); // ([2026-12-12] with the temp bans: until)
   const p = findPlayer(b.name);
   if (!p) return R(404, { error: "No player called " + b.name });
   if (a === "/ban") {
