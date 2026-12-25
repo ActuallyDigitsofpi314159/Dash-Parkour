@@ -97,6 +97,10 @@ const GAMES = {
     slackS: 1, slackD: 1.5,
     stillD: 0.05, // (nothing moves while the game is paused)
     restartOnSpawn: true, // a respawn starts the level's time again
+    // the game sends its own level clock, so a slow connection can't change the time
+    // (or look like a speed hack). It may be at most ownLagMs (and 3%) under the server's.
+    ownClock: true,
+    ownLagMs: 3000,
     oneGo: false,
     // touching the goal: the player (half 0.5) within the goal's ball (0.8)
     atGoal(lv, seed, p) {
@@ -181,4 +185,13 @@ function gameClockMs(serverMs, gameMs) {
   return Math.abs(g - serverMs) <= 1000 + serverMs * 0.03 ? g : serverMs;
 }
 
-module.exports = { GAMES, MIN_MS, rng, polRand, polGoal, GP_GOALS, FPH_START, FPH_PORTAL, minMs, reachable, posOf, gameClockMs };
+// the game's own level clock (Generic Platformer): taken when it's no further under the
+// server's than lost time on the internet explains, never longer than the run has existed,
+// and never going backwards within a level
+function ownClockMs(G, serverMs, gameMs, sinceTicket, last) {
+  const g = Math.round(Number(gameMs));
+  if (!Number.isFinite(g) || g < 0 || g > sinceTicket + 250 || g < last) return null;
+  return g >= serverMs - G.ownLagMs - serverMs * 0.03 ? g : null;
+}
+
+module.exports = { ownClockMs, GAMES, MIN_MS, rng, polRand, polGoal, GP_GOALS, FPH_START, FPH_PORTAL, minMs, reachable, posOf, gameClockMs };

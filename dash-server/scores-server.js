@@ -1776,7 +1776,7 @@ async function handle(req, res) {
     if (!T.GAMES[game] && game !== "dash") return fail(400, "Unknown game.");
     if (over("runs", ip, 600, 3600000)) return fail(429, "Too many games from here. Try again later.");
     if (timedRuns.size >= MAX_RUNS) return fail(503, "Too busy right now. This game won't count.");
-    const r = { id: crypto.randomBytes(9).toString("base64url"), token: crypto.randomBytes(18).toString("base64url"), ip, pid: me ? me.id : 0, game, seed: seed32(), level: -1, started: false, act: 0, runAt: 0, pausePos: null, pts: [], seq: 0, lvT0: 0, bad: "", results: {}, denials: [], last: now(), endedAt: 0 };
+    const r = { id: crypto.randomBytes(9).toString("base64url"), token: crypto.randomBytes(18).toString("base64url"), ip, pid: me ? me.id : 0, game, born: now(), seed: seed32(), level: -1, started: false, act: 0, runAt: 0, pausePos: null, pts: [], seq: 0, lvT0: 0, bad: "", results: {}, denials: [], last: now(), endedAt: 0 };
     timedRuns.set(r.id, r);
     return ok({ run: r.id, token: r.token, seed: r.seed });
   }
@@ -1789,7 +1789,8 @@ async function handle(req, res) {
     if (seq <= r.seq) return ok(seq === r.seq && r.lastOut ? r.lastOut : { ok: true, late: true }); // (sent again, or overtaken)
     if (r.endedAt) return fail(409, "This game doesn't count any more.", { gone: true });
     if (over("tev", r.id, 60, 10000) || over("tevip", ip, 3000, 60000)) return fail(429, "Too fast.");
-    const G = T.GAMES[r.game], t = now(), a = activeMs(r, t), e = String(b.e || "");
+    const G = T.GAMES[r.game], t = now(), e = String(b.e || "");
+    let a = activeMs(r, t);
     r.seq = seq; r.lastOut = null; r.last = t;
     if (r.game === "dash") return dashEvent(r, b, e, t, a, ok, fail);
     if (e === "go") {
@@ -1797,7 +1798,7 @@ async function handle(req, res) {
       if (!G.levels.includes(lv)) return fail(400, "No such level.");
       if (G.oneGo && (r.started || lv !== G.levels[0])) { r.endedAt = t; r.why = "started again"; return fail(409, "This go has started already.", { gone: true }); }
       r.started = true;
-      r.level = lv; r.bad = ""; r.act = 0; r.lvT0 = 0;
+      r.level = lv; r.bad = ""; r.act = 0; r.lvT0 = 0; r.own = 0;
       r.runAt = b.paused ? 0 : t;
       r.pausePos = b.paused ? G.spawn() : null;
       r.pts = [[0, ...G.spawn()]];
@@ -1805,17 +1806,23 @@ async function handle(req, res) {
     }
     if (r.level === -1) return fail(409, "No level is going.", { level: -1 });
     if (e === "spawn") {
-      if (G.restartOnSpawn) { r.act = 0; r.lvT0 = 0; r.bad = ""; if (r.runAt) r.runAt = t; }
+      if (G.restartOnSpawn) { r.act = 0; r.lvT0 = 0; r.own = 0; r.bad = ""; if (r.runAt) r.runAt = t; }
       if (!r.runAt) r.pausePos = G.spawn();
       r.pts = [[G.restartOnSpawn ? 0 : a, ...G.spawn()]];
       return ok({ ok: true });
     }
     const pos = T.posOf(b);
     if (!pos) return fail(400, "Where is that?");
+    // [platformer] positions and times go by the game's own clock when it's believable
+    const serverA = a;
+    if (G.ownClock) {
+      const g = T.ownClockMs(G, a, b.gameMs, t - (r.born || 0), r.own || 0);
+      if (g !== null) { r.own = g; a = g; }
+    }
     if (e === "cp") { timedStep(r, G, a, pos); return ok({ ok: true }); }
     if (e === "pause") {
       timedStep(r, G, a, pos);
-      if (r.runAt) { r.act = a; r.runAt = 0; r.pausePos = pos; }
+      if (r.runAt) { r.act = serverA; r.runAt = 0; r.pausePos = pos; }
       return ok({ ok: true });
     }
     if (e === "resume") {
