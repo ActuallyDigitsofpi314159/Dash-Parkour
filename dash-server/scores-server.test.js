@@ -2485,6 +2485,11 @@ test("IP + device ban for a name that is already banned; Unban lifts it", async 
   assert.ok(r.j.addresses >= 1);
   assert.ok((await row()).ipBanned);
   assert.strictEqual((await call("/api/board/maze", undefined, undefined, ip)).code, 403);
+  // the browser keeps it: blocked from another address too, until Unban
+  const elsewhere = async () => (await fetch(base + "/api/board/maze", { headers: { Origin: "https://digitsandkineto.com", "CF-Connecting-IP": "198.51.100.232", "X-DK-Held": "gone_troll" } })).status;
+  assert.strictEqual((await call("/api/board/maze", undefined, undefined, ip)).j.held, "gone_troll");
+  assert.strictEqual(await elsewhere(), 403);
   assert.strictEqual((await call("/api/admin/unban", { name: "Gone_Troll" }, k)).code, 200);
   assert.strictEqual((await call("/api/board/maze", undefined, undefined, ip)).code, 200);
+  assert.strictEqual(await elsewhere(), 200);
 });

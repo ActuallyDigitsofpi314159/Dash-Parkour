@@ -1249,7 +1249,7 @@ function caveOut(r, extra) {
 // ---------------- HTTP ----------------
 function send(res, code, obj, origin) {
   const h = { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" };
-  if (origin) { h["Access-Control-Allow-Origin"] = origin; h.Vary = "Origin"; h["Access-Control-Allow-Headers"] = "Content-Type, X-DK-Key, X-DK-Dev"; h["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"; h["Access-Control-Max-Age"] = "600"; }
+  if (origin) { h["Access-Control-Allow-Origin"] = origin; h.Vary = "Origin"; h["Access-Control-Allow-Headers"] = "Content-Type, X-DK-Key, X-DK-Dev, X-DK-Held"; h["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"; h["Access-Control-Max-Age"] = "600"; }
   res.writeHead(code, h);
   res.end(code === 204 ? undefined : JSON.stringify(obj));
 }
@@ -1287,7 +1287,11 @@ async function handle(req, res) {
   const device = devOf(req);
   if (me) ipSeen(me, ip);
   const ipBan = blocked("ips", netKey(ip)) && DB.banned.ips[netKey(ip)];
-  if (ipBan && ipBan.all && !roleOf(me) && p0 !== "/api/signout") return fail(403, "This internet connection has been blocked. If you think that's a mistake, write to hello@digitsandkineto.com.");
+  if (ipBan && ipBan.all && !roleOf(me) && p0 !== "/api/signout") return fail(403, "This internet connection has been blocked. If you think that's a mistake, write to hello@digitsandkineto.com.", { held: ipBan.for });
+  // [2026-12-25] the browser remembers the ban (dk-scores.js sends it back), so a new address
+  // doesn't get around it. It counts only while that IP ban stands: Unban lifts this too.
+  const held = String(req.headers["x-dk-held"] || "").toLowerCase();
+  if (held && !roleOf(me) && p0 !== "/api/signout" && Object.values(DB.banned.ips || {}).some((v) => v.for === held && v.all && v.until > now())) return fail(403, "This browser has been blocked. If you think that's a mistake, write to hello@digitsandkineto.com.", { held });
   if (req.method === "POST" && blocked("devices", device) && !roleOf(me) && p0 !== "/api/signout" && p0 !== "/api/oops") return fail(403, "This device has been blocked. If you think that's a mistake, write to hello@digitsandkineto.com.");
   // [2026-12-18] an address or account that kept hitting limits is held off for a while (not staff)
   if (!roleOf(me)) {
@@ -1298,7 +1302,7 @@ async function handle(req, res) {
   if (req.method === "GET" && p0 === "/api/me") {
     if (me) return ok({ player: pub(me), ...(lockLeft(me) ? { ban: banView(me.name, me.lock.until, me.lock.msgs, me.lock.why) } : {}) });
     const k = String(req.headers["x-dk-key"] || ""), blc = k.length >= 20 && byBannedKey.get(sha(k)), be = blc && DB.banned.names[blc];
-    return ok({ player: null, ...(be ? { ban: banView(be.name, 0, be.msgs, be.why) } : {}) });
+    return ok({ player: null, ...(be ? { ban: banView(be.name, 0, be.msgs, be.why), held: blc } : {}) });
   }
   if (me && !lockLeft(me)) PROFILE.seen(me);
   // [2026-12-12] a temp-banned account: only looking (the boards, search, [2026-12-16] Code Lab's
