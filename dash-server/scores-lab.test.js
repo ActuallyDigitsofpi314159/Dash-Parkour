@@ -1931,3 +1931,33 @@ test("a deleted or banned account's votes and subscriptions go; a restore brings
   assert.ok(S.goneSweep() >= 1);
   assert.deepStrictEqual(Object.keys(S.LAB.votes()[id]).map(Number), [alt]);
 });
+
+test("media: uploads wait for a moderator; only known types; the owner deletes; files of a gone account stop", async () => {
+  const u = await named("Media_Up"), k = await kin();
+  const up = async (buf, key, name) => {
+    const r = await fetch(base + "/api/lab/media?name=" + encodeURIComponent(name || "a.png"), { method: "POST", headers: { Origin: "https://digitsandkineto.com", "X-DK-Key": key, "Content-Type": "application/octet-stream", "CF-Connecting-IP": "10.9.3.3" }, body: buf });
+    return { code: r.status, j: await r.json() };
+  };
+  const png = Buffer.concat([Buffer.from("\x89PNG\r\n\x1a\n", "latin1"), Buffer.alloc(64, 1)]);
+  assert.strictEqual((await up(Buffer.from("<svg onload=alert(1)></svg>....."), u)).code, 400);
+  const a = await up(png, u);
+  assert.strictEqual(a.code, 200, JSON.stringify(a.j));
+  assert.strictEqual(a.j.file.state, "wait");
+  const pub = base + "/api/lab/media/" + a.j.file.file;
+  assert.strictEqual((await fetch(pub)).status, 404, "not before a check");
+  const list = (await call("/api/admin/lab/assets", {}, k)).j;
+  const e = list.waiting.find((x) => x.url === "dk-media:" + a.j.file.mid);
+  assert.ok(e, JSON.stringify(list));
+  assert.strictEqual((await fetch(base + "/api" + e.look)).status, 200, "a moderator's private look");
+  assert.strictEqual((await call("/api/admin/lab/asset", { url: e.url, state: "ok" }, u)).code, 403);
+  const d = await call("/api/admin/lab/asset", { url: e.url, state: "ok" }, k);
+  assert.strictEqual(d.code, 200, JSON.stringify(d.j));
+  const got = await fetch(pub, { headers: { Range: "bytes=0-7" } });
+  assert.strictEqual(got.status, 206);
+  assert.strictEqual(got.headers.get("content-type"), "image/png");
+  assert.strictEqual(got.headers.get("access-control-allow-origin"), "*");
+  assert.strictEqual((await call("/api/lab/media", undefined, u)).j.files.length, 1);
+  assert.strictEqual((await call("/api/lab/media/delete", { mid: a.j.file.mid }, k)).code, 404, "only its owner");
+  assert.strictEqual((await call("/api/lab/media/delete", { mid: a.j.file.mid }, u)).code, 200);
+  assert.strictEqual((await fetch(pub)).status, 404);
+});

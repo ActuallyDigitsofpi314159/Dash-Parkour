@@ -894,6 +894,8 @@ function open(opts) {
   const ASSETS = require("./scores-lab-assets").open({ dir: DIR, now, log });
   // [2026-12-21] a Godot or Unity game uploaded as a .zip (scores-lab-builds.js): kept in files, played only once a moderator said yes
   const BUILDS = require("./scores-lab-builds").open({ dir: DIR, now, log });
+  // [2026-12-25] people's own pictures, sounds and videos, checked by a moderator (scores-lab-media.js)
+  const MEDIA = require("./scores-lab-media").open({ dir: DIR, now, log });
   // [2026-12-21] a linked GitHub account: a Godot or Unity program is shown from its maker's own github.io site (nothing stored here)
   const GH = require("./scores-lab-github").open({ dir: DIR, now, log });
   // [2026-12-24] game uploads kept on this server are on; DK_LAB_UPLOADS=0 switches them off
@@ -1095,6 +1097,11 @@ function open(opts) {
     // [2026-12-23] a deleted or banned account's programs can't be opened, by anyone (they stay
     // on disk: undeleting the account brings them back)
     const prog = (pid) => { const m = I.programs[pid]; return m && nameOf(m.by) ? m : undefined; };
+    if (req.method === "GET" && c.startsWith("/media/")) {
+      if (over("labmedia", ctx.ip, 3000, 60000)) return fail(429, "Too many requests. Slow down a little.");
+      if (!MEDIA.send(req, res, c.slice(7), (aid) => !!nameOf(aid))) return fail(404, "Not found.");
+      return;
+    }
     if (req.method === "GET" && c.startsWith("/play/")) {
       // [2026-12-21] a game build's files: /play/<build>/<path>, or /play/<build>.<private code>/<path> while it waits for a moderator
       if (over("labplay", ctx.ip, 4000, 60000)) return fail(429, "Too many requests. Slow down a little.");
@@ -1116,7 +1123,7 @@ function open(opts) {
       if (c !== "/live" && over("labget", ctx.ip, 600, 60000)) return fail(429, "Too many requests. Slow down a little.");
       const id = String(url.searchParams.get("id") || "");
       // ---- what the website needs to know: the formats, the limits, the report reasons ----
-      if (c === "/config") return ok({ formats: FORMAT_NAMES, max: SRC_MAX, titleMax: TITLE_MAX, descMax: DESC_MAX, commentMax: COMMENT_MAX, reasons: REPORT_REASONS, ...(me ? { me: { id: me.id, name: me.name, ...(P[me.id] && P[me.id].display ? { display: String(P[me.id].display).replace(BIDI, "") } : {}), ...(P[me.id] && P[me.id].av ? { av: P[me.id].av } : {}) } } : {}) });
+      if (c === "/config") return ok({ formats: FORMAT_NAMES, max: SRC_MAX, titleMax: TITLE_MAX, descMax: DESC_MAX, commentMax: COMMENT_MAX, reasons: REPORT_REASONS, media: true, ...(me ? { me: { id: me.id, name: me.name, ...(P[me.id] && P[me.id].display ? { display: String(P[me.id].display).replace(BIDI, "") } : {}), ...(P[me.id] && P[me.id].av ? { av: P[me.id].av } : {}) } } : {}) });
       // ---- a program, with its code (anyone with its link) ----
       if (c === "/program") {
         const m = ID_RE.test(id) && prog(id);
@@ -1249,6 +1256,10 @@ function open(opts) {
       if (c === "/docs" || c.startsWith("/docs/")) return DOCS.get(c, url, ctx);
       // the outside addresses a moderator said yes to (the runner lets an HTML program use the ones it names)
       if (c === "/assets") return ok({ ok: ASSETS.approved() });
+      if (c === "/media") {
+        if (!me) return fail(401, "Sign in to your D&K account to see your files.");
+        return ok({ files: MEDIA.mine(me.id), max: MEDIA.MAX });
+      }
       if (c === "/notes") {
         if (!me) return fail(401, "Sign in to your D&K account to see your notifications.");
         // ([2026-12-17] 20 at a time, newest first: ?before=ID gives the ones after it. unread:
@@ -1283,6 +1294,28 @@ function open(opts) {
     if (req.method !== "POST") return fail(404, "Not found.");
     // (signed in first: a big upload from nobody isn't read at all)
     if (!me) { res.setHeader("Connection", "close"); return fail(401, "Sign in to your D&K account to use Code Lab."); }
+    // [2026-12-25] a picture, sound or video: the file itself is the body (not JSON)
+    if (c === "/media") {
+      const closeIt = () => res.setHeader("Connection", "close");
+      const staffM = ctx.role === "dev" || ctx.role === "helper";
+      if (!staffM && over("labmediaup", "p" + me.id, 20, 86400000)) { closeIt(); return fail(429, "That's a lot of uploads for one day. Try again tomorrow."); }
+      const len = Number(req.headers["content-length"]) || 0, most = MEDIA.MAX.video;
+      if (!len) { closeIt(); return fail(411, "The upload has to say how big it is."); }
+      if (len > most) { closeIt(); return fail(413, "That file is too big: pictures up to 2 MB, sounds up to 5 MB, videos up to 12 MB."); }
+      if (!roomLeft()) { closeIt(); return fail(507, FULL_TEXT, { noRoom: true }); }
+      const parts = []; let got = 0;
+      const buf = await new Promise((done) => {
+        req.on("data", (d) => { got += d.length; if (got > most) { parts.length = 0; req.destroy(); return done(null); } parts.push(d); });
+        req.on("end", () => done(Buffer.concat(parts)));
+        req.on("error", () => done(null));
+        req.on("close", () => done(got === len ? Buffer.concat(parts) : null));
+      });
+      if (!buf) return;
+      const r = MEDIA.put(buf, url.searchParams.get("name"), me, staffM);
+      if (r.error) return fail(400, r.error);
+      if (r.item.state === "wait") notify("Code Lab: a file to check", me.name + " uploaded a " + r.item.kind + ".", ADMIN_URL, "frame_with_picture");
+      return ok({ file: r.item });
+    }
     // [2026-12-21] a game build: the zip itself is the body (not JSON), up to BUILDS.ZIP_MAX
     if (c === "/build") {
       if (!UPLOADS()) { res.setHeader("Connection", "close"); return fail(403, "Games are shown from your GitHub Pages site: link your GitHub account and put the site’s address in the program."); }
@@ -1620,6 +1653,9 @@ function open(opts) {
     // ---- [2026-12-17] your profile picture: { image } a JPEG data: URL, up to 256 x 256 and
     // 60 KB (the page crops and shrinks it). It waits for a moderator (the admin page's Code Lab
     // tab) before anyone sees it; until then the old one (or none) shows. { remove: true } ----
+    // ---- delete one of your uploaded files: { mid } ----
+    if (c === "/media/delete") return MEDIA.remove(String(b.mid || ""), me, false) ? ok({ ok: true }) : fail(404, "That file isn't there any more.");
+
     if (c === "/avatar") {
       const pr = P[me.id] || (P[me.id] = {});
       if (b.remove) {
@@ -2351,9 +2387,13 @@ function open(opts) {
       return [200, { ok: true, text: action === "delete" ? "The comment is taken down (Undo puts it back)." : "Dismissed." }];
     }
     // [2026-12-19] outside addresses (scores-lab-assets.js): the waiting ones and the last decided; { url, state: "ok"|"no"|"wait" } to decide (or undo)
-    if (c === "/assets") return [200, { ...ASSETS.list(), kinds: require("./scores-lab-assets").KINDS }];
+    if (c === "/assets") {
+      // ([2026-12-25] with the uploaded pictures, sounds and videos)
+      const a = ASSETS.list(), u = MEDIA.list();
+      return [200, { waiting: a.waiting.concat(u.waiting), decided: a.decided.concat(u.decided).sort((x, y) => (y.decided ? y.decided.at : 0) - (x.decided ? x.decided.at : 0)).slice(0, 60), kinds: { ...require("./scores-lab-assets").KINDS, upload: "uploaded file" } }];
+    }
     if (c === "/asset") {
-      const r = ASSETS.decide(String(b.url || ""), String(b.state || ""), me);
+      const r = String(b.url || "").startsWith("dk-media:") ? MEDIA.decide(String(b.url), String(b.state || ""), me) : ASSETS.decide(String(b.url || ""), String(b.state || ""), me);
       return r.error ? [400, { error: r.error }] : [200, { ok: true, x: r.x }];
     }
     // [2026-12-19] contests people post wait here: Approve (public), Reject (the person is told, can edit and send it again),
