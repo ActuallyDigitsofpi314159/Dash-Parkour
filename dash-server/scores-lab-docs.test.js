@@ -311,3 +311,10 @@ test("docs: a documented entry still takes new ones; its program says which entr
   assert.strictEqual((await program(a.id)).j.program.docFor, undefined);
 });
 
+
+test("docs/unfilled: lists only docs whose description still has the template's blank lines", async () => {
+  const r = await call("/api/lab/docs/unfilled");
+  assert.strictEqual(r.code, 200);
+  assert.strictEqual(r.j.count, r.j.unfilled.length);
+  for (const x of r.j.unfilled) assert.match(x.desc, /what it is|what it gives back|\(name\)/);
+});

@@ -165,6 +165,16 @@ function open(o) {
       const list = Object.values(D.entries).filter((e) => !lib || e.lib === lib);
       return ok({ libs: LIBS, entries: list.map((e) => entryView(e, c2, false)), ...(staff ? { staff: true, pending: Object.values(D.subs).filter((s) => s.state === "pending").length } : {}) });
     }
+    if (c === "/docs/unfilled") {
+      // [2026-12-25] docs whose description still has the editor's blank template lines (public: so is every description)
+      const BLANK = /\(name\): what it is|^- \(name\): \.\.\.\s*$|Returns: \(what it gives back/m;
+      const rows = [];
+      for (const e of Object.values(D.entries)) {
+        const m = e.pid && I().programs[e.pid];
+        if (m && BLANK.test(String(m.desc || ""))) rows.push({ entry: e.id, pid: e.pid, desc: String(m.desc) });
+      }
+      return ok({ count: rows.length, unfilled: rows });
+    }
     if (c === "/docs/entry") {
       const e = D.entries[String(url.searchParams.get("id") || "")];
       if (!e) return fail(404, "There's no documentation entry like that.", { gone: true });
