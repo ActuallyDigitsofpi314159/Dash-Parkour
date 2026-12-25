@@ -1225,7 +1225,7 @@ function open(opts) {
         let buf = null;
         if (aid && P[aid] && P[aid].av && nameOf(aid)) try { buf = await fs.promises.readFile(avOf(aid)); } catch (e) {}
         if (!buf) return fail(404, "No picture.");
-        res.writeHead(200, { "Content-Type": "image/jpeg", "Content-Length": buf.length, "Cache-Control": "public, max-age=31536000, immutable", "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'" });
+        res.writeHead(200, { "Content-Type": "image/jpeg", "Access-Control-Allow-Origin": "*", "Cross-Origin-Resource-Policy": "cross-origin", "Content-Length": buf.length, "Cache-Control": "public, max-age=31536000, immutable", "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'" });
         return res.end(buf);
       }
       // ---- [2026-12-17] a profile: ?name= (a username) or ?id= (an account number) ----
