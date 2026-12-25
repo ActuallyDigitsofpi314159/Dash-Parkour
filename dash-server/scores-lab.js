@@ -47,6 +47,7 @@ const path = require("path");
 const zlib = require("zlib");
 const crypto = require("crypto");
 const F = require("./scores-filter");
+const THUMBS = require("./scores-thumbcheck"); // ([2026-12-25] no slurs or nudity in thumbnails)
 const OT = require("./scores-ot"); // ([2026-12-17] live editing: merging edits made at the same time)
 
 // the formats and their files
@@ -1426,6 +1427,8 @@ function open(opts) {
       if (cv.error) return fail(400, cv.error);
       const th = thumbIn(b.thumb);
       if (th.error) return fail(400, th.error);
+      const turned = th.buf ? await THUMBS.check(th.buf, log) : "";
+      if (turned) { log("CODE LAB: thumbnail turned away, from", me.name, "-", turned); return fail(400, turned); }
       const at = now(), y = new Date(at).getFullYear();
       // (a spin-off keeps every copyright line before it, and adds its own)
       const pc = parent ? parent.copy : [];
@@ -2099,6 +2102,8 @@ function open(opts) {
       if (cv.error) return fail(400, cv.error);
       const th = thumbIn(b.thumb);
       if (th.error) return fail(400, th.error);
+      const turned = th.buf ? await THUMBS.check(th.buf, log) : "";
+      if (turned) { log("CODE LAB: thumbnail turned away, from", me.name, "-", turned); return fail(400, turned); }
       if (fi && fi.size > m.size) {
         const early = dayOneProblem(fi.size, othersPart(m), id);
         if (early) return fail(403, early, { newAccount: true });

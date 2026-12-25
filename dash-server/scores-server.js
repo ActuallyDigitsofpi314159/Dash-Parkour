@@ -78,6 +78,7 @@ const LAB = require("./scores-lab").open({ dir: path.join(DATA_DIR, "lab"), log,
   infoOf: (id) => { const p = DB.players.list[id]; return p ? { role: roleOf(p) || undefined, dev: p.dev || undefined } : null; },
   idOfName: (lc) => idOfName(lc) });
 // [2026-12-20] friends and direct messages (scores-friends.js), and each account's good leaderboard places
+if (require.main === module) require("./scores-thumbcheck").warm(); // (loads the thumbnail model)
 const SOCIAL = require("./scores-friends").open({ dir: path.join(DATA_DIR, "social"), log, now: () => Date.now(), notify: (...a) => notifySend(...a), adminUrl: SITE.replace(/\/$/, "") + "/admin/",
   clean: (x) => require("./scores-filter").clean(x), nameOf: (id) => (DB.players.list[id] || {}).name || "", idOfName: (lc) => idOfName(lc),
   hasEmail: (id) => !!(DB.players.list[id] || {}).email, roleOf: (id) => roleOf(DB.players.list[id]) || undefined, places: (p) => goodPlaces(p), online: (id) => PROFILE.online(id), chat: process.env.SOCIAL_CHAT === "1",

@@ -1,0 +1,1 @@
+{"name":"thumbcheck","private":true,"version":"1.0.0","dependencies":{"@tensorflow/tfjs":"^4.22.0","buffer":"^6.0.3","nsfwjs":"^4.4.0"}}

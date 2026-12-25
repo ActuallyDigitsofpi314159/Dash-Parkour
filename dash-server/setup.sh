@@ -134,6 +134,10 @@ try 5 "Updating the package list" sudo -E apt-get update -y || warn "Package lis
 if try 5 "Installing packages" sudo -E apt-get install -y --no-install-recommends nodejs git curl ca-certificates unattended-upgrades jq; then
   ok "Node.js $(node --version 2>/dev/null), git, curl"
 else bad "Couldn't install packages"; fi
+# [2026-12-25] the Code Lab thumbnail check (scores-thumbcheck.js). Without it everything
+# else still works, so a failure here is only a warning
+try 3 "Installing the thumbnail check's tools" sudo -E apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng libjpeg-turbo-progs || warn "Couldn't install tesseract / djpeg (thumbnails won't be checked)"
+command -v npm >/dev/null 2>&1 || try 3 "Installing npm" sudo -E apt-get install -y --no-install-recommends npm || warn "Couldn't install npm (thumbnail pictures won't be checked)"
 if command -v node >/dev/null && [ "$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)" -lt 14 ]; then
   bad "Node.js is older than version 14 ($(node --version)). Update Raspberry Pi OS, then run this again."
 fi
@@ -168,6 +172,21 @@ if [ -f "$SRC/server.js" ]; then
   if [ -f "$SRC/scores-server.js" ]; then
     # every scores-*.js (the server and each game's module: a new game needs no edit here)
     for f in "$SRC"/scores-*.js; do case "$f" in *.test.js) continue ;; esac; sudo install -m 644 "$f" "$APP/$(basename "$f")"; done
+    # the thumbnail check's picture model: pinned versions (package-lock.json), no install scripts
+    if [ -f "$SRC/thumbcheck/package-lock.json" ] && command -v npm >/dev/null 2>&1; then
+      sudo mkdir -p "$APP/thumbcheck"
+      if ! sudo cmp -s "$SRC/thumbcheck/package-lock.json" "$APP/thumbcheck/installed-lock.json"; then
+        sudo install -m 644 "$SRC/thumbcheck/package.json" "$SRC/thumbcheck/package-lock.json" "$APP/thumbcheck/"
+        if try 3 "Downloading the thumbnail checker" sudo -H npm ci --prefix "$APP/thumbcheck" --omit=dev --ignore-scripts --no-audit --no-fund; then
+          sudo install -m 644 "$SRC/thumbcheck/package-lock.json" "$APP/thumbcheck/installed-lock.json"
+          sudo chmod -R a+rX "$APP/thumbcheck"
+        else warn "Couldn't download the thumbnail checker (thumbnail pictures won't be checked)"; fi
+      fi
+    fi
+    if [ -f "$APP/scores-thumbcheck.js" ]; then
+      SAID="$(sudo -u "$SVC_USER" "$(command -v node)" "$APP/scores-thumbcheck.js" --selftest 2>&1 | tail -1)"
+      case "$SAID" in working*) ok "Thumbnail check: $SAID" ;; *) warn "Thumbnail check: ${SAID:-did not run}" ;; esac
+    fi
     [ -f "$SRC/dk-geoip" ] && sudo install -m 755 "$SRC/dk-geoip" /usr/local/bin/dk-geoip
     sudo install -m 755 "$SRC/dk-scores" /usr/local/bin/dk-scores
     sudo mkdir -p /var/lib/dk-scores
@@ -341,7 +360,7 @@ LockPersonality=yes
 CapabilityBoundingSet=
 AmbientCapabilities=
 SystemCallArchitectures=native
-MemoryMax=200M
+MemoryMax=600M
 
 [Install]
 WantedBy=multi-user.target
