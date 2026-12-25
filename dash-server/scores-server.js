@@ -1042,6 +1042,20 @@ setInterval(sweepRuns, 60000).unref();
 // runs waiting for review, "Denied" notes, playtime, saved progress, reset requests, its
 // games going on now), and its username can't be used again. Their Wi-Fi and device
 // aren't blocked. Digits's and Kineto's accounts can't be banned.
+// [2026-12-25] IP and device ban for a name that is already banned (its account is gone, so this
+// works from what the ban kept). Nothing at all from those addresses, for a year; Unban lifts it.
+function blockBanned(name, by) {
+  const lc = String(name || "").toLowerCase(), e = DB.banned.names[lc];
+  if (!e) return null;
+  const until = now() + 365 * 86400000;
+  const devices = e.devices || [], ips = [...new Set((e.ips || []).map((x) => netKey(x.ip)))];
+  if (!devices.length && !ips.length) return null;
+  for (const d of devices) DB.banned.devices[d] = { for: lc, at: now(), by };
+  for (const i of ips) DB.banned.ips[i] = { for: lc, at: now(), by, until, all: true };
+  save("banned");
+  log("BLOCKED", e.name, "devices:", devices.length, "addresses:", ips.length, "(IP ban)", "by", by || "?");
+  return { devices: devices.length, addresses: ips.length, until };
+}
 function banPlayer(p, by, msgs, why) {
   if (DEV_SHOWN[p.lc]) return "That's a developer: their account can't be banned.";
   for (const board of Object.keys(DB.boards)) delete DB.boards[board][p.id];
@@ -1057,7 +1071,7 @@ function banPlayer(p, by, msgs, why) {
   LAB.takeAccounts([p.id]); // ([2026-12-25] its votes and subscriptions go too)
   // ([2026-12-15] with its device keys and the marked lines, for the ban box)
   // ([2026-12-25] and its addresses, for the same 90 days as a live account's, to find its other accounts)
-  DB.banned.names[p.lc] = { name: p.name, at: now(), by: by || "", keys: (p.keys || []).slice(), ...(p.ips && p.ips.length ? { ips: p.ips.map((x) => ({ ...x })) } : {}), msgs: cleanMsgs(msgs), ...(cleanWhy(why) ? { why: cleanWhy(why) } : {}) };
+  DB.banned.names[p.lc] = { name: p.name, at: now(), by: by || "", keys: (p.keys || []).slice(), ...(p.seen ? { devices: Object.keys(p.seen) } : {}), ...(p.ips && p.ips.length ? { ips: p.ips.map((x) => ({ ...x })) } : {}), msgs: cleanMsgs(msgs), ...(cleanWhy(why) ? { why: cleanWhy(why) } : {}) };
   if (DB.notices[p.id]) { delete DB.notices[p.id]; save("notices"); }
   for (const k of p.keys || []) byBannedKey.set(k, p.lc);
   for (const w of ["boards", "denied", "review", "play", "saves", "resets", "players", "banned"]) save(w);
@@ -1078,6 +1092,7 @@ function unbanName(name, by) {
   }
   if (!DB.banned.names[lc]) return false;
   for (const k of DB.banned.names[lc].keys || []) byBannedKey.delete(k);
+  for (const kind of ["devices", "ips"]) for (const [k, v] of Object.entries(DB.banned[kind] || {})) if (v.for === lc) delete DB.banned[kind][k];
   delete DB.banned.names[lc];
   save("banned");
   log("UNBANNED the username", lc, "by", by || "?");
@@ -2546,7 +2561,11 @@ function adminCmd(a, b, q, post, by) {
     return R(200, { ok: true });
   }
   if (a === "/oops") return R(200, { oops: OOPS.slice().reverse() });
-  if (a === "/banned") return R(200, { banned: Object.values(DB.banned.names).map(({ keys, ips, ...x }) => { const own = new Set((ips || []).map((y) => netKey(y.ip))); const others = own.size ? Object.values(DB.players.list).filter((p) => (p.ips || []).some((y) => own.has(netKey(y.ip)))).map((p) => p.name) : []; return { ...x, ...(others.length ? { others } : {}) }; }).concat(Object.values(DB.players.list).filter((p) => lockLeft(p)).map((p) => ({ name: p.name, at: p.lock.at, by: p.lock.by, until: p.lock.until }))) }); // ([2026-12-12] with the temp bans: until)
+  if (a === "/banned") return R(200, { banned: Object.values(DB.banned.names).map(({ keys, ips, devices, ...x }) => { const own = new Set((ips || []).map((y) => netKey(y.ip))); const others = own.size ? Object.values(DB.players.list).filter((p) => (p.ips || []).some((y) => own.has(netKey(y.ip)))).map((p) => p.name) : []; const lc = String(x.name).toLowerCase(), held = [...own].some((i) => blocked("ips", i) && DB.banned.ips[i].all) || Object.values(DB.banned.devices).some((v) => v.for === lc); return { ...x, ...(others.length ? { others } : {}), ...(held ? { ipBanned: true } : own.size || (devices || []).length ? { canBlock: true } : {}) }; }).concat(Object.values(DB.players.list).filter((p) => lockLeft(p)).map((p) => ({ name: p.name, at: p.lock.at, by: p.lock.by, until: p.lock.until }))) }); // ([2026-12-12] with the temp bans: until)
+  if (a === "/block" && !findPlayer(b.name)) {
+    const done = blockBanned(b.name, by);
+    return done ? R(200, { ok: true, ...done }) : R(404, { error: "Nothing kept to block for " + b.name });
+  }
   const p = findPlayer(b.name);
   if (!p) return R(404, { error: "No player called " + b.name });
   if (a === "/ban") {

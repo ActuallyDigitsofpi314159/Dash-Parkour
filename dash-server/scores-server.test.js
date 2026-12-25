@@ -2470,3 +2470,21 @@ test("a ban keeps the account's addresses: the list names the other accounts on 
   assert.deepStrictEqual(x.others, ["Keeper_Two"]);
   assert.ok(!("ips" in x) && !JSON.stringify(list).includes(ip), "no address is sent");
 });
+
+test("IP + device ban for a name that is already banned; Unban lifts it", async () => {
+  const k = await kin(), ip = "198.51.100.231", dev = "trolldevice000000001";
+  const made = await callDev("/api/name", { name: "Gone_Troll", pass: PW, mode: "create" }, dev, undefined, ip);
+  assert.strictEqual(made.code, 200, JSON.stringify(made.j));
+  await callDev("/api/me", {}, dev, made.j.key, ip);
+  await callDev("/api/name", { name: "Gone_Troll", pass: PW, mode: "signin" }, dev, undefined, ip);
+  assert.strictEqual((await call("/api/ban", { name: "Gone_Troll" }, k)).code, 200);
+  const row = async () => (await call("/api/admin/banned", {}, k)).j.banned.find((x) => x.name === "Gone_Troll");
+  assert.ok((await row()).canBlock && !("devices" in (await row())));
+  const r = await call("/api/admin/block", { name: "Gone_Troll" }, k);
+  assert.strictEqual(r.code, 200);
+  assert.ok(r.j.addresses >= 1);
+  assert.ok((await row()).ipBanned);
+  assert.strictEqual((await call("/api/board/maze", undefined, undefined, ip)).code, 403);
+  assert.strictEqual((await call("/api/admin/unban", { name: "Gone_Troll" }, k)).code, 200);
+  assert.strictEqual((await call("/api/board/maze", undefined, undefined, ip)).code, 200);
+});
