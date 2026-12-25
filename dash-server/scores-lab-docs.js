@@ -343,7 +343,7 @@ function open(o) {
   // [2026-12-21] the entry a program is the documentation of, so its page can offer to send a better one
   const entryFor = (pid) => { const e = Object.values(D.entries).find((x) => x.pid === pid); return e ? { id: e.id, name: e.name } : null; };
 
-  return { get, post, entryFor, entries: () => D.entries, subs: () => D.subs, isDoc: (pid) => Object.values(D.entries).some((e) => e.pid === pid) };
+  return { get, post, entryFor, pidOf: (id) => (D.entries[id] || {}).pid, entries: () => D.entries, subs: () => D.subs, isDoc: (pid) => Object.values(D.entries).some((e) => e.pid === pid) };
 }
 
 module.exports = { open, LIBS };

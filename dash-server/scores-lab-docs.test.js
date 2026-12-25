@@ -318,3 +318,18 @@ test("docs/unfilled: lists only docs whose description still has the template's 
   assert.strictEqual(r.j.count, r.j.unfilled.length);
   for (const x of r.j.unfilled) assert.match(x.desc, /what it is|what it gives back|\(name\)/);
 });
+
+test("notifications: a deleted comment, or one on a deleted program, is no longer news", async () => {
+  const owner = await named("Note_Owner"), talker = await named("Note_Talker");
+  const prog = (await make(owner, { title: "Talk here" })).j.program;
+  const c = await call("/api/lab/comment", { id: prog.id, text: "hello there" }, talker);
+  assert.strictEqual(c.code, 200, JSON.stringify(c.j));
+  const news = async () => (await call("/api/lab/notes", undefined, owner)).j.notes.filter((n) => n.pid === prog.id).length;
+  assert.strictEqual(await news(), 1);
+  assert.strictEqual((await call("/api/lab/comment/delete", { id: prog.id, cid: c.j.comment.id }, talker)).code, 200);
+  assert.strictEqual(await news(), 0);
+  assert.strictEqual((await call("/api/lab/comment", { id: prog.id, text: "second one" }, talker)).code, 200);
+  assert.strictEqual(await news(), 1);
+  assert.strictEqual((await call("/api/lab/delete", { id: prog.id }, owner)).code, 200);
+  assert.strictEqual(await news(), 0);
+});

@@ -702,7 +702,18 @@ function open(opts) {
     if (box.list.length > NOTES_MAX) box.list.length = NOTES_MAX;
     notesDirty = true;
   }
-  const unseen = (id) => { const box = NT[id]; return box ? box.list.filter((n) => n.at > box.seen).length : 0; };
+  // [2026-12-25] no news of comments that aren't there: by a banned or deleted account, deleted, or on a
+  // program that's deleted (its owner's account gone too). Checked when read, so an undeleted account's come back
+  function noteShown(n, nameOf) {
+    if (!["comment", "reply", "thread", "sub"].includes(n.k)) return true;
+    if (!nameOf(n.by)) return false;
+    const m = n.pid ? I.programs[n.pid] : null;
+    if (n.pid && (!m || !nameOf(m.by))) return false;
+    if (n.k === "sub") return true;
+    return !!m && cfOf(n.pid).list.some((c) => !c.del && c.by === n.by && (c.id === n.cid || c.re === n.cid) && Math.abs(c.at - n.at) < 5000);
+  }
+  const notesOf = (id, nameOf) => (NT[id] ? NT[id].list.filter((n) => noteShown(n, nameOf)) : []);
+  const unseen = (id, nameOf) => { const box = NT[id]; return box ? box.list.filter((n) => n.at > box.seen && noteShown(n, nameOf)).length : 0; };
   // [2026-12-23] something of yours was hidden, taken down or turned down: you're told, with what the helper or dev typed
   // (from "D&K team", not from them by name), in Code Lab's notifications and in the site's notice
   function modTold(to, what, why, pid, title) {
@@ -772,6 +783,24 @@ function open(opts) {
       log("CODE LAB: " + n + " programs Digitsofpi was added to are requests now");
     })().catch((e) => log("CODE LAB: invites move failed", e.message)).finally(() => { unaskedRun = null; });
     return unaskedRun;
+  }
+  // [2026-12-25] once: documentation descriptions left as the blank template get written (scores-lab-docs-fill.js)
+  let filledRun = null;
+  function fillDocs() {
+    const marker = path.join(DIR, "docfill-1.done");
+    if (filledRun || fs.existsSync(marker)) return filledRun;
+    const { BLANK, DESCS } = require("./scores-lab-docs-fill");
+    filledRun = (async () => {
+      let n = 0, left = 0;
+      for (const [entry, desc] of Object.entries(DESCS)) {
+        const pid = DOCS.pidOf(entry), m = pid && I.programs[pid];
+        if (!m || !BLANK.test(String(m.desc || ""))) continue;
+        if (await setMeta(m, { desc })) n++; else left++;
+      }
+      if (!left) fs.writeFileSync(marker, String(n));
+      if (n) log("CODE LAB: " + n + " documentation descriptions written");
+    })().catch((e) => log("CODE LAB: docs fill failed", e.message)).finally(() => { filledRun = null; });
+    return filledRun;
   }
   async function roomOf(m) {
     let r = rooms.get(m.id);
@@ -1092,6 +1121,7 @@ function open(opts) {
     if (ctx.me) roles.set(ctx.me.id, ctx.role);
     const { me, ok, fail, over, nameOf } = ctx;
     await unasked(idOfName, nameOf);
+    await fillDocs();
     const c = p0.slice(8); // "/program", "/create"...
     const TOO_BIG = "That program is too big: a program's code can be up to 1 MB.";
     const GONE = "There's no program at that link (it may have been deleted).";
@@ -1243,7 +1273,7 @@ function open(opts) {
         return ok({ profile: { ...who(aid, nameOf), bio: pr.bio || "", pins: pins.map((x) => card(x, nameOf)), programs: count, ...(pr.sub ? { sub: subView(aid, pr.sub, me, nameOf, ctx.role) } : {}), ...(me && me.id === aid && pr.avNew ? { avPending: true } : {}), ...(me && me.id === aid ? { mine: true, pinIds: pr.pins || [] } : {}) } });
       }
       // ---- [2026-12-17] your notifications (and how many are new) ----
-      if (c === "/notes/count") return ok({ unseen: me ? unseen(me.id) : 0 });
+      if (c === "/notes/count") return ok({ unseen: me ? unseen(me.id, nameOf) : 0 });
       // [2026-12-19] find a person: ?q= some letters of a username or a display name; up to 8 accounts to pick from
       if (c === "/people") {
         if (!me) return fail(401, "Sign in to look people up.");
@@ -1265,11 +1295,11 @@ function open(opts) {
         if (!me) return fail(401, "Sign in to your D&K account to see your notifications.");
         // ([2026-12-17] 20 at a time, newest first: ?before=ID gives the ones after it. unread:
         // not clicked yet. fresh: newer than when the list was last opened, for the count)
-        const box = NT[me.id] || { seen: 0, list: [] };
+        const box = { seen: (NT[me.id] || {}).seen || 0, list: notesOf(me.id, nameOf) };
         const before = String(url.searchParams.get("before") || "");
         const from = before ? box.list.findIndex((n) => n.id === before) + 1 : 0;
         const list = from > 0 || !before ? box.list.slice(from, from + NOTES_PAGE) : [];
-        return ok({ unseen: unseen(me.id), unread: box.list.filter((n) => !n.r).length, more: from + NOTES_PAGE < box.list.length && list.length > 0, notes: list.map((n) => ({ id: n.id, at: n.at, kind: n.k, ...(n.q ? { q: true } : {}), from: who(n.by, nameOf, n.name), ...(n.pid ? { pid: n.pid, title: (I.programs[n.pid] || {}).title || n.title } : {}), ...(n.cid ? { cid: n.cid } : {}), ...(n.con ? { con: n.con, ctitle: n.ct } : {}), ...(n.sub ? { sub: n.sub, owner: nameOf(n.owner) || "" } : {}), text: n.x, ...(n.at > box.seen ? { fresh: true } : {}), ...(n.r ? {} : { unread: true }) })) });
+        return ok({ unseen: unseen(me.id, nameOf), unread: box.list.filter((n) => !n.r).length, more: from + NOTES_PAGE < box.list.length && list.length > 0, notes: list.map((n) => ({ id: n.id, at: n.at, kind: n.k, ...(n.q ? { q: true } : {}), from: who(n.by, nameOf, n.name), ...(n.pid ? { pid: n.pid, title: (I.programs[n.pid] || {}).title || n.title } : {}), ...(n.cid ? { cid: n.cid } : {}), ...(n.con ? { con: n.con, ctitle: n.ct } : {}), ...(n.sub ? { sub: n.sub, owner: nameOf(n.owner) || "" } : {}), text: n.x, ...(n.at > box.seen ? { fresh: true } : {}), ...(n.r ? {} : { unread: true }) })) });
       }
       // ---- your own comments, newest first, 20 at a time ([2026-12-23]) ----
       if (c === "/mycomments") {
@@ -1847,7 +1877,7 @@ function open(opts) {
     if (c === "/notes/read") {
       const box = NT[me.id];
       if (box) for (const n of box.list) if (b.all || n.id === String(b.id || "")) { if (!n.r) { n.r = 1; notesDirty = true; } }
-      return ok({ unread: box ? box.list.filter((n) => !n.r).length : 0 });
+      return ok({ unread: notesOf(me.id, nameOf).filter((n) => !n.r).length });
     }
     if (c === "/notes/seen") {
       if (NT[me.id]) { NT[me.id].seen = now(); notesDirty = true; }
