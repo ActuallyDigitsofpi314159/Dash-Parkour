@@ -978,6 +978,8 @@ function open(opts) {
   }
   // shown: not deleted, and its account is still there; pinned first, then by votes, then newest
   const shownComments = (C, nameOf) => C.list.filter((c) => !c.del && nameOf(c.by)).sort((a, b) => (b.pin ? 1 : 0) - (a.pin ? 1 : 0) || (b.s || 0) - (a.s || 0) || b.at - a.at);
+  // (the same comment, whatever its capitals, spacing or closing marks)
+  const sameText = (t) => { const x = String(t).toLowerCase().replace(/\s+/g, " ").trim(); return x.replace(/[ .!?]+$/, "") || x; };
   function commentIn(v) {
     const raw = manyLines(v);
     if (!raw) return { error: "Write something first." };
@@ -1764,6 +1766,10 @@ function open(opts) {
       const ci = commentIn(b.text);
       if (ci.error) return fail(400, ci.error);
       if (C.list.length >= COMMENTS_MAX) return fail(403, "This program has all the comments it can hold.");
+      // [2026-12-25] no saying the same thing over and over: not twice in a day in the same place
+      // (the program, or one comment's replies; deleted ones count), and on 3 programs an hour
+      const said = sameText(ci.raw || ci.x), place = String(b.re || "");
+      if (C.list.some((y) => y.by === me.id && String(y.re || "") === place && now() - y.at < 86400000 && sameText(y.raw || y.x) === said)) return fail(429, "You already said that here.", { repeat: true });
       // kinds: q question, c comment, u update (makers only), tip = tips and thanks
       let kind = ["q", "c", "u"].includes(b.kind) ? b.kind : "tip", re = null;
       if (kind === "u" && !b.re && !madeBy(m, me.id)) return fail(403, "Only the people who made it post updates.");
@@ -1774,6 +1780,8 @@ function open(opts) {
         re = to.id;
         kind = to.k || "tip";
       }
+      // (counted last, so a comment turned down for something else doesn't count)
+      if (!staff && over("labsame", pkey + " " + said, 3, 3600000)) return fail(429, "You've posted that same comment in several places. Say something different, or wait a while.", { repeat: true });
       const x = { id: newId((k) => C.list.some((y) => y.id === k), 10), by: me.id, name: me.name, k: kind, ...(re ? { re } : {}), x: ci.x, ...(ci.raw ? { raw: ci.raw } : {}), at: now(), s: 0 };
       saveC(id, { ...C, list: C.list.concat(x) });
       // (who hears about it: the program's owner of a new comment; of a reply, the comment's

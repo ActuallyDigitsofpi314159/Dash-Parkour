@@ -1886,3 +1886,21 @@ test("a deleted account's programs can't be opened by anyone, and come back with
   S.DB.players.list[p.id] = p;
   assert.strictEqual((await get(pid)).code, 200);
 });
+
+test("comments: the same one again is refused, here or on many programs; who voted is for Digits and Kineto", async () => {
+  const owner = await named("Rep_Owner"), k = await named("Rep_Talker");
+  const ids = [];
+  for (let i = 0; i < 5; i++) ids.push((await make(owner, { title: "Rep " + i })).j.program.id);
+  const say = (id, text) => call("/api/lab/comment", { id, text }, k);
+  assert.strictEqual((await say(ids[0], "Vote for mine!")).code, 200);
+  assert.strictEqual((await say(ids[0], "  vote FOR mine ")).code, 429, "same place, same words");
+  assert.strictEqual((await say(ids[0], "Something else")).code, 200);
+  assert.strictEqual((await say(ids[1], "Vote for mine!")).code, 200);
+  assert.strictEqual((await say(ids[2], "Vote for mine!")).code, 200);
+  assert.strictEqual((await say(ids[3], "Vote for mine!")).code, 429, "a fourth place");
+  assert.strictEqual((await call("/api/lab/vote", { id: ids[0], on: true }, k)).code, 200);
+  const r = await call("/api/admin/votes", { name: "rep_owner" }, await kin());
+  assert.strictEqual(r.code, 200, JSON.stringify(r.j));
+  assert.strictEqual(r.j.programs[0].voters[0].name, "Rep_Talker");
+  assert.strictEqual((await call("/api/admin/votes", { name: "rep_owner" }, k)).code, 403);
+});

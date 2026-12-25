@@ -2406,6 +2406,23 @@ function adminCmd(a, b, q, post, by) {
     const r = undeleteAccount(b.name, by);
     return r.error ? R(404, { error: r.error }) : R(200, { ok: true, name: r.name, text: r.name + "'s account is back, with its scores and progress. They sign in again with their password." });
   }
+  // [2026-12-25] who voted for someone's programs, by the username on the programs, so it still
+  // works after a ban. No addresses are sent: voters that used the same one get the same group number
+  if (a === "/votes") {
+    const lc = String(b.name || "").replace(/^@/, "").trim().toLowerCase(), acc = findPlayer(lc);
+    const mine = Object.values(LAB.index().programs).filter((m) => (acc && m.by === acc.id) || String(m.name || "").toLowerCase() === lc);
+    const V = LAB.votes(), ids = [...new Set(mine.flatMap((m) => Object.keys(V[m.id] || {})))];
+    const byIp = new Map();
+    for (const id of ids) for (const k of new Set(((DB.players.list[id] || {}).ips || []).map((x) => netKey(x.ip)))) { if (!byIp.has(k)) byIp.set(k, []); byIp.get(k).push(id); }
+    const group = {};
+    let n = 0;
+    for (const same of [...byIp.values()].filter((x) => x.length > 1).sort((x, y) => y.length - x.length)) {
+      const g = same.map((id) => group[id]).find(Boolean) || ++n;
+      for (const id of same) group[id] = group[id] || g;
+    }
+    const voter = (id, at) => { const p = DB.players.list[id]; return p ? { name: p.name, joined: p.at, voted: at, devices: (p.keys || []).length, ...(group[id] ? { group: group[id] } : {}) } : { name: "(account gone)", voted: at }; };
+    return R(200, { programs: mine.filter((m) => V[m.id]).map((m) => ({ id: m.id, title: m.title, voters: Object.entries(V[m.id]).sort((x, y) => x[1] - y[1]).map(([id, at]) => voter(id, at)) })) });
+  }
   // [2026-12-09] one account in full (the Players tab): its addresses (where, and which other
   // accounts used them), email, playtime by game
   if (a === "/player") {
