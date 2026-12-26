@@ -13,7 +13,7 @@ process.env.ADMINS_FILE = path.join(DIR, "admins.json");
 process.env.QUIET = "1";
 process.env.PARTY_ADMIN = "";
 delete process.env.DK_TEST_NETS;
-const C = require("./scores-captcha");
+const lib = require("./scores-altcha-lib");
 const S = require("./scores-server");
 
 let base;
@@ -29,40 +29,27 @@ const call = async (p, body) => {
 };
 const make = (name, cap) => call("/api/name", { name, pass: "test-pass-1234", mode: "create", email: "", cap });
 
-test("sign-up needs the picture code, and a wrong or reused one makes no account", async () => {
+// what the widget does in the browser
+const solve = async () => {
+  const challenge = (await call("/api/captcha")).j.altcha;
+  const solution = await lib.solveChallenge({ challenge, deriveKey: lib.deriveKey });
+  return { payload: Buffer.from(JSON.stringify({ challenge, solution })).toString("base64") };
+};
+
+test("sign-up needs the solved check, and a wrong or reused one makes no account", async () => {
   const none = await make("Bot_One");
   assert.strictEqual(none.code, 400);
   assert.strictEqual(none.j.needCaptcha, true);
-  const a = (await call("/api/captcha")).j;
-  assert.ok(a.id && a.svg);
-  assert.strictEqual((await make("Bot_Two", { id: a.id, text: "nope" })).code, 400);
-  const b = (await call("/api/captcha")).j;
-  const cap = { id: b.id, text: C.waiting.get(b.id).answer };
+  assert.strictEqual((await make("Bot_Two", { payload: "bm9wZQ==" })).code, 400);
+  const cap = await solve();
   assert.strictEqual((await make("Person_One", cap)).code, 200);
   assert.strictEqual((await make("Person_Two", cap)).code, 400, "used");
   assert.strictEqual((await call("/api/name", { name: "Person_One", pass: "test-pass-1234", mode: "login" })).code, 200, "logging in needs none");
 });
 
 test("the honeypot: a filled hidden box makes no account, and Digits and Kineto are warned", async () => {
-  const a = (await call("/api/captcha")).j;
-  const r = await call("/api/name", { name: "Trap_Bot", pass: "test-pass-1234", mode: "create", email: "", cap: { id: a.id, text: C.waiting.get(a.id).answer }, hp: "http://spam" });
+  const r = await call("/api/name", { name: "Trap_Bot", pass: "test-pass-1234", mode: "create", email: "", cap: await solve(), hp: "http://spam" });
   assert.strictEqual(r.code, 400);
   const saved = JSON.parse(fs.readFileSync(path.join(process.env.DATA_DIR, "watch.json"), "utf8"));
   assert.strictEqual(saved.hits[0].kind, "trap");
-});
-
-test("Turnstile: developers only save the keys; then sign-up needs its token, not the picture", async () => {
-  const sent = [];
-  S.TURNSTILE.post = async (form) => { sent.push(form); return form.response === "good-token" ? { success: true } : { success: false, "error-codes": [form.secret.startsWith("bad") ? "invalid-input-secret" : "invalid-input-response"] }; };
-  assert.strictEqual((await call("/api/admin/turnstile", { site: "0xSITEKEY0000000", secret: "0xSECRETKEY00000" })).code, 401, "not signed in");
-  assert.strictEqual(await S.TURNSTILE.save("0xSITEKEY0000000", "badSECRET00000000"), "Cloudflare says that Secret Key isn't right.");
-  assert.strictEqual(S.TURNSTILE.on(), false);
-  assert.strictEqual(await S.TURNSTILE.save("0xSITEKEY0000000", "0xSECRETKEY00000"), "");
-  const c = (await call("/api/captcha")).j;
-  assert.deepStrictEqual(c, { turnstile: "0xSITEKEY0000000" });
-  assert.strictEqual((await make("Ts_Bot", { token: "nope" })).code, 400);
-  assert.strictEqual((await make("Ts_None")).code, 400);
-  assert.strictEqual((await make("Ts_Person", { token: "good-token" })).code, 200);
-  S.TURNSTILE.off();
-  assert.ok((await call("/api/captcha")).j.svg);
 });
