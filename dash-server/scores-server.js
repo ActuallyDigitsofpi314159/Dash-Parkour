@@ -1961,7 +1961,8 @@ async function handle(req, res) {
     if (c === "/tasks") {
       const no = staffCheck("");
       if (no !== null) return no;
-      return ok({ role, tasks: await staffTasks(me, role) });
+      // (brief: what Code Lab's notifications need, without the pictures and texts)
+      return ok({ role, tasks: (await staffTasks(me, role)).map(({ data, ...t }) => (b.brief ? t : { ...t, data })) });
     }
     // [2026-12-18] the admins' chat: Digits and Kineto only (role dev), checked here
     if (c === "/chat/send" || c === "/chat/poll") {
