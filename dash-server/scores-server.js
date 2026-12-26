@@ -490,14 +490,20 @@ function tooMany(kind, who, max, ms) { const b = buckets.get(kind + "|" + netKey
 setInterval(() => { const t = now(); for (const [k, b] of buckets) if (t - b.t > b.ms) buckets.delete(k); }, 600000).unref();
 // [2026-12-22] new accounts: by address (a school shares one, and has made 8 in an hour and about
 // 35 in a day), and for the whole site, against bots spread over many addresses
+const CAPTCHA = require("./scores-captcha");
+const CAPTCHA_ON = process.env.DK_TEST_NETS !== "1" || process.env.DK_TEST_CAPTCHA === "1";
+const DAY_MOST = 4;
 function tooManyNewAccounts(ip) {
   if (ip === "127.0.0.1" || ip === "::1" || ip === "::ffff:127.0.0.1") return over("newname", ip, 500, 3600000); // (this computer: the tests)
   // (no exemption for a home network: only the tests, which make hundreds of accounts, switch one on)
   const home = process.env.DK_TEST_NETS === "1" && /^(10\.|192\.168\.)/.test(ip);
   // [2026-12-25] a cooldown: three a minute, so a script can't make its whole hour's worth at once
   if (!home && over("newnameburst", ip, 3, 60000)) return true;
-  if (over("newname", ip, 10, 3600000) || over("newnameday", ip, 40, 86400000)) return true;
+  if (over("newname", ip, 10, 3600000)) return true;
   if (home) return false;
+  // [2026-12-26] 4 a day from one address (counted on the accounts too: a restart forgets the counter)
+  const mine = Object.values(DB.players.list).filter((p) => p.at > now() - 86400000 && p.from === netKey(ip)).length;
+  if (mine >= DAY_MOST || over("newnameday", ip, DAY_MOST, 86400000)) return true;
   return over("newnameall", "all", 60, 3600000) || over("newnamealld", "all", 200, 86400000);
 }
 // [2026-12-22] blocks against someone who comes back with new accounts (/block on the admin port):
@@ -1317,6 +1323,10 @@ async function handle(req, res) {
   }
   // ---- [2026-12-09] the leaderboard page's search: players by name (or "dev", "helper"),
   // each with their best places on the boards ----
+  if (req.method === "GET" && p0 === "/api/captcha") {
+    if (over("captcha", ip, 120, 60000)) return fail(429, "Too many requests. Slow down a little.");
+    return ok(CAPTCHA.make());
+  }
   if (req.method === "GET" && p0 === "/api/find") {
     if (over("find", ip, 40, 10000)) return fail(429, "Too many searches. Slow down a little.");
     return ok(findPlayers(String(url.searchParams.get("q") || "")));
@@ -1477,8 +1487,10 @@ async function handle(req, res) {
     // [2026-12-14] an email only from someone 13 or older, or with a parent's OK (the box ticked)
     if (email && b.age !== true) return fail(400, AGE_TEXT, { needAge: true });
     if (blocked("ips", netKey(ip))) return fail(403, "New accounts are switched off for this internet connection. If you need one, write to hello@digitsandkineto.com.");
-    if (tooManyNewAccounts(ip)) return fail(429, "Too many new accounts from here. Wait a minute and try again (if it still says this, try later).");
-    const p = { id: DB.players.next++, name, lc, keys: [], pass: await hashPass(pass), email, at: now(), hide: false, dev: dev || "" };
+    // [2026-12-26] the picture code (the tests make hundreds of accounts, so they switch it off)
+    if (CAPTCHA_ON && !CAPTCHA.check(b.cap && b.cap.id, b.cap && b.cap.text)) return fail(400, "Type the numbers in the picture. (If there's no picture, reload the page.)", { needCaptcha: true });
+    if (tooManyNewAccounts(ip)) return fail(429, "Too many new accounts from this internet connection (4 a day). Try again tomorrow, or write to hello@digitsandkineto.com.");
+    const p = { id: DB.players.next++, name, lc, keys: [], pass: await hashPass(pass), email, at: now(), from: netKey(ip), hide: false, dev: dev || "" };
     DB.players.list[p.id] = p;
     byName.set(lc, p.id);
     const key = newKey(p);

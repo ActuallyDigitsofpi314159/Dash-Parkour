@@ -2386,7 +2386,7 @@ test("DASH holiday event: one per account, a device only until it signs in", asy
   assert.ok("holiday" in (await adm("/stats")).j);
 });
 
-test("new accounts: three a minute and 10 an hour from one address, and one IPv6 /64 counts as one address", async () => {
+test("new accounts: three a minute and 4 a day from one address, and one IPv6 /64 counts as one address", async () => {
   const make = (name, ip) => call("/api/name", { name, pass: PW, mode: "create" }, undefined, ip);
   clockOn();
   try {
@@ -2395,9 +2395,12 @@ test("new accounts: three a minute and 10 an hour from one address, and one IPv6
     assert.strictEqual((await make("Flood_v4_2", "203.0.113.9")).code, 200);
     assert.strictEqual((await make("Flood_v4_x", "203.0.113.9")).code, 429, "the fourth in a minute");
     assert.strictEqual((await make("Other_house", "203.0.113.10")).code, 200, "someone else still can");
-    for (let i = 3; i < 10; i++) { skew += 61000; assert.strictEqual((await make("Flood_v4_" + i, "203.0.113.9")).code, 200, "account " + (i + 1)); }
     skew += 61000;
-    assert.strictEqual((await make("Flood_v4_y", "203.0.113.9")).code, 429, "10 an hour");
+    assert.strictEqual((await make("Flood_v4_3", "203.0.113.9")).code, 200, "the fourth today");
+    skew += 3600000;
+    assert.strictEqual((await make("Flood_v4_y", "203.0.113.9")).code, 429, "4 a day");
+    skew += 86400000;
+    assert.strictEqual((await make("Flood_v4_z", "203.0.113.9")).code, 200, "the next day");
     assert.strictEqual((await make("Flood_v6_0", "2001:db8:5:6::1")).code, 200);
     assert.strictEqual((await make("Flood_v6_1", "2001:db8:5:6::2")).code, 200);
     assert.strictEqual((await make("Flood_v6_2", "2001:db8:5:6::3")).code, 200);
