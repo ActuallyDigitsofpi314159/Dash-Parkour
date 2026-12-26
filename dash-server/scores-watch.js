@@ -19,25 +19,33 @@ function find(d) {
   const out = [];
   for (const [net, g] of groups) {
     const why = [], types = [], add = (type, text) => { types.push(type); why.push(text); };
-    let among = 0;
+    // friends at one school vote for each other and say the same short things: only a lot of it counts
+    let most = 0;
+    const got = new Map(); // owner -> the votes from others on this address, and who gave them
     for (const [pid, by] of Object.entries(d.votes)) {
-      if (!g.has(owner.get(pid))) continue;
-      for (const [uid, at] of Object.entries(by)) if (Number(uid) !== owner.get(pid) && g.has(Number(uid)) && d.now - at < WEEK) among++;
+      const to = owner.get(pid);
+      if (!g.has(to)) continue;
+      for (const [uid, at] of Object.entries(by)) {
+        if (Number(uid) === to || !g.has(Number(uid)) || d.now - at >= WEEK) continue;
+        const e = got.get(to) || got.set(to, { n: 0, who: new Set() }).get(to);
+        e.n++; e.who.add(uid);
+        if (e.who.size >= 3 && e.n > most) most = e.n;
+      }
     }
-    if (among >= 3) add("votes", among + " votes between these accounts in the last week");
+    if (most >= 6) add("votes", "One of them got " + most + " votes from the others in the last week");
     const said = new Map();
     for (const c of d.comments) {
       if (!g.has(c.by) || d.now - c.at >= WEEK) continue;
       const t = String(c.x).toLowerCase().replace(/\s+/g, " ").trim();
-      if (t.length >= 8) (said.get(t) || said.set(t, new Set()).get(t)).add(c.by);
+      if (t.length >= 20) (said.get(t) || said.set(t, new Set()).get(t)).add(c.by);
     }
-    if ([...said.values()].some((s) => s.size > 1)) add("same", "The same comment posted by more than one of them");
+    if ([...said.values()].some((s) => s.size >= 3)) add("same", "The same long comment posted by 3 or more of them");
     const fresh = [...g.values()].filter((p) => d.now - p.at < 2 * DAY);
     if (evicted.has(net) && fresh.length) add("evade", "New account on an address a banned account used (" + [...evicted.get(net)].slice(0, 5).join(", ") + ")");
     for (const p of fresh) {
       if (d.now - p.at >= DAY) continue;
       const progs = d.programs.filter((m) => m.by === p.id).length, coms = d.comments.filter((c) => c.by === p.id).length;
-      if (progs >= 5 || coms >= 10) add("burst:" + p.id, p.name + " is under a day old with " + progs + " programs and " + coms + " comments");
+      if (progs >= 15 || coms >= 25) add("burst:" + p.id, p.name + " is under a day old with " + progs + " programs and " + coms + " comments");
     }
     const hits = d.hits.filter((h) => h.net === net && d.now - h.at < DAY);
     if (hits.some((h) => h.kind === "trap")) add("trap", "A bot filled in the hidden sign-up box");
