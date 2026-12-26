@@ -1487,9 +1487,13 @@ async function handle(req, res) {
     // [2026-12-14] an email only from someone 13 or older, or with a parent's OK (the box ticked)
     if (email && b.age !== true) return fail(400, AGE_TEXT, { needAge: true });
     if (blocked("ips", netKey(ip))) return fail(403, "New accounts are switched off for this internet connection. If you need one, write to hello@digitsandkineto.com.");
+    // [2026-12-26] the honeypot: a box people never see, so only a bot fills it. It gets the same
+    // answer as a wrong picture code, to teach it nothing
+    if (String(b.hp || "").trim()) { watchHit(ip, "trap"); return fail(400, "Type the numbers in the picture. (If there's no picture, reload the page.)", { needCaptcha: true }); }
     // [2026-12-26] the picture code (the tests make hundreds of accounts, so they switch it off)
     if (CAPTCHA_ON && !CAPTCHA.check(b.cap && b.cap.id, b.cap && b.cap.text)) return fail(400, "Type the numbers in the picture. (If there's no picture, reload the page.)", { needCaptcha: true });
-    if (tooManyNewAccounts(ip)) return fail(429, "Too many new accounts from this internet connection (4 a day). Try again tomorrow, or write to hello@digitsandkineto.com.");
+    if (tooManyNewAccounts(ip)) { watchHit(ip, "cap"); return fail(429, "Too many new accounts from this internet connection (4 a day). Try again tomorrow, or write to hello@digitsandkineto.com."); }
+    watchLast.at = 0; // (a new account: look again next time)
     const p = { id: DB.players.next++, name, lc, keys: [], pass: await hashPass(pass), email, at: now(), from: netKey(ip), hide: false, dev: dev || "" };
     DB.players.list[p.id] = p;
     byName.set(lc, p.id);
@@ -1957,6 +1961,13 @@ async function handle(req, res) {
   if (p0.startsWith("/api/admin/")) {
     const c = p0.slice(10); // "/me", "/pending"...
     if (c === "/me") return ok({ player: pub(me), role });
+    if (c === "/watch") {
+      const no = staffCheck("dev");
+      if (no !== null) return no;
+      const w = watchList().find((x) => x.id === String(b.id));
+      if (w) { watch.seen[w.id] = w.marks; watchSave(); }
+      return ok({ done: true });
+    }
     // [2026-12-26] everything waiting for this staff member, in one list (the admin page's Tasks)
     if (c === "/tasks") {
       const no = staffCheck("");
@@ -2139,6 +2150,7 @@ async function staffTasks(me, role) {
   out.push(...(await LAB.tasks(me, nameOf, role)));
   if (role === "dev") {
     const cmd = (c) => adminCmd(c, {}, () => null, false, me.name)[1];
+    for (const w of watchList()) if (WATCH.isNew(w.marks, watch.seen[w.id])) out.push({ kind: "watch", id: w.id, at: w.at, title: "Suspicious accounts: " + (w.accounts.slice(0, 3).map((a) => a.name).join(", ") || "sign-up bot"), data: w });
     for (const v of cmd("/resets").resets) if (v.state === "open") out.push({ kind: "reset", id: v.id, at: v.at, title: "Password reset: " + v.name, data: v });
     for (const v of cmd("/reports").reports) if (v.state === "open") out.push({ kind: "chat", id: v.id, at: v.at, title: "Chat report: " + v.name, data: v });
     for (const v of cmd("/bugs").bugs) if (v.state === "open") out.push({ kind: "bug", id: v.id, at: v.at, title: "Bug report from " + v.by, data: v });
@@ -2146,6 +2158,40 @@ async function staffTasks(me, role) {
   }
   return out.map((t) => ({ ...t, id: String(t.id) })).sort((x, y) => x.at - y.at);
 }
+// [2026-12-26] the honeypot's catches and the suspicious-address warnings (scores-watch.js)
+const WATCH = require("./scores-watch");
+const WATCH_FILE = path.join(DATA_DIR, "watch.json");
+const watch = readJson(WATCH_FILE, { hits: [], seen: {}, told: {} });
+const watchSave = () => { try { fs.writeFileSync(WATCH_FILE, JSON.stringify(watch), { mode: 0o600 }); } catch (e) { log("watch: couldn't save:", e.message); } };
+function watchHit(ip, kind) {
+  watch.hits = watch.hits.filter((h) => now() - h.at < 86400000).slice(-500);
+  watch.hits.push({ net: netKey(ip), kind, at: now() });
+  watchSave();
+}
+let watchLast = { at: 0, list: [] };
+function watchList(fresh) {
+  if (!fresh && now() - watchLast.at < 60000) return watchLast.list;
+  watchLast = {
+    at: now(),
+    list: WATCH.find({
+      now: now(), netKey, accounts: Object.values(DB.players.list).filter((p) => !p.dev), banned: Object.values(DB.banned.names),
+      votes: LAB.votes(), programs: Object.values(LAB.index().programs), comments: LAB.recentComments(now() - 7 * 86400000), hits: watch.hits
+    })
+  };
+  return watchLast.list;
+}
+function watchTell() {
+  let changed = false;
+  for (const w of watchList(true)) {
+    if (!WATCH.isNew(w.marks, watch.seen[w.id]) || !WATCH.isNew(w.marks, watch.told[w.id])) continue;
+    watch.told[w.id] = w.marks;
+    changed = true;
+    const names = w.accounts.slice(0, 4).map((a) => a.name).join(", ") || "no accounts yet";
+    notifySend("Suspicious accounts", names + ": " + w.why[0], SITE.replace(/\/$/, "") + "/test/admin/?task=watch:" + w.id, "warning");
+  }
+  if (changed) watchSave();
+}
+setInterval(() => { try { watchTell(); } catch (e) { log("watch: check failed:", e.message); } }, 5 * 60000).unref();
 // what a reviewer sees beside a run: would it be #1
 function lastOnline(p) {
   let t = 0;

@@ -2566,7 +2566,15 @@ function open(opts) {
   // (for the tests: put files into a program as they are, headers and all, and run the tidy again)
   const testPut = async (id, files) => { const m = I.programs[id]; writeFile({ ...m }, await squeeze(Buffer.from(JSON.stringify(files)))); };
   const testTidy = async () => { try { fs.unlinkSync(path.join(DIR, "tidy-1.done")); } catch (e) { /* none */ } await tidy(); };
-  return { handle, admin, tasks, flush, load, takeAccounts, giveBack, voterIds, tidy: testTidy, put: testPut, relist: () => { lists.at = 0; }, contests: () => K, index: () => I, votes: () => V, reports: () => R, fileOf, thumbOf, used: (pid) => usedBy.get(pid) || 0, profiles: () => P, notes: () => NT, bots: BOT, setLabMax: (n) => { labMax = n || LAB_MAX; } };
+  // [2026-12-26] the last week's comments (for scores-watch.js: only files written in that week are read)
+  function recentComments(since) {
+    const out = [];
+    for (const id of Object.keys(I.programs)) {
+      for (const x of cfOf(id).list) if (x.at >= since) out.push({ by: x.by, x: x.x, at: x.at });
+    }
+    return out;
+  }
+  return { recentComments, handle, admin, tasks, flush, load, takeAccounts, giveBack, voterIds, tidy: testTidy, put: testPut, relist: () => { lists.at = 0; }, contests: () => K, index: () => I, votes: () => V, reports: () => R, fileOf, thumbOf, used: (pid) => usedBy.get(pid) || 0, profiles: () => P, notes: () => NT, bots: BOT, setLabMax: (n) => { labMax = n || LAB_MAX; } };
 }
 
 module.exports = { open, pagesUrl, FORMATS, SRC_MAX, BODY_MAX, LIMITS, IP_LIMITS, NEW_DAYS, NEW_CREATE_DAY, NEW_ACCOUNT_MAX, NEW_PROGRAM_MAX, NEW_CODE_MAX, ACCOUNT_MAX, REPORT_REASONS, HOT_GRAVITY, HOT_OFFSET, header, stripHeader, unpack, jpegSize, thumbIn, canvasIn };

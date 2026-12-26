@@ -42,3 +42,11 @@ test("sign-up needs the picture code, and a wrong or reused one makes no account
   assert.strictEqual((await make("Person_Two", cap)).code, 400, "used");
   assert.strictEqual((await call("/api/name", { name: "Person_One", pass: "test-pass-1234", mode: "login" })).code, 200, "logging in needs none");
 });
+
+test("the honeypot: a filled hidden box makes no account, and Digits and Kineto are warned", async () => {
+  const a = (await call("/api/captcha")).j;
+  const r = await call("/api/name", { name: "Trap_Bot", pass: "test-pass-1234", mode: "create", email: "", cap: { id: a.id, text: C.waiting.get(a.id).answer }, hp: "http://spam" });
+  assert.strictEqual(r.code, 400);
+  const saved = JSON.parse(fs.readFileSync(path.join(process.env.DATA_DIR, "watch.json"), "utf8"));
+  assert.strictEqual(saved.hits[0].kind, "trap");
+});
