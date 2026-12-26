@@ -491,7 +491,9 @@ setInterval(() => { const t = now(); for (const [k, b] of buckets) if (t - b.t >
 // [2026-12-22] new accounts: by address (a school shares one, and has made 8 in an hour and about
 // 35 in a day), and for the whole site, against bots spread over many addresses
 const CAPTCHA = require("./scores-captcha");
+const TURNSTILE = require("./scores-turnstile").open(DATA_DIR);
 const CAPTCHA_ON = process.env.DK_TEST_NETS !== "1" || process.env.DK_TEST_CAPTCHA === "1";
+const notHuman = () => (TURNSTILE.on() ? "Finish the \"are you human\" check, then try again. (If there's no check, reload the page.)" : "Type the numbers in the picture. (If there's no picture, reload the page.)");
 const DAY_MOST = 4;
 function tooManyNewAccounts(ip) {
   if (ip === "127.0.0.1" || ip === "::1" || ip === "::ffff:127.0.0.1") return over("newname", ip, 500, 3600000); // (this computer: the tests)
@@ -1325,7 +1327,7 @@ async function handle(req, res) {
   // each with their best places on the boards ----
   if (req.method === "GET" && p0 === "/api/captcha") {
     if (over("captcha", ip, 120, 60000)) return fail(429, "Too many requests. Slow down a little.");
-    return ok(CAPTCHA.make());
+    return ok(TURNSTILE.on() ? { turnstile: TURNSTILE.site() } : CAPTCHA.make());
   }
   if (req.method === "GET" && p0 === "/api/find") {
     if (over("find", ip, 40, 10000) && !roleOf(me)) return fail(429, "Too many searches. Slow down a little.");
@@ -1489,9 +1491,11 @@ async function handle(req, res) {
     if (blocked("ips", netKey(ip))) return fail(403, "New accounts are switched off for this internet connection. If you need one, write to hello@digitsandkineto.com.");
     // [2026-12-26] the honeypot: a box people never see, so only a bot fills it. It gets the same
     // answer as a wrong picture code, to teach it nothing
-    if (String(b.hp || "").trim()) { watchHit(ip, "trap"); return fail(400, "Type the numbers in the picture. (If there's no picture, reload the page.)", { needCaptcha: true }); }
+    if (String(b.hp || "").trim()) { watchHit(ip, "trap"); return fail(400, notHuman(), { needCaptcha: true }); }
     // [2026-12-26] the picture code (the tests make hundreds of accounts, so they switch it off)
-    if (CAPTCHA_ON && !CAPTCHA.check(b.cap && b.cap.id, b.cap && b.cap.text)) return fail(400, "Type the numbers in the picture. (If there's no picture, reload the page.)", { needCaptcha: true });
+    if (CAPTCHA_ON && !(TURNSTILE.on() ? await TURNSTILE.check(b.cap && b.cap.token, ip) : CAPTCHA.check(b.cap && b.cap.id, b.cap && b.cap.text))) return fail(400, notHuman(), { needCaptcha: true });
+    // (the name can have been taken while Cloudflare was asked)
+    if (byName.has(lc)) return fail(409, "That username was just taken. Try another.");
     if (tooManyNewAccounts(ip)) { watchHit(ip, "cap"); return fail(429, "Too many new accounts from this internet connection (4 a day). Try again tomorrow, or write to hello@digitsandkineto.com."); }
     watchLast.at = 0; // (a new account: look again next time)
     const p = { id: DB.players.next++, name, lc, keys: [], pass: await hashPass(pass), email, at: now(), from: netKey(ip), hide: false, dev: dev || "" };
@@ -1961,6 +1965,14 @@ async function handle(req, res) {
   if (p0.startsWith("/api/admin/")) {
     const c = p0.slice(10); // "/me", "/pending"...
     if (c === "/me") return ok({ player: pub(me), role });
+    // [2026-12-26] the sign-up check's keys (Pi tab): Digits and Kineto only
+    if (c === "/turnstile") {
+      const no = staffCheck("dev");
+      if (no !== null) return no;
+      if (b.off === true) TURNSTILE.off();
+      else if (b.site !== undefined || b.secret !== undefined) { const bad = await TURNSTILE.save(b.site, b.secret); if (bad) return fail(400, bad); }
+      return ok({ on: TURNSTILE.on(), site: TURNSTILE.site() });
+    }
     if (c === "/watch") {
       const no = staffCheck("dev");
       if (no !== null) return no;
@@ -2809,4 +2821,4 @@ if (require.main === module) {
   server.listen(PORT, HOST, () => log("D&K scores on http://" + HOST + ":" + PORT + PREFIX));
   admin.listen(ADMIN_PORT, "127.0.0.1", () => log("admin on 127.0.0.1:" + ADMIN_PORT));
 }
-module.exports = { LAB, aeroSweep, goneSweep, deletedPrune, ipsPrune, nerfOldDash, DASH_CLOCK_LIVE, server, admin, flush, DB, runs, mazeRuns, timedRuns, saveRuns, loadRuns, sweepRuns, dayKey, BOARDS, dashTime, dashMs, retimeReviews, reviewNotice, dropReview };
+module.exports = { TURNSTILE, LAB, aeroSweep, goneSweep, deletedPrune, ipsPrune, nerfOldDash, DASH_CLOCK_LIVE, server, admin, flush, DB, runs, mazeRuns, timedRuns, saveRuns, loadRuns, sweepRuns, dayKey, BOARDS, dashTime, dashMs, retimeReviews, reviewNotice, dropReview };

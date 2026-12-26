@@ -50,3 +50,19 @@ test("the honeypot: a filled hidden box makes no account, and Digits and Kineto 
   const saved = JSON.parse(fs.readFileSync(path.join(process.env.DATA_DIR, "watch.json"), "utf8"));
   assert.strictEqual(saved.hits[0].kind, "trap");
 });
+
+test("Turnstile: developers only save the keys; then sign-up needs its token, not the picture", async () => {
+  const sent = [];
+  S.TURNSTILE.post = async (form) => { sent.push(form); return form.response === "good-token" ? { success: true } : { success: false, "error-codes": [form.secret.startsWith("bad") ? "invalid-input-secret" : "invalid-input-response"] }; };
+  assert.strictEqual((await call("/api/admin/turnstile", { site: "0xSITEKEY0000000", secret: "0xSECRETKEY00000" })).code, 401, "not signed in");
+  assert.strictEqual(await S.TURNSTILE.save("0xSITEKEY0000000", "badSECRET00000000"), "Cloudflare says that Secret Key isn't right.");
+  assert.strictEqual(S.TURNSTILE.on(), false);
+  assert.strictEqual(await S.TURNSTILE.save("0xSITEKEY0000000", "0xSECRETKEY00000"), "");
+  const c = (await call("/api/captcha")).j;
+  assert.deepStrictEqual(c, { turnstile: "0xSITEKEY0000000" });
+  assert.strictEqual((await make("Ts_Bot", { token: "nope" })).code, 400);
+  assert.strictEqual((await make("Ts_None")).code, 400);
+  assert.strictEqual((await make("Ts_Person", { token: "good-token" })).code, 200);
+  S.TURNSTILE.off();
+  assert.ok((await call("/api/captcha")).j.svg);
+});
