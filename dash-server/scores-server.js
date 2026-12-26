@@ -1447,6 +1447,7 @@ async function handle(req, res) {
       if (lockLeft(p)) return fail(403, lockText(p), { locked: p.lock.until, ban: banView(p.name, p.lock.until, p.lock.msgs, p.lock.why) });
       const key = newKey(p);
       sawDevice(p, device);
+      ipSeen(p, ip); // ([2026-12-25] the account signed in, not the one this device had before)
       save("players");
       playMerge(device, p);
       log("signed in:", p.name);
@@ -1482,6 +1483,9 @@ async function handle(req, res) {
     byName.set(lc, p.id);
     const key = newKey(p);
     sawDevice(p, device);
+    // [2026-12-25] its address from the start: a script that makes accounts and never comes back left them with
+    // none, so the Players tab couldn't show where they came from and an IP ban couldn't reach them
+    ipSeen(p, ip);
     save("players");
     playMerge(device, p);
     log("new player:", name);

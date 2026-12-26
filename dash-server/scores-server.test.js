@@ -2493,3 +2493,13 @@ test("IP + device ban for a name that is already banned; Unban lifts it", async 
   assert.strictEqual((await call("/api/board/maze", undefined, undefined, ip)).code, 200);
   assert.strictEqual(await elsewhere(), 200);
 });
+
+test("a new account has its address from the start (a script that never comes back too); signing in adds the address to the account signed in", async () => {
+  const r = await call("/api/name", { name: "Ip_FromStart", pass: PW, mode: "create" }, undefined, "9.9.9.9");
+  assert.strictEqual(r.code, 200, JSON.stringify(r.j));
+  const p = Object.values(S.DB.players.list).find((x) => x.name === "Ip_FromStart");
+  assert.deepStrictEqual((p.ips || []).map((x) => x.ip), ["9.9.9.9"], "recorded at sign-up");
+  const s2 = await call("/api/name", { name: "Ip_FromStart", pass: PW, mode: "login" }, undefined, "1.0.0.1");
+  assert.strictEqual(s2.code, 200, JSON.stringify(s2.j));
+  assert.deepStrictEqual(p.ips.map((x) => x.ip), ["9.9.9.9", "1.0.0.1"], "and at sign-in");
+});

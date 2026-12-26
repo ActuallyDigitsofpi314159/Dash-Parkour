@@ -119,12 +119,6 @@ const REPORT_REASONS = { ai: "AI-generated", inappropriate: "Inappropriate", con
 const REPORT_DAYS = 30; // (reports go after 30 days, as the chat reports do)
 // [2026-12-25] reports the server writes by itself (not reasons people can pick)
 const AUTO_REASONS = { letters: "Unusual letters (automatic)" };
-// [2026-12-25] strikes: a program a moderator hides or deletes is a strike for its owner. With STRIKES of them in
-// STRIKE_DAYS, for HOLD_DAYS after the latest one, the account's new programs and changes wait for a moderator to
-// check them (the admin page's "Programs waiting for a check") before they are in the lists or open for anyone
-// else. Undoing the hide takes its strike back. Comments and the rest of Code Lab work as usual.
-const STRIKES = 3, STRIKE_DAYS = 90, HOLD_DAYS = 14;
-const WAIT_TEXT = "This program is waiting for a moderator to check it.";
 // [2026-12-16] Hot: votes, less and less as a program gets older:
 //   hot = votes / (hours since it was made + HOT_OFFSET) ^ HOT_GRAVITY
 // (the usual time-decayed form). A bigger HOT_GRAVITY lets new programs take over sooner.
@@ -350,7 +344,7 @@ function open(opts) {
   // gone: { id: { title, name, by, at } }   (a deleted program that had spin-offs)
   // free: { accountId: { by, at } }   [2026-12-18] accounts whose limit on new programs is lifted (staff set it, /api/admin/lab/unlimited)
   // bytes: { accountId: [day, n] }   the source bytes an unlimited account uploaded today (DAY_DATA a day)
-  let I = { programs: {}, days: {}, gone: {}, free: {}, bytes: {}, strikes: {} };
+  let I = { programs: {}, days: {}, gone: {}, free: {}, bytes: {} };
   const dayKey = (t) => { const d = new Date(t); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); };
   let V = {}; // votes: { programId: { accountId: at } }
   let dirty = false, votesDirty = false, profilesDirty = false, notesDirty = false;
@@ -369,7 +363,7 @@ function open(opts) {
   const dropKid = (m) => { const s = m.parent && kids.get(m.parent.id); if (s) { s.delete(m.id); if (!s.size) kids.delete(m.parent.id); } };
   function load() {
     const saved = readGz(INDEX_FILE, null);
-    I = { programs: (saved && saved.programs) || {}, days: (saved && saved.days) || {}, gone: (saved && saved.gone) || {}, free: (saved && saved.free) || {}, bytes: (saved && saved.bytes) || {}, strikes: (saved && saved.strikes) || {} };
+    I = { programs: (saved && saved.programs) || {}, days: (saved && saved.days) || {}, gone: (saved && saved.gone) || {}, free: (saved && saved.free) || {}, bytes: (saved && saved.bytes) || {} };
     const at = (saved && saved.at) || 0;
     // the program files are the truth: one the index missed or that changed after the index
     // was written is read back; an index entry with no file goes; a .tmp left by a crash goes
@@ -694,34 +688,6 @@ function open(opts) {
   const dataFull = (id, n) => lifted(id) && dayBytes(id) + n > DAY_DATA;
   const DATA_TEXT = "That's the 50 MB of uploads a day this account gets. Try again tomorrow.";
   const madeToday = (pid) => { const d = I.days[pid]; return d && d[0] === dayKey(now()) ? d[1] : 0; };
-  // [2026-12-25] strikes (see STRIKES): { pid, title, by, at } for each program of theirs a moderator hid or deleted
-  const DAY = 86400000;
-  const strikesOf = (aid) => ((I.strikes && I.strikes[aid]) || []).filter((x) => now() - x.at <= STRIKE_DAYS * DAY);
-  const heldUntil = (aid) => { const s = strikesOf(aid); return s.length >= STRIKES ? Math.max(...s.map((x) => x.at)) + HOLD_DAYS * DAY : 0; };
-  const held = (aid) => !!aid && heldUntil(aid) > now();
-  function strike(aid, m, by) {
-    if (!aid) return;
-    if (!I.strikes) I.strikes = {};
-    const was = held(aid);
-    I.strikes[aid] = strikesOf(aid).filter((x) => x.pid !== m.id).concat({ pid: m.id, title: m.title, by, at: now() });
-    dirty = true;
-    if (!was && held(aid)) {
-      log("CODE LAB:", m.name || aid, "has", STRIKES, "strikes: new programs and changes wait for a check for", HOLD_DAYS, "days");
-      modTold(aid, "For the next " + HOLD_DAYS + " days, your new programs and changes wait for a moderator to check them before others can see them.", STRIKES + " of your programs were hidden by moderators in the last " + STRIKE_DAYS + " days.");
-    }
-  }
-  // (a hide undone: its strike goes too)
-  function unstrike(aid, pid) {
-    if (!aid || !I.strikes || !I.strikes[aid]) return;
-    const left = I.strikes[aid].filter((x) => x.pid !== pid);
-    if (left.length) I.strikes[aid] = left; else delete I.strikes[aid];
-    dirty = true;
-  }
-  // a program from an account with STRIKES strikes waits for a check: Digits and Kineto get a phone notice
-  function toWait(m) {
-    log("CODE LAB:", m.id, "(" + m.title + ") by", m.name, "waits for a check (strikes)");
-    notify("Code Lab: a program waits for a check", "\"" + m.title + "\" by " + m.name + " (" + STRIKES + " strikes: it shows once a moderator approves it)", ADMIN_URL + "?labwaiting=" + m.id, "warning");
-  }
   // [2026-12-25] a report the server writes by itself (AUTO_REASONS): one open at a time for a program
   function autoReport(m, reason, note) {
     if (Object.values(R.p).some((r) => r.pid === m.id && r.auto && r.reason === reason && r.state === "open")) return;
@@ -778,7 +744,7 @@ function open(opts) {
     // [2026-12-19] a post a moderator hid shows only to its owner and the staff (marked hidden); the staff can show it again
     const isStaff = role === "dev" || role === "helper";
     const m = sub.pid ? I.programs[sub.pid] : null;
-    const prog = m && m.by === owner && (!(m.mod || m.wait) || (me && me.id === owner)) ? m : null;
+    const prog = m && m.by === owner && (!m.mod || (me && me.id === owner)) ? m : null;
     return { id: sub.id, title: prog ? prog.title : sub.title, ...(sub.pid ? { pid: sub.pid, program: prog ? card(prog, nameOf) : null } : {}), at: sub.at, owner: who(owner, nameOf), posts: sub.posts.filter((x) => !x.mod || isStaff || (me && me.id === owner)).slice(-100).reverse().map((x) => ({ id: x.id, text: x.x, at: x.at, ...(x.up ? { edited: x.up } : {}), ...(x.mod ? { hidden: true, ...(isStaff ? { hiddenBy: x.mod.by } : {}) } : {}) })), ...(isStaff ? { staff: true } : {}), subs: Object.keys(sub.subs || {}).length, ...(me && sub.subs && sub.subs[me.id] ? { subscribed: true } : {}), ...(me && me.id === owner ? { mine: true } : {}) };
   }
   // a spin-off's parent, as it is now (or as it was, once it's deleted)
@@ -954,8 +920,8 @@ function open(opts) {
     return {
       id: m.id, format: m.format, title: m.title, description: m.desc, ...(tagsOf(m.desc).length ? { tags: tagsOf(m.desc) } : {}),
       author: who(m.by, nameOf, m.name),
-      at: m.at, up: m.up, v: m.v, hidden: !!(m.hidden || m.mod || m.wait), ...(m.mod ? { modHidden: true } : {}), ...(m.wait ? { waiting: true } : {}),
-      ...(m.canvas ? { canvas: m.canvas } : {}), ...(m.th && !m.wait ? { thumb: m.th } : {}), ...(m.folds ? { folds: m.folds } : {}),
+      at: m.at, up: m.up, v: m.v, hidden: !!(m.hidden || m.mod), ...(m.mod ? { modHidden: true } : {}),
+      ...(m.canvas ? { canvas: m.canvas } : {}), ...(m.th ? { thumb: m.th } : {}), ...(m.folds ? { folds: m.folds } : {}),
       size: m.size, max: SRC_MAX, copy: m.copy.map((c) => "Copyright (c) " + c.y + " " + c.n),
       votes: m.votes || 0, ...(me && V[m.id] && V[m.id][me.id] ? { voted: true } : {}),
       parent: parentView(m, nameOf), origin: originView(m, nameOf), spinoffs: visibleKids(m.id, nameOf).length,
@@ -994,9 +960,9 @@ function open(opts) {
   // (made by someone: its owner, or a person who edits it with them)
   const madeBy = (m, aid) => m.by === aid || !!(m.collab && m.collab[aid]);
   const others = (m, nameOf) => Object.keys(m.collab || {}).map(Number).filter((x) => x !== m.by && nameOf(x));
-  const card = (m, nameOf) => ({ ...(others(m, nameOf).length ? { with: others(m, nameOf).map((x) => who(x, nameOf)) } : {}), id: m.id, format: m.format, title: m.title, author: who(m.by, nameOf, m.name), at: m.at, up: m.up, votes: m.votes || 0, ...(tagsOf(m.desc).length ? { tags: tagsOf(m.desc) } : {}), ...(m.th && !m.wait ? { thumb: m.th } : {}), ...(m.parent ? { spinoff: true } : {}), ...(m.hidden || m.mod || m.wait ? { hidden: true } : {}), ...(m.wait ? { waiting: true } : {}) });
-  // in the lists: not hidden (by its owner or a moderator), not waiting for a check, and its account is still there
-  const listed = (m, nameOf) => !m.hidden && !m.mod && !m.wait && !!nameOf(m.by);
+  const card = (m, nameOf) => ({ ...(others(m, nameOf).length ? { with: others(m, nameOf).map((x) => who(x, nameOf)) } : {}), id: m.id, format: m.format, title: m.title, author: who(m.by, nameOf, m.name), at: m.at, up: m.up, votes: m.votes || 0, ...(tagsOf(m.desc).length ? { tags: tagsOf(m.desc) } : {}), ...(m.th ? { thumb: m.th } : {}), ...(m.parent ? { spinoff: true } : {}), ...(m.hidden || m.mod ? { hidden: true } : {}) });
+  // in the lists: not hidden (by its owner or a moderator), and its account is still there
+  const listed = (m, nameOf) => !m.hidden && !m.mod && !!nameOf(m.by);
   // [2026-12-18] documentation: the entries, and the programs people send for them (scores-lab-docs.js)
   // [2026-12-19] outside pictures, sounds, videos, scripts, styles and links in HTML programs: checked by hand (scores-lab-assets.js)
   const ASSETS = require("./scores-lab-assets").open({ dir: DIR, now, log });
@@ -1239,9 +1205,7 @@ function open(opts) {
         const m = ID_RE.test(id) && prog(id);
         if (!m) return fail(404, GONE, { gone: true });
         const { files } = await readFiles(id);
-        // ([2026-12-25] one waiting for a check opens only for its owner, its editors and the staff)
-        if (m.wait && !(canEdit(m, me) || ctx.role === "dev" || ctx.role === "helper")) return fail(403, WAIT_TEXT, { waiting: true });
-        const docFor = !m.hidden && !m.mod && !m.wait && DOCS.entryFor(m.id);
+        const docFor = !m.hidden && !m.mod && DOCS.entryFor(m.id);
         return ok({ program: { ...view(m, files, me, nameOf), ...(docFor ? { docFor } : {}) } });
       }
       // ---- [2026-12-17] live editing: ?id=&join=1 to come in (the files as they are now), then
@@ -1280,7 +1244,7 @@ function open(opts) {
       if (c === "/cards") {
         const ids = String(url.searchParams.get("ids") || "").split(",").filter((k) => ID_RE.test(k)).slice(0, 20);
         const cards = {};
-        for (const k of ids) { const m = prog(k); if (m && !m.mod && !m.wait) cards[k] = card(m, nameOf); }
+        for (const k of ids) { const m = prog(k); if (m && !m.mod) cards[k] = card(m, nameOf); }
         return ok({ cards });
       }
       // ---- the lists: Recent, Votes, Hot (?page=) ----
@@ -1304,7 +1268,7 @@ function open(opts) {
         if (!name) return fail(404, "There's no D&K account like that (or it's gone).", { gone: true });
         const mine = !!me && me.id === aid;
         // (ones made together are on everyone's profile; hidden ones only on the owner's)
-        const arr = Object.values(I.programs).filter((m) => (m.by === aid ? !(m.mod || m.wait) || mine : madeBy(m, aid) && listed(m, nameOf))).sort(url.searchParams.get("sort") === "votes" ? (a, b) => (b.votes || 0) - (a.votes || 0) || b.at - a.at : (a, b) => b.at - a.at); // [2026-12-19] ?sort=votes: most votes first (otherwise newest first)
+        const arr = Object.values(I.programs).filter((m) => (m.by === aid ? !m.mod || mine : madeBy(m, aid) && listed(m, nameOf))).sort(url.searchParams.get("sort") === "votes" ? (a, b) => (b.votes || 0) - (a.votes || 0) || b.at - a.at : (a, b) => b.at - a.at); // [2026-12-19] ?sort=votes: most votes first (otherwise newest first)
         return ok({ author: who(aid, nameOf), ...page(arr, url, nameOf) });
       }
       // ---- a program's spin-offs (direct ones, not hidden): most votes first ----
@@ -1326,7 +1290,7 @@ function open(opts) {
       if (c === "/thumb") {
         const m = ID_RE.test(id) && prog(id);
         let buf = null;
-        if (m && m.th && !m.mod && !m.wait) try { buf = await fs.promises.readFile(thumbOf(id)); } catch (e) {}
+        if (m && m.th && !m.mod) try { buf = await fs.promises.readFile(thumbOf(id)); } catch (e) {}
         if (!buf) return fail(404, "No thumbnail.");
         res.writeHead(200, { "Content-Type": "image/jpeg", "Content-Length": buf.length, "Cache-Control": "public, max-age=31536000, immutable", "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'" });
         return res.end(buf);
@@ -1562,13 +1526,11 @@ function open(opts) {
       const id = newId((x) => !!I.programs[x] || fs.existsSync(fileOf(x)));
       const folds = foldsIn(fmt, b.folds, parent && b.files === undefined ? parent.folds : undefined);
       if (th.buf) writeWhole(thumbOf(id), th.buf);
-      const wait = held(me.id); // [2026-12-25] (STRIKES)
-      const meta = { id, by: me.id, name: me.name, ...(folds ? { folds } : {}), format: fmt, title: t.title, desc: t.desc, ...(t.raw ? { raw: t.raw } : {}), ...(cv.canvas ? { canvas: cv.canvas } : {}), ...(th.buf ? { th: at } : {}), copy, ...(parent ? { parent: { id: parent.id, title: parent.title, name: nameOf(parent.by) || parent.name, by: parent.by } } : {}), at, up: at, v: 1, hidden: !!b.hidden, ...(wait ? { wait: { at } } : {}), size, zs: zfiles.length, h: sha(files) };
+      const meta = { id, by: me.id, name: me.name, ...(folds ? { folds } : {}), format: fmt, title: t.title, desc: t.desc, ...(t.raw ? { raw: t.raw } : {}), ...(cv.canvas ? { canvas: cv.canvas } : {}), ...(th.buf ? { th: at } : {}), copy, ...(parent ? { parent: { id: parent.id, title: parent.title, name: nameOf(parent.by) || parent.name, by: parent.by } } : {}), at, up: at, v: 1, hidden: !!b.hidden, size, zs: zfiles.length, h: sha(files) };
       writeFile(meta, zfiles);
       keep(meta, 0);
       addKid(meta);
       lists.at = 0;
-      if (wait) toWait(meta);
       if (oddText(t)) autoReport(meta, "letters", LETTERS_NOTE);
       I.days[me.id] = [dayKey(at), madeToday(me.id) + 1];
       if (free) addBytes(me.id, size + (th.buf ? th.buf.length : 0));
@@ -1595,7 +1557,6 @@ function open(opts) {
           const m = ID_RE.test(String(b.pid || "")) && I.programs[String(b.pid)];
           if (!m) return fail(404, GONE, { gone: true });
           if (m.by !== me.id) return fail(403, "You can only enter your own programs.");
-          if (m.wait) return fail(400, WAIT_TEXT + " Enter it once it's approved.");
           if (m.hidden || m.mod) return fail(400, "That program is hidden: show it in the lists first, so everyone can see your entry.");
           let team = "";
           if (k.mode === "set") {
@@ -1835,7 +1796,6 @@ function open(opts) {
       for (const x of want) {
         const m = I.programs[x];
         if (!m || m.by !== me.id) return fail(403, "You can only pin your own programs.");
-        if (m.wait) return fail(400, WAIT_TEXT + " Pin it once it's approved.");
         if (m.hidden || m.mod) return fail(400, "That program is hidden: show it in the lists first.");
       }
       P[me.id] = { ...(P[me.id] || {}), pins: want };
@@ -1901,7 +1861,6 @@ function open(opts) {
         const m = I.programs[String(b.pid || "")];
         if (!m || m.by !== me.id) return fail(404, "Pick one of your own programs.");
         if (m.mod) return fail(400, "A moderator hid that program: pick another one.");
-        if (m.wait) return fail(400, WAIT_TEXT + " Pick it once it's approved.");
         if (!pr.sub && over("labsubnew", pkey, LIMITS.subNewDay, 86400000)) return fail(429, "That's a lot of subpages for one day.");
         pr.sub = pr.sub ? { ...pr.sub, pid: m.id, title: m.title } : { id: newId(() => false, 10), pid: m.id, title: m.title, at: now(), posts: [], subs: {} };
         P[me.id] = pr;
@@ -2256,9 +2215,6 @@ function open(opts) {
         next.v = m.v + 1;
         next.up = now();
         next.zs = zfiles.length;
-        // [2026-12-25] (STRIKES) a change others would see, from an account on hold, waits for a check
-        const seen = filesChange || th.buf || next.title !== m.title || next.desc !== m.desc || JSON.stringify(next.canvas) !== JSON.stringify(m.canvas);
-        if (seen && !m.wait && (held(me.id) || held(m.by))) { next.wait = { at: next.up }; delete next.checked; }
         if (th.buf) { writeWhole(thumbOf(id), th.buf); next.th = next.up; }
         writeFile(next, zfiles);
         keep(next, m.zs);
@@ -2268,7 +2224,6 @@ function open(opts) {
       // ([2026-12-17] the others editing it live hear it was saved, and get the new version)
       const room = rooms.get(id);
       if (room) { room.saved = { v: I.programs[id].v, by: me.name, at: now() }; room.pv++; wake(room); }
-      if (I.programs[id].wait && !m.wait) { lists.at = 0; toWait(I.programs[id]); }
       if ((I.programs[id].title !== m.title || I.programs[id].desc !== m.desc) && oddText({ title: I.programs[id].title !== m.title ? I.programs[id].title : "", desc: I.programs[id].desc !== m.desc ? I.programs[id].desc : "" })) autoReport(I.programs[id], "letters", LETTERS_NOTE);
       const waitS = (m.format === "html" || EMBED[m.format]) && filesChange ? ASSETS.scan(fi.files, me, id) : [];
       return ok({ program: view(I.programs[id], null, me, nameOf), ...(waitS.length ? { assets: waitS } : {}) });
@@ -2292,11 +2247,9 @@ function open(opts) {
       const hidden = !!b.hidden;
       if (!hidden && m.mod) return fail(403, "A moderator hid this program, so it stays hidden.", { modHidden: true });
       if (hidden === !!m.hidden) return ok({ program: view(m, null, me, nameOf) });
-      const wait = !hidden && !m.wait && held(m.by); // [2026-12-25] (STRIKES)
-      const next = await setMeta(m, { hidden, ...(wait ? { wait: { at: now() }, checked: undefined } : {}) });
+      const next = await setMeta(m, { hidden });
       if (!next) return fail(409, "This program changed meanwhile. Open it again.", { stale: true });
       lists.at = 0;
-      if (wait) toWait(next);
       return ok({ program: view(next, null, me, nameOf) });
     }
 
@@ -2335,7 +2288,7 @@ function open(opts) {
     // but only in ways that can be undone: dismiss, hide (a post, a program, a comment) and approve or reject a picture all have
     // an Undo. Deleting a program, the no-limit list and everything else here stays with Digits and Kineto.
     const dev = role === "dev";
-    if (!dev && !["/reports", "/avatars", "/avatar", "/snapshot", "/report", "/unhide", "/creport", "/sreport", "/contests", "/contest", "/assets", "/asset", "/waiting", "/wait"].includes(c)) return [403, { error: "Only Digits and Kineto can do that." }];
+    if (!dev && !["/reports", "/avatars", "/avatar", "/snapshot", "/report", "/unhide", "/creport", "/sreport", "/contests", "/contest", "/assets", "/asset"].includes(c)) return [403, { error: "Only Digits and Kineto can do that." }];
     // [2026-12-18] accounts with no limit on new programs: { name } to look, { name, on: true|false } to change
     if (c === "/unlimited") {
       if (b.name !== undefined) {
@@ -2446,7 +2399,6 @@ function open(opts) {
         if (r.state === "deleted") return [409, { error: "A deleted program can't come back." }];
         const m0 = I.programs[r.pid];
         if (r.state === "hidden" && m0 && m0.mod && !(await setMeta(m0, { mod: undefined }))) return [409, { error: "The program changed meanwhile. Try again." }];
-        if (r.state === "hidden" && m0) unstrike(m0.by, m0.id);
         lists.at = 0;
         for (const x of Object.values(R.p)) if (x === r || (x.pid === r.pid && x.state === r.state && x.decidedAt === r.decidedAt)) { x.state = "open"; delete x.decidedBy; delete x.decidedAt; }
         saveReports("p");
@@ -2459,7 +2411,7 @@ function open(opts) {
       if (action !== "dismiss" && busy.has(m.id)) return [409, { error: "The program is being saved right now. Try again." }];
       let text = "Dismissed.";
       if (action === "hide") {
-        if ((!m.mod || m.wait) && !(await setMeta(m, { mod: m.mod || { by, at: now() }, wait: undefined }))) return [409, { error: "The program changed meanwhile. Try again." }];
+        if (!m.mod && !(await setMeta(m, { mod: { by, at: now() } }))) return [409, { error: "The program changed meanwhile. Try again." }];
         lists.at = 0;
         text = "Hidden: it's out of the lists, and only a moderator can show it again.";
       } else if (action === "delete") {
@@ -2467,7 +2419,6 @@ function open(opts) {
         text = "Deleted, with its comments and votes.";
       }
       if (action !== "dismiss") modTold(m.by, "Your program \"" + m.title + "\" was " + (action === "hide" ? "hidden" : "deleted") + " by a moderator.", b.why, action === "hide" ? m.id : null, m.title);
-      if (action !== "dismiss") strike(m.by, m, by); // [2026-12-25] (STRIKES)
       const state = { dismiss: "dismissed", hide: "hidden", delete: "deleted" }[action];
       // (the program's other open reports are decided with it, unless it was only dismissed)
       for (const x of Object.values(R.p)) if (x === r || (action !== "dismiss" && x.pid === r.pid && x.state === "open")) Object.assign(x, { state, decidedBy: by, decidedAt: now() });
@@ -2479,55 +2430,10 @@ function open(opts) {
     if (c === "/unhide") {
       const m = I.programs[String(b.id || "")];
       if (!m) return [404, { error: "That program is gone." }];
-      if (m.mod && !(await setMeta(m, { mod: undefined, ...(m.checked && !m.checked.ok ? { checked: undefined } : {}) }))) return [409, { error: "The program changed meanwhile. Try again." }];
-      unstrike(m.by, m.id);
+      if (m.mod && !(await setMeta(m, { mod: undefined }))) return [409, { error: "The program changed meanwhile. Try again." }];
       lists.at = 0;
       log("ADMIN", by, "showed Code Lab program", m.id, "again");
       return [200, { ok: true, text: m.hidden ? "The moderator's hide is off (its owner has it hidden too)." : "It's back in the lists." }];
-    }
-    // [2026-12-25] programs waiting for a check (STRIKES), oldest first, and the last week's decisions (each with its Undo)
-    if (c === "/waiting") {
-      const row = (m) => ({ id: m.id, title: m.title, raw: m.raw || null, description: m.desc || "", format: m.format, v: m.v, at: m.wait ? m.wait.at : m.up, author: who(m.by, nameOf, m.name), strikes: strikesOf(m.by).map((x) => ({ title: x.title, by: x.by, at: x.at })), heldUntil: heldUntil(m.by), ...(m.checked ? { checked: m.checked } : {}) });
-      const all = Object.values(I.programs);
-      return [200, {
-        waiting: all.filter((m) => m.wait).sort((x, y) => x.wait.at - y.wait.at).slice(0, 100).map(row),
-        decided: all.filter((m) => !m.wait && m.checked && now() - m.checked.at < 7 * DAY).sort((x, y) => y.checked.at - x.checked.at).slice(0, 40).map(row),
-        rules: { strikes: STRIKES, days: STRIKE_DAYS, hold: HOLD_DAYS }
-      }];
-    }
-    // decide one: { id, action: approve | hide | undo, why } (approve: in the lists; hide: a moderator's hide, a strike;
-    // undo: back to waiting, and a hide's strike taken back)
-    if (c === "/wait") {
-      const m = I.programs[String(b.id || "")];
-      if (!m) return [404, { error: "That program is gone (its owner deleted it)." }];
-      const action = String(b.action || "");
-      if (!["approve", "hide", "undo"].includes(action)) return [400, { error: "approve, hide or undo" }];
-      if (busy.has(m.id)) return [409, { error: "The program is being saved right now. Try again." }];
-      if (!dev && m.by === me.id) return [403, { error: "That's your own program: another helper, Digits or Kineto decides it." }];
-      if (action === "undo") {
-        if (m.wait || !m.checked) return [409, { error: "Nothing to undo here (it's waiting already, or changed since)." }];
-        const wasHide = !m.checked.ok;
-        if (!(await setMeta(m, { wait: { at: now() }, checked: undefined, ...(wasHide ? { mod: undefined } : {}) }))) return [409, { error: "The program changed meanwhile. Try again." }];
-        if (wasHide) unstrike(m.by, m.id);
-        lists.at = 0;
-        log("ADMIN", by, "put Code Lab program", m.id, "back to waiting for a check");
-        return [200, { ok: true, text: "Undone: it's waiting for a check again." }];
-      }
-      if (!m.wait) return [409, { error: "It isn't waiting anymore" + (m.checked ? " (" + (m.checked.ok ? "approved" : "hidden") + " by " + m.checked.by + ")" : "") + "." }];
-      const checked = { by, at: now(), ok: action === "approve" };
-      if (!(await setMeta(m, { wait: undefined, checked, ...(action === "hide" ? { mod: { by, at: now() } } : {}) }))) return [409, { error: "The program changed meanwhile. Try again." }];
-      lists.at = 0;
-      if (action === "approve") noteTo(m.by, { k: "mod", by: 0, name: "D&K team", pid: m.id, title: m.title, x: "Your program \"" + m.title + "\" was checked: others can see it now." });
-      else { modTold(m.by, "Your program \"" + m.title + "\" was hidden by a moderator.", b.why, m.id, m.title); strike(m.by, m, by); }
-      log("ADMIN", by, action === "approve" ? "approved" : "hid", "Code Lab program", m.id, "(waiting for a check)");
-      return [200, { ok: true, text: action === "approve" ? "Approved: it's in the lists now (Undo is under Decided this week)." : "Hidden, and it's a strike for its owner (Undo is under Decided this week)." }];
-    }
-    // [2026-12-25] an account's strikes taken away (Digits and Kineto): { id } (its waiting programs still wait for a check)
-    if (c === "/strikes") {
-      const aid = Math.floor(Number(b.id));
-      if (!aid) return [400, { error: "Which account?" }];
-      if (b.clear) { if (I.strikes) delete I.strikes[aid]; dirty = true; log("ADMIN", by, "cleared the Code Lab strikes of", nameOf(aid) || aid); }
-      return [200, { ok: true, strikes: strikesOf(aid), heldUntil: heldUntil(aid), ...(b.clear ? { text: "Strikes cleared: " + (nameOf(aid) || "they") + " can post as usual again. Programs already waiting still wait for a check." } : {}) }];
     }
     // decide a comment report: dismiss, or delete the comment (kept for moderation)
     if (c === "/creport") {
