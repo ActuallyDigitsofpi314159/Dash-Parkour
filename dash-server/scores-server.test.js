@@ -1249,7 +1249,7 @@ test("the admin page: roles, helpers, the runs waiting by game", async () => {
   assert.strictEqual(r.code, 200);
   assert.ok(Array.isArray(r.j.games));
   assert.strictEqual(r.j.role, "helper");
-  for (const c of ["/ban", "/players", "/resets", "/helper", "/wipe"]) assert.strictEqual((await call("/api/admin" + c, { name: "Cave_Diver" }, h.j.key)).code, 403, c);
+  for (const c of ["/ban", "/geo", "/resets", "/helper", "/wipe"]) assert.strictEqual((await call("/api/admin" + c, { name: "Cave_Diver" }, h.j.key)).code, 403, c);
   assert.strictEqual((await call("/api/ban", { name: "Cave_Diver" }, h.j.key)).code, 403, "helpers can't ban");
   // the players list, for Digits and Kineto
   r = await call("/api/admin/players", { q: "help" }, k);

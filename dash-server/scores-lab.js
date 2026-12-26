@@ -2282,6 +2282,21 @@ function open(opts) {
 
   // ---- the admin page's Code Lab tab (Digits and Kineto: scores-server.js checks that), as
   // /api/admin/lab/...: [code, answer] ----
+  // [2026-12-26] what's waiting in Code Lab, for the admin page's Tasks (and staff's notifications)
+  async function tasks(me, nameOf, role) {
+    const read = async (c) => (await admin(c, {}, me, nameOf, () => 0, role))[1];
+    const out = [], add = (kind, id, at, title, data) => out.push({ kind, id: String(id), at, title, data });
+    const rep = await read("/reports"), dev = role === "dev";
+    for (const r of rep.programs) if (r.state === "open") add("program", r.id, r.at, "Program report: " + r.title, r);
+    for (const r of rep.comments) if (r.state === "open" && (dev || !r.esc)) add("comment", r.id, r.esc ? r.esc.at : r.at, (r.esc ? "Hidden comment by " : "Comment report: ") + r.author.name, r);
+    for (const r of rep.subs) if (r.state === "open") add("subpost", r.id, r.at, "Update report: " + r.owner.name, r);
+    for (const v of (await read("/avatars")).avatars) add("avatar", v.id, v.at, "Profile picture: " + v.name, v);
+    const as = await read("/assets");
+    for (const v of as.waiting) add("asset", v.url, v.at, "File to check from " + v.name, { ...v, kindName: as.kinds[v.kind] || v.kind });
+    for (const v of (await read("/contests")).contests) if (v.status === "pending") add("contest", v.id, v.at, "Contest: " + v.title, v);
+    DOCS.get("/docs/pending", null, { role, nameOf, fail: () => {}, ok: (j) => { for (const v of j.pending) add("doc", v.id, v.at, "Documentation: " + v.entryName, v); } });
+    return out;
+  }
   async function admin(c, b, me, nameOf, idOf, role) {
     const by = me.name;
     // [2026-12-19] Digits and Kineto ("dev") can do all of it. The helpers can read the reports and the pictures and decide them,
@@ -2440,7 +2455,20 @@ function open(opts) {
       const r = R.c[String(b.id || "")];
       if (!r) return [404, { error: "That report is gone." }];
       const action = String(b.action || "");
-      if (!["dismiss", "delete", "undo"].includes(action)) return [400, { error: "dismiss, delete or undo" }];
+      if (!["dismiss", "delete", "hide", "undo"].includes(action)) return [400, { error: "dismiss, hide, delete or undo" }];
+      // [2026-12-26] "hide" (the admin page's Tasks, for helpers): the comment comes down and the report goes up to
+      // Digits and Kineto, who delete it, delete it and ban, or put it back. Only they act on one that was sent up.
+      if (r.esc && !dev) return [403, { error: "That one was sent to Digits and Kineto." }];
+      if (action === "hide") {
+        if (r.state !== "open") return [409, { error: "Already " + r.state + (r.decidedBy ? " by " + r.decidedBy : "") + "." }];
+        const C = I.programs[r.pid] ? cfOf(r.pid) : null;
+        if (!C || !C.list.some((x) => x.id === r.cid && !x.del)) return [409, { error: "That comment is gone already: dismiss the report." }];
+        saveC(r.pid, { ...C, list: C.list.map((x) => (x.id === r.cid ? { ...x, del: { at: now(), by, mod: true, esc: true } } : x)) });
+        for (const x of Object.values(R.c)) if (x === r || (x.cid === r.cid && x.state === "open")) x.esc = { by, at: now() };
+        saveReports("c");
+        log("ADMIN", by, "hid a comment and sent Code Lab comment report", r.id, "up");
+        return [200, { ok: true, text: "Hidden, and sent to Digits and Kineto." }];
+      }
       // [2026-12-19] a comment taken down is only marked (it stays in the file), so it can be put back
       if (action === "undo") {
         if (r.state === "open") return [409, { error: "That one is open already." }];
@@ -2456,11 +2484,17 @@ function open(opts) {
       if (r.state !== "open") return [409, { error: "Already " + r.state + (r.decidedBy ? " by " + r.decidedBy : "") + "." }];
       if (action === "delete" && I.programs[r.pid]) {
         const C = cfOf(r.pid);
-        const gone = C.list.find((x) => x.id === r.cid && !x.del);
+        const gone = C.list.find((x) => x.id === r.cid && (!x.del || x.del.esc));
         if (gone) {
           saveC(r.pid, { ...C, list: C.list.map((x) => (x.id === r.cid ? { ...x, del: { at: now(), by, mod: true } } : x)) });
           modTold(gone.by, "Your comment \"" + String(gone.x).slice(0, 60) + "\" on \"" + I.programs[r.pid].title + "\" was taken down by a moderator.", b.why, r.pid, I.programs[r.pid].title);
         }
+      }
+      // (sent up, then dismissed: the comment goes back)
+      if (action === "dismiss" && r.esc && I.programs[r.pid]) {
+        const C = cfOf(r.pid);
+        saveC(r.pid, { ...C, list: C.list.map((x) => (x.id === r.cid && x.del && x.del.esc ? (({ del, ...rest }) => rest)(x) : x)) });
+        for (const x of Object.values(R.c)) if (x.cid === r.cid && x.state === "open") Object.assign(x, { state: "dismissed", decidedBy: by, decidedAt: now() });
       }
       const state = action === "delete" ? "deleted" : "dismissed";
       for (const x of Object.values(R.c)) if (x === r || (action === "delete" && x.cid === r.cid && x.state === "open")) Object.assign(x, { state, decidedBy: by, decidedAt: now() });
@@ -2532,7 +2566,7 @@ function open(opts) {
   // (for the tests: put files into a program as they are, headers and all, and run the tidy again)
   const testPut = async (id, files) => { const m = I.programs[id]; writeFile({ ...m }, await squeeze(Buffer.from(JSON.stringify(files)))); };
   const testTidy = async () => { try { fs.unlinkSync(path.join(DIR, "tidy-1.done")); } catch (e) { /* none */ } await tidy(); };
-  return { handle, admin, flush, load, takeAccounts, giveBack, voterIds, tidy: testTidy, put: testPut, relist: () => { lists.at = 0; }, contests: () => K, index: () => I, votes: () => V, reports: () => R, fileOf, thumbOf, used: (pid) => usedBy.get(pid) || 0, profiles: () => P, notes: () => NT, bots: BOT, setLabMax: (n) => { labMax = n || LAB_MAX; } };
+  return { handle, admin, tasks, flush, load, takeAccounts, giveBack, voterIds, tidy: testTidy, put: testPut, relist: () => { lists.at = 0; }, contests: () => K, index: () => I, votes: () => V, reports: () => R, fileOf, thumbOf, used: (pid) => usedBy.get(pid) || 0, profiles: () => P, notes: () => NT, bots: BOT, setLabMax: (n) => { labMax = n || LAB_MAX; } };
 }
 
 module.exports = { open, pagesUrl, FORMATS, SRC_MAX, BODY_MAX, LIMITS, IP_LIMITS, NEW_DAYS, NEW_CREATE_DAY, NEW_ACCOUNT_MAX, NEW_PROGRAM_MAX, NEW_CODE_MAX, ACCOUNT_MAX, REPORT_REASONS, HOT_GRAVITY, HOT_OFFSET, header, stripHeader, unpack, jpegSize, thumbIn, canvasIn };

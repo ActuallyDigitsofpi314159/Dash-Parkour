@@ -1957,6 +1957,12 @@ async function handle(req, res) {
   if (p0.startsWith("/api/admin/")) {
     const c = p0.slice(10); // "/me", "/pending"...
     if (c === "/me") return ok({ player: pub(me), role });
+    // [2026-12-26] everything waiting for this staff member, in one list (the admin page's Tasks)
+    if (c === "/tasks") {
+      const no = staffCheck("");
+      if (no !== null) return no;
+      return ok({ role, tasks: await staffTasks(me, role) });
+    }
     // [2026-12-18] the admins' chat: Digits and Kineto only (role dev), checked here
     if (c === "/chat/send" || c === "/chat/poll") {
       const no = staffCheck("dev");
@@ -1989,7 +1995,10 @@ async function handle(req, res) {
       const [code, obj] = await LAB.admin(c.slice(4), b, me, (id) => (DB.players.list[id] || {}).name || "", (name) => { const lc = String(name).replace(/^@/, "").trim().toLowerCase(); const p = Object.values(DB.players.list).find((x) => x.lc === lc); return p ? p.id : 0; }, role);
       return code === 200 ? ok(obj) : fail(code, obj.error || "That didn't work.", obj);
     }
-    const forHelpers = c === "/pending" || c === "/run" || c === "/review" || c === "/stats"; // ([2026-12-09] /stats: only numbers)
+    // ([2026-12-26] and Users, to read only: without emails, addresses or places, which the
+    // site tells players only Digits and Kineto see)
+    const reads = ["/players", "/player", "/banned", "/deleted", "/helpers", "/votes"].includes(c);
+    const forHelpers = c === "/pending" || c === "/run" || c === "/review" || c === "/stats" || reads; // ([2026-12-09] /stats: only numbers)
     const no = staffCheck(forHelpers ? "" : "dev");
     if (no !== null) return no;
     if (c === "/pending") return ok({ games: pendingGroups(), role });
@@ -2002,7 +2011,7 @@ async function handle(req, res) {
     }
     // the rest: the same commands as dk-scores on the Pi (Digits and Kineto only)
     const [code, obj] = adminCmd(c, b, (k) => (b[k] === undefined ? null : String(b[k])), b.board !== undefined, me.name);
-    return code === 200 ? ok(obj) : fail(code, obj.error || "That didn't work.", obj);
+    return code === 200 ? ok(role === "dev" || !reads ? obj : helperView(c, obj)) : fail(code, obj.error || "That didn't work.", obj);
   }
   // DASH's review page: would the run be #1
   if (p0 === "/api/dash/review-info") {
@@ -2109,7 +2118,40 @@ const REC_MAX = 3 * 1024 * 1024;
 // the games whose progress is kept with the name, and how long a save may be
 const SAVE_GAMES = { dash: 65536, dash2: 65536, dash3: 65536, maze: 512, pol: 512, aero: 512 }; // (dash, dash2, dash3: DASH's 3 save files)
 const SAVE_MAX = 65536;
+// [2026-12-26] what a helper is shown of the Users answers
+function helperView(c, o) {
+  if (c === "/player") { const { email, ips, geoDb, ...rest } = o; return rest; }
+  if (c === "/banned") return { banned: o.banned.map(({ others, ipBanned, canBlock, ...x }) => x) };
+  if (c === "/votes") return { programs: o.programs.map((g) => ({ ...g, voters: g.voters.map(({ group, ...v }) => v) })) };
+  return o;
+}
+// [2026-12-26] the tasks waiting for a staff member: helpers get the runs (not their own) and Code
+// Lab's queues; Digits and Kineto also get password resets and the chat, message and bug reports
+async function staffTasks(me, role) {
+  const nameOf = (id) => (DB.players.list[id] || {}).name || "";
+  const out = [];
+  for (const g of pendingGroups()) for (const r of g.runs) {
+    const e = DB.review.list[r.id];
+    if (role !== "dev" && e.pid === me.id) continue;
+    out.push({ kind: "run", id: r.id, at: r.at, title: r.what + " by " + r.name, data: { ...r, game: g.game } });
+  }
+  out.push(...(await LAB.tasks(me, nameOf, role)));
+  if (role === "dev") {
+    const cmd = (c) => adminCmd(c, {}, () => null, false, me.name)[1];
+    for (const v of cmd("/resets").resets) if (v.state === "open") out.push({ kind: "reset", id: v.id, at: v.at, title: "Password reset: " + v.name, data: v });
+    for (const v of cmd("/reports").reports) if (v.state === "open") out.push({ kind: "chat", id: v.id, at: v.at, title: "Chat report: " + v.name, data: v });
+    for (const v of cmd("/bugs").bugs) if (v.state === "open") out.push({ kind: "bug", id: v.id, at: v.at, title: "Bug report from " + v.by, data: v });
+    for (const v of SOCIAL.admin("/reports", {}, me)[1].open) out.push({ kind: "message", id: v.id, at: v.at, title: "Message report: " + v.of, data: v });
+  }
+  return out.map((t) => ({ ...t, id: String(t.id) })).sort((x, y) => x.at - y.at);
+}
 // what a reviewer sees beside a run: would it be #1
+function lastOnline(p) {
+  let t = 0;
+  for (const d of Object.values(p.seen || {})) if (d.last > t) t = d.last;
+  for (const x of p.ips || []) if (x.last > t) t = x.last;
+  return t || p.at;
+}
 function reviewInfo(e) {
   const p = DB.players.list[e.pid];
   const first = ranked(e.board, null).filter((r) => !p || r.id !== p.id)[0];
@@ -2436,7 +2478,9 @@ function adminCmd(a, b, q, post, by) {
   }
   if (a === "/players") {
     const qq = String(q("q") || b.q || "").toLowerCase();
-    return R(200, { players: Object.values(DB.players.list).filter((p) => !qq || p.lc.includes(qq)).sort((x, y) => y.at - x.at).slice(0, 200).map((p) => ({ name: p.name, at: p.at, pass: !!(p.pass || p.adminPass), hide: !!p.hide, devices: (p.keys || []).length, role: roleOf(p), won: !!p.dashWon, locked: lockLeft(p) ? p.lock.until : 0 })) });
+    const made = {};
+    for (const m of Object.values(LAB.index().programs)) made[m.by] = (made[m.by] || 0) + 1;
+    return R(200, { players: Object.values(DB.players.list).filter((p) => !qq || p.lc.includes(qq)).sort((x, y) => y.at - x.at).slice(0, 200).map((p) => ({ name: p.name, at: p.at, last: lastOnline(p), online: !!PROFILE.online(p.id), programs: made[p.id] || 0, pass: !!(p.pass || p.adminPass), hide: !!p.hide, devices: (p.keys || []).length, role: roleOf(p), won: !!p.dashWon, locked: lockLeft(p) ? p.lock.until : 0 })) });
   }
   // the helpers: list, or appoint / remove one ({ name, on })
   if (a === "/helpers") return R(200, { helpers: Object.values(DB.players.list).filter((p) => p.helper).map((p) => ({ name: p.name, since: p.helper })) });
@@ -2505,7 +2549,9 @@ function adminCmd(a, b, q, post, by) {
       const e = DB.boards[k][p.id], B = BOARDS[k];
       if (e && B && !B.rows) scores.push({ board: k, game: B.game, what: B.what, s: e[0], at: e[1], time: !!B.time, dur: !!B.dur, wave: !!B.wave });
     }
-    return R(200, { name: p.name, email: p.email || "", at: p.at, role: roleOf(p), locked: lockLeft(p) ? p.lock.until : 0, hide: !!p.hide, won: !!p.dashWon, devices: (p.keys || []).length, ips, games, playMs: games.reduce((t, x) => t + x.ms, 0), boards: scores.length, scores, geoDb: GEO.info() });
+    const votes = LAB.votes();
+    const programs = Object.values(LAB.index().programs).filter((m) => m.by === p.id).map((m) => ({ id: m.id, title: m.title, hidden: !!(m.hidden || m.mod), votes: Object.keys(votes[m.id] || {}).length })).sort((x, y) => y.votes - x.votes).slice(0, 200);
+    return R(200, { last: lastOnline(p), online: !!PROFILE.online(p.id), programs, name: p.name, email: p.email || "", at: p.at, role: roleOf(p), locked: lockLeft(p) ? p.lock.until : 0, hide: !!p.hide, won: !!p.dashWon, devices: (p.keys || []).length, ips, games, playMs: games.reduce((t, x) => t + x.ms, 0), boards: scores.length, scores, geoDb: GEO.info() });
   }
   // the map: where the accounts are (each address's place, counted once per account), and
   // the addresses several accounts used

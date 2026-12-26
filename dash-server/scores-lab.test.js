@@ -633,6 +633,38 @@ test("reporting a comment: separate from program reports; deleting it keeps it f
   assert.strictEqual((await call("/api/me", undefined, ak)).j.player.name, "CRep_Author", "no ban");
 });
 
+test("tasks: a helper hides a reported comment, which sends it up to Digits and Kineto; Users is read only", async () => {
+  const ok = await named("Up_Owner"), ak = await named("Up_Author"), rk = await named("Up_Reporter"), hk = await named("Up_Helper");
+  Object.values(S.DB.players.list).find((x) => x.name === "Up_Helper").helper = Date.now();
+  const p = (await make(ok)).j.program;
+  const cid = (await call("/api/lab/comment", { id: p.id, text: "rude words here" }, ak)).j.comment.id;
+  await call("/api/lab/comment/report", { id: p.id, cid }, rk);
+  const tasks = async (k) => (await call("/api/admin/tasks", {}, k)).j.tasks;
+  assert.strictEqual((await call("/api/admin/tasks", {}, rk)).code, 403);
+  const t = (await tasks(hk)).find((x) => x.kind === "comment" && x.data.cid === cid);
+  assert.ok(t);
+  assert.ok(!(await tasks(hk)).some((x) => ["reset", "bug", "chat", "message"].includes(x.kind)));
+  const act = async (action, k) => call("/api/admin/lab/creport", { id: t.id, action }, k);
+  const shown = async () => (await call("/api/lab/comments?id=" + p.id)).j.comments.length;
+  assert.strictEqual((await act("hide", hk)).code, 200);
+  assert.strictEqual(await shown(), 0);
+  assert.ok(!(await tasks(hk)).some((x) => x.id === t.id), "gone from the helper's list");
+  assert.strictEqual((await act("dismiss", hk)).code, 403);
+  { const x = await call("/api/admin/tasks", {}, await kin()); assert.strictEqual(x.code, 200, JSON.stringify(x.j)); }
+  assert.ok((await tasks(await kin())).some((x) => x.id === t.id), "and in Digits and Kineto's");
+  assert.strictEqual((await act("dismiss", await kin())).code, 200);
+  assert.strictEqual(await shown(), 1, "put back");
+  assert.ok(!(await tasks(await kin())).some((x) => x.id === t.id));
+  await act("undo", await kin());
+  const u = (await call("/api/admin/player", { name: "Up_Author" }, hk)).j;
+  assert.strictEqual(u.name, "Up_Author");
+  assert.ok(!("email" in u) && !("ips" in u) && u.last > 0 && Array.isArray(u.programs));
+  assert.ok((await call("/api/admin/player", { name: "Up_Author" }, await kin())).j.email);
+  assert.strictEqual((await call("/api/admin/players", {}, hk)).code, 200);
+  assert.strictEqual((await call("/api/admin/geo", {}, hk)).code, 403);
+  assert.strictEqual((await call("/api/admin/ban", { name: "Up_Author" }, hk)).code, 403);
+});
+
 // ---------------- [2026-12-16] Tips & Thanks, Questions, replies ----------------
 test("comments: Tips & Thanks and Questions, one level of replies, replies can't be pinned", async () => {
   const ok = await named("Kind_Owner"), ak = await named("Kind_Ann");
