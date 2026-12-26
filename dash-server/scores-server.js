@@ -488,24 +488,31 @@ function over(kind, who, max, ms) {
 function tooMany(kind, who, max, ms) { const b = buckets.get(kind + "|" + netKey(who)); return !!b && now() - b.t <= ms && b.n >= max; }
 // (a count is kept for as long as its limit looks back: the day-long ones for a day)
 setInterval(() => { const t = now(); for (const [k, b] of buckets) if (t - b.t > b.ms) buckets.delete(k); }, 600000).unref();
-// [2026-12-22] new accounts: by address (a school shares one, and has made 8 in an hour and about
-// 35 in a day), and for the whole site, against bots spread over many addresses
+// [2026-12-22] new accounts. [2026-12-26] The limit is per device, since a whole school shares one
+// address. A script can make up a new device id every time, so each address still has a ceiling
+// (roomy enough for a class signing up at once), and so does the whole site
 const CAPTCHA = require("./scores-altcha");
 const CAPTCHA_ON = process.env.DK_TEST_NETS !== "1" || process.env.DK_TEST_CAPTCHA === "1";
 const notHuman = () => "Finish the \"are you human\" check, then try again. (If there's no check, reload the page.)";
-const DAY_MOST = 4;
-function tooManyNewAccounts(ip) {
-  if (ip === "127.0.0.1" || ip === "::1" || ip === "::ffff:127.0.0.1") return over("newname", ip, 500, 3600000); // (this computer: the tests)
+const DEVICE_DAY = 4, NET_MINUTE = 30, NET_HOUR = 40, NET_DAY = 60;
+const BUSY_NET = "Too many new accounts from this internet connection right now. Try again later, or write to hello@digitsandkineto.com.";
+const BUSY_DEVICE = "Too many new accounts on this device (" + DEVICE_DAY + " a day). Try again tomorrow, or write to hello@digitsandkineto.com.";
+// why a new account is turned away, or "". A request with no device id (storage off, or a script
+// leaving it out) is counted by its address, DEVICE_DAY a day
+function tooManyNewAccounts(ip, device) {
+  if (ip === "127.0.0.1" || ip === "::1" || ip === "::ffff:127.0.0.1") return over("newname", ip, 500, 3600000) ? BUSY_NET : ""; // (this computer: the tests)
   // (no exemption for a home network: only the tests, which make hundreds of accounts, switch one on)
   const home = process.env.DK_TEST_NETS === "1" && /^(10\.|192\.168\.)/.test(ip);
-  // [2026-12-25] a cooldown: three a minute, so a script can't make its whole hour's worth at once
-  if (!home && over("newnameburst", ip, 3, 60000)) return true;
-  if (over("newname", ip, 10, 3600000)) return true;
-  if (home) return false;
-  // [2026-12-26] 4 a day from one address (counted on the accounts too: a restart forgets the counter)
-  const mine = Object.values(DB.players.list).filter((p) => p.at > now() - 86400000 && p.from === netKey(ip)).length;
-  if (mine >= DAY_MOST || over("newnameday", ip, DAY_MOST, 86400000)) return true;
-  return over("newnameall", "all", 60, 3600000) || over("newnamealld", "all", 200, 86400000);
+  if (home) return over("newname", ip, 10, 3600000) ? BUSY_NET : "";
+  // (counted on the accounts too: a restart forgets the counters)
+  const today = Object.values(DB.players.list).filter((p) => p.at > now() - 86400000);
+  const net = netKey(ip), here = today.filter((p) => p.from === net);
+  // (first, so one device trying again and again doesn't use up its school's count)
+  if ((device ? today.filter((p) => p.made === device) : here.filter((p) => !p.made)).length >= DEVICE_DAY) return BUSY_DEVICE;
+  if (over("newnameburst", ip, NET_MINUTE, 60000) || over("newname", ip, NET_HOUR, 3600000) || here.length >= NET_DAY || over("newnameday", ip, NET_DAY, 86400000)) return BUSY_NET;
+  // (the counter too: an account made and deleted again still counts)
+  if (over("newnamedev", device || ip, DEVICE_DAY, 86400000)) return BUSY_DEVICE;
+  return over("newnameall", "all", 60, 3600000) || over("newnamealld", "all", 200, 86400000) ? "Too many new accounts right now. Try again later." : "";
 }
 // [2026-12-22] blocks against someone who comes back with new accounts (/block on the admin port):
 // a blocked device (browser) can look but not do anything; a blocked address can't make accounts
@@ -1495,9 +1502,10 @@ async function handle(req, res) {
     if (CAPTCHA_ON && !(await CAPTCHA.check(b.cap && b.cap.payload))) return fail(400, notHuman(), { needCaptcha: true });
     // (the name can have been taken while the check was verified)
     if (byName.has(lc)) return fail(409, "That username was just taken. Try another.");
-    if (tooManyNewAccounts(ip)) { watchHit(ip, "cap"); return fail(429, "Too many new accounts from this internet connection (4 a day). Try again tomorrow, or write to hello@digitsandkineto.com."); }
+    const busy = tooManyNewAccounts(ip, device);
+    if (busy) { watchHit(ip, "cap"); return fail(429, busy); }
     watchLast.at = 0; // (a new account: look again next time)
-    const p = { id: DB.players.next++, name, lc, keys: [], pass: await hashPass(pass), email, at: now(), from: netKey(ip), hide: false, dev: dev || "" };
+    const p = { id: DB.players.next++, name, lc, keys: [], pass: await hashPass(pass), email, at: now(), from: netKey(ip), ...(device ? { made: device } : {}), hide: false, dev: dev || "" };
     DB.players.list[p.id] = p;
     byName.set(lc, p.id);
     const key = newKey(p);

@@ -19,8 +19,8 @@ test("only confident nudity scores are turned away", () => {
   assert.ok(!T.nude(p(0, 0.6)));
 });
 
-test("a picture that can't be read is let through, and logged", async () => {
+test("a picture that can't be checked answers null (left off), and is logged", async () => {
   const said = [];
-  assert.strictEqual(await T.check(Buffer.from("not a jpeg"), (...a) => said.push(a.join(" "))), "");
+  assert.strictEqual(await T.check(Buffer.from("not a jpeg"), (...a) => said.push(a.join(" "))), null);
   assert.ok(said.length);
 });

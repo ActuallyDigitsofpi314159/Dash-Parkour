@@ -2388,24 +2388,37 @@ test("DASH holiday event: one per account, a device only until it signs in", asy
   assert.ok("holiday" in (await adm("/stats")).j);
 });
 
-test("new accounts: three a minute and 4 a day from one address, and one IPv6 /64 counts as one address", async () => {
+test("new accounts: 4 a day per device, so a class on one address can all sign up", async () => {
+  const make = (name, dev, ip) => callDev("/api/name", { name, pass: PW, mode: "create" }, dev, undefined, ip);
+  const dev = (n) => "dev_class_" + String(n).padStart(12, "0"), school = "203.0.113.9";
+  clockOn();
+  try {
+    for (let i = 0; i < 4; i++) assert.strictEqual((await make("Same_dev_" + i, dev(0), school)).code, 200);
+    const fifth = await make("Same_dev_x", dev(0), school);
+    assert.strictEqual(fifth.code, 429, "4 a day on one device");
+    assert.match(fifth.j.error, /this device/);
+    assert.strictEqual((await make("Same_dev_y", dev(0), "203.0.113.10")).code, 429, "from another address too");
+    for (let i = 1; i <= 26; i++) assert.strictEqual((await make("Pupil_" + i, dev(i), school)).code, 200, "pupil " + i);
+    assert.strictEqual((await make("Pupil_x", dev(27), school)).code, 429, "the 31st in a minute from one address");
+    skew += 61000;
+    for (let i = 28; i < 38; i++) assert.strictEqual((await make("Pupil_" + i, dev(i), school)).code, 200, "pupil " + i);
+    const full = await make("Pupil_y", dev(38), school);
+    assert.strictEqual(full.code, 429, "the 41st in an hour, however many devices it says it is");
+    assert.match(full.j.error, /internet connection/);
+    skew += 86400000 + 61000;
+    assert.strictEqual((await make("Same_dev_z", dev(0), school)).code, 200, "the next day");
+  } finally { clockOff(); }
+});
+
+test("new accounts with no device id are 4 a day from one address, and one IPv6 /64 counts as one address", async () => {
   const make = (name, ip) => call("/api/name", { name, pass: PW, mode: "create" }, undefined, ip);
   clockOn();
   try {
-    assert.strictEqual((await make("Flood_v4_0", "203.0.113.9")).code, 200);
-    assert.strictEqual((await make("Flood_v4_1", "203.0.113.9")).code, 200);
-    assert.strictEqual((await make("Flood_v4_2", "203.0.113.9")).code, 200);
-    assert.strictEqual((await make("Flood_v4_x", "203.0.113.9")).code, 429, "the fourth in a minute");
-    assert.strictEqual((await make("Other_house", "203.0.113.10")).code, 200, "someone else still can");
-    skew += 61000;
-    assert.strictEqual((await make("Flood_v4_3", "203.0.113.9")).code, 200, "the fourth today");
-    skew += 3600000;
-    assert.strictEqual((await make("Flood_v4_y", "203.0.113.9")).code, 429, "4 a day");
-    skew += 86400000;
-    assert.strictEqual((await make("Flood_v4_z", "203.0.113.9")).code, 200, "the next day");
-    assert.strictEqual((await make("Flood_v6_0", "2001:db8:5:6::1")).code, 200);
-    assert.strictEqual((await make("Flood_v6_1", "2001:db8:5:6::2")).code, 200);
-    assert.strictEqual((await make("Flood_v6_2", "2001:db8:5:6::3")).code, 200);
+    skew += 172800000; // (past the day the test above used up)
+    for (let i = 0; i < 4; i++) assert.strictEqual((await make("Flood_v4_" + i, "203.0.113.11")).code, 200);
+    assert.strictEqual((await make("Flood_v4_y", "203.0.113.11")).code, 429, "4 a day");
+    assert.strictEqual((await make("Other_house", "203.0.113.12")).code, 200, "someone else still can");
+    for (let i = 0; i < 4; i++) assert.strictEqual((await make("Flood_v6_" + i, "2001:db8:5:6::" + (i + 1))).code, 200);
     assert.strictEqual((await make("Flood_v6_x", "2001:0db8:0005:0006:ffff:1:2:3")).code, 429, "another address in the same /64");
     assert.strictEqual((await make("Next_net", "2001:db8:5:7::1")).code, 200, "the next /64 is its own");
   } finally { clockOff(); }

@@ -16,6 +16,10 @@ process.env.ADMINS_FILE = path.join(DIR, "admins.json");
 process.env.QUIET = "1";
 process.env.DK_TEST_NETS = "1"; // (10.x and 192.168.x skip some sign-up limits, in the tests only)
 process.env.PARTY_ADMIN = ""; // (no party server to kick from)
+// (test computers have no picture checker: every thumbnail passes unless a test says otherwise)
+const THUMBS = require("./scores-thumbcheck");
+let thumbSays = "";
+THUMBS.check = async () => thumbSays;
 // phone notices go to a stand-in for ntfy, to see what Digits and Kineto would get
 const http = require("http");
 const NOTES = [];
@@ -1066,6 +1070,19 @@ test("thumbnails: a JPEG of up to 250 x 250 with a save, served as an image", as
   assert.strictEqual(s2.code, 200);
   assert.ok(s2.j.program.thumb >= p.thumb);
   assert.strictEqual((await save(await named("Thumb_Other"), { id: p.id, v: 2, thumb: dataUrl(jpeg(10, 10)) })).code, 403);
+  // one that couldn't be checked is left off: the program saves, and an older thumbnail stays
+  thumbSays = null;
+  try {
+    const bare = await make(k, { thumb: dataUrl(jpeg(100, 100)) });
+    assert.strictEqual(bare.code, 200);
+    assert.ok(!bare.j.program.thumb);
+    assert.ok(!fs.existsSync(S.LAB.thumbOf(bare.j.program.id)));
+    const was = fs.readFileSync(S.LAB.thumbOf(p.id));
+    const kept = await save(k, { id: p.id, v: s2.j.program.v, title: "Renamed", thumb: dataUrl(jpeg(100, 100)) });
+    assert.strictEqual(kept.code, 200);
+    assert.strictEqual(kept.j.program.thumb, s2.j.program.thumb);
+    assert.ok(was.equals(fs.readFileSync(S.LAB.thumbOf(p.id))));
+  } finally { thumbSays = ""; }
   // gone with the program
   await call("/api/lab/delete", { id: p.id }, k);
   assert.ok(!fs.existsSync(S.LAB.thumbOf(p.id)));

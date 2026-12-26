@@ -1500,10 +1500,11 @@ function open(opts) {
       if (t.error) return fail(400, t.error);
       const cv = canvasIn(fmt, b.canvas, parent ? parent.canvas : undefined);
       if (cv.error) return fail(400, cv.error);
-      const th = thumbIn(b.thumb);
+      let th = thumbIn(b.thumb);
       if (th.error) return fail(400, th.error);
       const turned = th.buf ? await THUMBS.check(th.buf, log) : "";
       if (turned) { log("CODE LAB: thumbnail turned away, from", me.name, "-", turned); return fail(400, turned); }
+      if (turned === null) th = {}; // ([2026-12-26] not checked: no thumbnail)
       const at = now(), y = new Date(at).getFullYear();
       // (a spin-off keeps every copyright line before it, and adds its own)
       const pc = parent ? parent.copy : [];
@@ -2176,10 +2177,11 @@ function open(opts) {
       }
       const cv = canvasIn(m.format, b.canvas, m.canvas);
       if (cv.error) return fail(400, cv.error);
-      const th = thumbIn(b.thumb);
+      let th = thumbIn(b.thumb);
       if (th.error) return fail(400, th.error);
       const turned = th.buf ? await THUMBS.check(th.buf, log) : "";
       if (turned) { log("CODE LAB: thumbnail turned away, from", me.name, "-", turned); return fail(400, turned); }
+      if (turned === null) th = {}; // ([2026-12-26] not checked: the old thumbnail stays)
       if (fi && fi.size > m.size) {
         const early = dayOneProblem(fi.size, othersPart(m), id);
         if (early) return fail(403, early, { newAccount: true });

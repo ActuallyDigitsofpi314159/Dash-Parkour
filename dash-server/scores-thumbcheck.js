@@ -2,8 +2,9 @@
 // [2026-12-25] A very basic check of Code Lab thumbnails, for dumb bad actors: one that shows
 // the n-word (read with tesseract) or looks like nudity (nsfwjs) is turned away. It isn't
 // proof against anyone who tries: the thumbnail comes from the browser, and small or odd
-// lettering gets through. If the tools aren't installed or are too slow, the thumbnail is
-// let through and the log says so: publishing never stops working because of this.
+// lettering gets through. [2026-12-26] If it can't be checked (the tools aren't installed, too
+// slow, too many at once), check() answers null and the thumbnail is left off: the program is
+// still saved, so publishing never stops working because of this.
 const path = require("path");
 const crypto = require("crypto");
 const fs = require("fs");
@@ -95,19 +96,19 @@ let line = Promise.resolve(), queued = 0;
 function check(jpg, log) {
   const key = crypto.createHash("sha1").update(jpg).digest("hex");
   if (seen.has(key)) return Promise.resolve(seen.get(key));
-  if (queued >= 8) { log("CODE LAB: thumbnail not checked (too many at once)"); return Promise.resolve(""); }
+  if (queued >= 8) { log("CODE LAB: thumbnail left off, not checked (too many at once)"); return Promise.resolve(null); }
   queued++;
   const job = line.then(async () => {
     let why = "", whole = true;
     let px = null;
-    try { px = await pixels(jpg); } catch (e) { log("CODE LAB: thumbnail not checked:", e.message); return ""; }
+    try { px = await pixels(jpg); } catch (e) { log("CODE LAB: thumbnail left off, not checked:", e.message); return null; }
     try { if (await reads(px)) why = SAYS.words; } catch (e) { whole = false; log("CODE LAB: thumbnail words not checked:", e.message); }
     if (!why) try { if (nude(await scores(px, 30000))) why = SAYS.nudity; } catch (e) { whole = false; log("CODE LAB: thumbnail picture not checked:", e.message); }
     if (why || whole) { seen.set(key, why); if (seen.size > 500) seen.delete(seen.keys().next().value); }
-    return why;
+    return why || (whole ? "" : null);
   }).finally(() => { queued--; });
   line = job.catch(() => {});
-  return job.catch(() => "");
+  return job.catch(() => null);
 }
 // load the model before the first thumbnail needs it
 const warm = () => { try { worker(); } catch (e) {} };
