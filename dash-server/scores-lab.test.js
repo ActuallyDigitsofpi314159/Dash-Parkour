@@ -1961,3 +1961,135 @@ test("media: uploads wait for a moderator; only known types; the owner deletes; 
   assert.strictEqual((await call("/api/lab/media/delete", { mid: a.j.file.mid }, u)).code, 200);
   assert.strictEqual((await fetch(pub)).status, 404);
 });
+
+// ---------------- [2026-12-25] "fonts" in titles, and strikes ----------------
+test("titles in look-alike \"fonts\" are filtered; letters the filter can't read make an automatic report", async () => {
+  const k = await named("Font_Maker");
+  const rot = (x) => x.replace(/[a-z]/g, (c) => String.fromCharCode(((c.charCodeAt(0) - 97 + 13) % 26) + 97));
+  const bold = (x) => Array.from(x).map((c) => String.fromCodePoint(0x1d41a + c.charCodeAt(0) - 97)).join("");
+  const bad = bold(rot("shpx")); // (a word on the list, in bold "font")
+  const p = (await make(k, { title: "My " + bad + " game", description: Array.from(rot("fuvg")).map((c) => String.fromCharCode(0xff41 + c.charCodeAt(0) - 97)).join("") })).j.program;
+  assert.ok(!p.title.includes(bad) && p.title.includes("#"), "hidden: " + p.title);
+  assert.ok(p.description.includes("#"), "the description too: " + p.description);
+  const idx = S.LAB.index().programs[p.id];
+  assert.ok(idx.raw && idx.raw.title.includes(bad), "as typed, for moderators");
+  assert.ok(!(await call("/api/admin/lab/reports", {}, await kin())).j.programs.some((x) => x.pid === p.id), "readable letters: no report");
+  // look-alikes from another alphabet: shown as typed, and a moderator is asked to look
+  NOTES.length = 0;
+  const q = (await make(k, { title: "ᏟᎻᎬᎡᎾᏦᎬᎬ" })).j.program;
+  assert.strictEqual(q.title, "ᏟᎻᎬᎡᎾᏦᎬᎬ");
+  let rs = (await call("/api/admin/lab/reports", {}, await kin())).j.programs.filter((x) => x.pid === q.id);
+  assert.strictEqual(rs.length, 1);
+  assert.strictEqual(rs[0].reasonText, "Unusual letters (automatic)");
+  assert.strictEqual(rs[0].by, "Code Lab");
+  assert.ok(rs[0].auto && rs[0].state === "open");
+  await new Promise((done) => setTimeout(done, 150));
+  assert.ok(NOTES.some((x) => /Unusual letters/.test(x.title) && /labreport=/.test(x.click)), "a phone notice");
+  // one open at a time; a save that doesn't change the title adds none
+  await save(k, { id: q.id, v: 1, title: "ᏟᎻᎬᎡᎾ" });
+  await save(k, { id: q.id, v: 2, files: { js: "rect(1, 1, 5, 5);\n" } });
+  rs = (await call("/api/admin/lab/reports", {}, await kin())).j.programs.filter((x) => x.pid === q.id);
+  assert.strictEqual(rs.length, 1);
+  // the snapshot opens like a person's report
+  assert.ok((await call("/api/admin/lab/snapshot", { id: rs[0].id }, await kin())).j.files);
+  // Russian and Greek titles are fine; a word mixing them with English letters is flagged
+  const ru = (await make(k, { title: "Игра про кота" })).j.program, mix = (await make(k, { title: "hеllo wоrld" })).j.program;
+  const all = (await call("/api/admin/lab/reports", {}, await kin())).j.programs;
+  assert.ok(!all.some((x) => x.pid === ru.id));
+  assert.ok(all.some((x) => x.pid === mix.id && x.reason === "letters"));
+});
+
+test("strikes: 3 programs hidden by moderators, and for 2 weeks new programs and changes wait for a check", async () => {
+  const k = await kin(), ak = await named("Strike_Author"), other = await named("Strike_Other"), hk = await named("Strike_Helper");
+  assert.strictEqual((await call("/api/admin/helper", { name: "Strike_Helper", on: true }, k)).code, 200);
+  // (its limit on new programs lifted: the test makes 9, and earlier tests' 429s can lower the limits for a minute)
+  assert.strictEqual((await call("/api/admin/lab/unlimited", { name: "Strike_Author", on: true }, k)).code, 200);
+  let aidS = 0;
+  const make = async (key, extra) => {
+    if (aidS) S.LAB.bots.clear(aidS);
+    const r = await call("/api/lab/create", { format: "pjs", title: "My program", description: "", files: { js: "rect(10, 10, 50, 50);\n" }, ...extra }, key);
+    if (!aidS && r.j.program) aidS = r.j.program.author.id;
+    return r;
+  };
+  const hideByReport = async (pid, action) => {
+    await call("/api/lab/report", { id: pid, reason: "inappropriate" }, other);
+    const r = (await call("/api/admin/lab/reports", {}, k)).j.programs.find((x) => x.pid === pid && x.state === "open");
+    const d = await call("/api/admin/lab/report", { id: r.id, action: action || "hide", why: "test" }, k);
+    assert.strictEqual(d.code, 200, JSON.stringify(d.j));
+  };
+  const progs = [];
+  for (let i = 0; i < 3; i++) progs.push((await make(ak, { title: "Strike " + i })).j.program);
+  await hideByReport(progs[0].id); await hideByReport(progs[1].id);
+  // 2 strikes: still as usual
+  const fine = (await make(ak, { title: "Two strikes" })).j.program;
+  assert.ok(!fine.waiting && !fine.hidden);
+  await hideByReport(progs[2].id, "delete"); // (a delete counts too)
+  const notes = (await call("/api/lab/notes", undefined, ak)).j.notes;
+  assert.ok(notes.some((x) => /next 14 days/.test(x.text) && /3 of your programs/.test(x.text)), "told about the hold");
+  // a new program waits: its owner sees it, nobody else does
+  NOTES.length = 0;
+  const w = (await make(ak, { title: "Waiting one", thumb: undefined })).j.program;
+  assert.strictEqual(w.waiting, true);
+  assert.strictEqual(w.hidden, true);
+  assert.strictEqual((await get(w.id, ak)).code, 200, "its owner opens it");
+  const g = await get(w.id, other);
+  assert.strictEqual(g.code, 403);
+  assert.strictEqual(g.j.waiting, true);
+  assert.strictEqual((await get(w.id)).code, 403, "signed out neither");
+  assert.strictEqual((await get(w.id, hk)).code, 200, "a helper opens it (to check it)");
+  assert.strictEqual(ids(await whole("/api/lab/list?sort=recent"), [w.id]).length, 0, "not in the lists");
+  const aid = w.author.id;
+  assert.ok(!(await call("/api/lab/by?id=" + aid, undefined, other)).j.programs.some((x) => x.id === w.id), "not on their profile for others");
+  assert.ok((await call("/api/lab/by?id=" + aid, undefined, ak)).j.programs.some((x) => x.id === w.id && x.waiting), "on their own, marked");
+  assert.strictEqual((await call("/api/lab/pins", { pins: [w.id] }, ak)).code, 400, "can't pin it yet");
+  await new Promise((done) => setTimeout(done, 150));
+  assert.ok(NOTES.some((x) => /waits for a check/.test(x.title) && /labwaiting=/.test(x.click)), "a phone notice");
+  // the admin page's queue: helpers can see and decide it
+  let q = await call("/api/admin/lab/waiting", {}, hk);
+  assert.strictEqual(q.code, 200, JSON.stringify(q.j));
+  const e = q.j.waiting.find((x) => x.id === w.id);
+  assert.ok(e && e.strikes.length === 3 && e.heldUntil > Date.now() + 13 * 86400000);
+  assert.strictEqual((await call("/api/admin/lab/waiting", {}, other)).code, 403);
+  assert.strictEqual((await call("/api/admin/lab/wait", { id: w.id, action: "approve" }, hk)).code, 200);
+  assert.strictEqual((await get(w.id, other)).code, 200, "approved: anyone opens it");
+  assert.strictEqual(ids(await whole("/api/lab/list?sort=recent"), [w.id]).length, 1, "and it's in the lists");
+  assert.ok((await call("/api/lab/notes", undefined, ak)).j.notes.some((x) => /was checked/.test(x.text)));
+  // a change while on hold waits again; a save that changes nothing doesn't
+  const v1 = (await get(w.id, ak)).j.program.v;
+  assert.strictEqual((await save(ak, { id: w.id, v: v1 })).j.program.waiting, undefined, "nothing changed");
+  const s2 = await save(ak, { id: w.id, v: v1, files: { js: "text('new', 9, 9);\n" } });
+  assert.strictEqual(s2.j.program.waiting, true, "a change waits");
+  assert.strictEqual((await get(w.id, other)).code, 403);
+  // hidden from the queue: a strike (4), with Undo back to waiting (and the strike taken back)
+  assert.strictEqual((await call("/api/admin/lab/wait", { id: w.id, action: "hide", why: "test" }, hk)).code, 200);
+  assert.strictEqual((await get(w.id, ak)).j.program.modHidden, true);
+  q = await call("/api/admin/lab/waiting", {}, k);
+  assert.ok(q.j.decided.some((x) => x.id === w.id && x.checked.ok === false && x.strikes.length === 4));
+  assert.strictEqual((await call("/api/admin/lab/wait", { id: w.id, action: "undo" }, hk)).code, 200);
+  q = await call("/api/admin/lab/waiting", {}, k);
+  assert.ok(q.j.waiting.some((x) => x.id === w.id && x.strikes.length === 3));
+  assert.ok(!(await get(w.id, ak)).j.program.modHidden);
+  // the owner shows a hidden program while on hold: it waits too
+  const hid = S.LAB.index().programs[fine.id];
+  assert.strictEqual((await call("/api/lab/hide", { id: fine.id, hidden: true }, ak)).code, 200);
+  assert.strictEqual((await call("/api/lab/hide", { id: fine.id, hidden: false }, ak)).j.program.waiting, true);
+  assert.ok(hid);
+  // a hide undone (Unhide) takes its strike back: 2 left, so no more hold
+  assert.strictEqual((await call("/api/admin/lab/unhide", { id: progs[0].id }, k)).code, 200);
+  const free = (await make(ak, { title: "After the undo" })).j.program;
+  assert.ok(!free.waiting, "2 strikes: as usual again");
+  assert.strictEqual((await call("/api/admin/lab/wait", { id: w.id, action: "approve" }, k)).code, 200, "programs already waiting still wait for a check");
+  // the hold ends 14 days after the latest strike
+  await hideByReport(progs[0].id);
+  assert.ok((await make(ak, { title: "Held again" })).j.program.waiting);
+  const st = S.LAB.index().strikes[aid];
+  for (const x of st) x.at -= 15 * 86400000;
+  const ho = await make(ak, { title: "Hold over" }); assert.ok(ho.j.program, JSON.stringify(ho)); assert.ok(!ho.j.program.waiting, "15 days later");
+  for (const x of st) x.at += 15 * 86400000;
+  // Digits and Kineto clear someone's strikes; a helper can't
+  assert.strictEqual((await call("/api/admin/lab/strikes", { id: aid, clear: true }, hk)).code, 403);
+  const c = await call("/api/admin/lab/strikes", { id: aid, clear: true }, k);
+  assert.strictEqual(c.code, 200);
+  assert.strictEqual(c.j.strikes.length, 0);
+  assert.ok(!(await make(ak, { title: "Cleared" })).j.program.waiting);
+});

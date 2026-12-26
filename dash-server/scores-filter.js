@@ -85,18 +85,83 @@ function joinedOf(P) {
   }
   return { s, map };
 }
-// the bad words as ### (txtBuiltin in dk-multiplayer.js)
+// [2026-12-25] "Fonts": letters typed as look-alike characters (\ud835\udc1b\ud835\udc28\ud835\udc25\ud835\udc1d, \ud835\udcfc\ud835\udcec\ud835\udcfb\ud835\udcf2\ud835\udcf9\ud835\udcfd, \uff57\uff49\uff44\uff45, \u24d2\u24d8\u24e1\u24d2\u24db\u24d4\u24d3, s\u1d0d\u1d00\u029f\u029f \u1d04\u1d00\u1d18s,
+// \ud83c\uddeb\ud83c\uddf1\ud83c\udde6\ud83c\uddec letters, s\u0336t\u0336r\u0336u\u0336c\u0336k\u0336 letters, upside-down text...) got past the checks below, which only knew plain
+// letters. Now each character is first turned into the plain letters it stands for (foldChar), the
+// checks run on that, and what they find is hidden in the text as typed (each of its characters as #,
+// one # per UTF-16 unit, so the text keeps its length). Upside-down text is also read turned round.
+// (The same as txtFold in dk-multiplayer.js: change both together.)
+const SMALL_CAPS = { "\u1d00": "a", "\u0299": "b", "\u1d04": "c", "\u1d05": "d", "\u1d07": "e", "\ua730": "f", "\u0262": "g", "\u029c": "h", "\u026a": "i", "\u1d0a": "j", "\u1d0b": "k", "\u029f": "l", "\u1d0d": "m", "\u0274": "n", "\u1d0f": "o", "\u1d18": "p", "\u01eb": "q", "\u0280": "r", "\ua731": "s", "\u1d1b": "t", "\u1d1c": "u", "\u1d20": "v", "\u1d21": "w", "\u028f": "y", "\u1d22": "z" };
+// upside-down letters, and (read turned round) the plain letters that are another one upside down
+const FLIP = { "\u0250": "a", "\u0254": "c", "\u01dd": "e", "\u025f": "f", "\u0183": "g", "\u1d77": "g", "\u0265": "h", "\u0131": "i", "\u1d09": "i", "\u027e": "j", "\u029e": "k", "\u05df": "l", "\u026f": "m", "\u0279": "r", "\u0287": "t", "\u028c": "v", "\u028d": "w", "\u028e": "y" };
+const FLIP_PLAIN = { b: "q", q: "b", d: "p", p: "d", n: "u", u: "n" };
+const INVISIBLE = /^[\u00ad\u034f\u115f\u1160\u17b4\u17b5\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\u3164\ufeff\uffa0]$/;
+const MARKS = /\p{M}+/gu;
+function foldChar(ch) {
+  if (ch < "\u0080") return ch;
+  const cp = ch.codePointAt(0);
+  if (cp >= 0x1f1e6 && cp <= 0x1f1ff) return String.fromCharCode(97 + cp - 0x1f1e6); // \ud83c\udde6 (flag letters)
+  if (cp >= 0x1f150 && cp <= 0x1f169) return String.fromCharCode(97 + cp - 0x1f150); // \ud83c\udd50
+  if (cp >= 0x1f170 && cp <= 0x1f189) return String.fromCharCode(97 + cp - 0x1f170); // \ud83c\udd70
+  if (INVISIBLE.test(ch)) return "";
+  const low = ch.toLowerCase();
+  if (SMALL_CAPS[low]) return SMALL_CAPS[low];
+  // NFKD: \ud835\udc1b -> b, \uff57 -> w, \u24d2 -> c, \u00e9 -> e + its accent; then the accents and other marks go
+  return low.normalize("NFKD").replace(MARKS, "");
+}
+// the text as plain letters: text, and owner[j] = which character (of chars) text[j] came from
+function foldRun(chars, order, turn) {
+  let text = "";
+  const owner = [];
+  for (const k of order) {
+    let ch = chars[k];
+    if (turn) { const low = ch.toLowerCase(); ch = FLIP[low] || FLIP_PLAIN[low] || ch; }
+    const f = foldChar(ch);
+    for (let q = 0; q < f.length; q++) { text += f.charAt(q); owner.push(k); }
+  }
+  return { text, owner };
+}
+// the bad words as ###, in any of those fonts
+function words(s) {
+  s = String(s == null ? "" : s);
+  if (!s) return s;
+  const chars = Array.from(s); // (whole characters: \ud835\udc1b is two UTF-16 units)
+  const hit = new Array(chars.length).fill(false);
+  const mark = (R) => {
+    const r = wordsPlain(R.text);
+    for (let j = 0; j < r.length; j++) if (r.charAt(j) === "#" && R.text.charAt(j) !== "#") hit[R.owner[j]] = true;
+  };
+  const order = chars.map((c, k) => k);
+  mark(foldRun(chars, order, false));
+  if (chars.some((c) => FLIP[c.toLowerCase()])) mark(foldRun(chars, order.slice().reverse(), true));
+  if (!hit.includes(true)) return s;
+  return chars.map((c, k) => (hit[k] && /\S/.test(c) ? "#".repeat(c.length) : c)).join("");
+}
+// [2026-12-25] letters the checks above still can't read: look-alikes from other alphabets (\u13df\u13bb\u13ac\u13a1\u13be\u13e6\u13ac\u13ac, \u13de, \ua4ee...)
+// or a word mixing English letters with Russian or Greek ones. Not hidden: a moderator is asked to look.
+const ODD = /[\u0250-\u02af\u02b0-\u02ff\u1d00-\u1dbf\u13a0-\u13ff\uab70-\uabbf\u1400-\u167f\u16a0-\u16ff\u2c60-\u2c7f\ua4d0-\ua4ff\ua720-\ua7ff\uab30-\uab6f\u{10780}-\u{107bf}\u{1df00}-\u{1dfff}]/u;
+function oddLetters(s) {
+  s = String(s == null ? "" : s);
+  if (!s || /^[\x00-\x7f]*$/.test(s)) return false;
+  const chars = Array.from(s);
+  const R = foldRun(chars, chars.map((c, k) => k), false);
+  const left = Array.from(R.text).filter((c) => !FLIP[c]).join(""); // (upside-down text is read: see words)
+  if (ODD.test(left)) return true;
+  return left.split(/[^\p{L}]+/u).some((w) => w.length >= 3 && /[a-z]/i.test(w) && /[\u0370-\u03ff\u0400-\u052f]/.test(w));
+}
+
+// the bad words as ### in plain letters (txtBuiltin in dk-multiplayer.js)
 // [2026-12-19] "he'll" is "hell" with the apostrophe taken out (that's how "f.u.c.k" is caught), and it hashed the
 // "he'll" in "he'll be there" (and the word after it, as "hell a" is "hella"). A contraction is put aside as plain
 // letters while the rest is checked, and put back after.
 const CONTRACTION = /\bhe['\u2019]ll\b/gi;
-function words(s) {
+function wordsPlain(s) {
   s = String(s == null ? "" : s);
   const mask = [];
   CONTRACTION.lastIndex = 0;
   const t = s.replace(CONTRACTION, (m, at) => { mask.push([at, m.length]); return "z".repeat(m.length); });
   if (mask.length) {
-    const r = words(t).split("");
+    const r = wordsPlain(t).split("");
     for (const [at, n] of mask) for (let j = at; j < at + n; j++) r[j] = s.charAt(j);
     return r.join("");
   }
@@ -176,7 +241,19 @@ function clean(s, mention) {
   let r = String(s == null ? "" : s);
   try { r = words(r); } catch (e) {}
   try { r = hidePrivate(r, mention); } catch (e) {}
+  try { r = privateInFonts(r, mention); } catch (e) {}
   return r;
 }
+// [2026-12-25] links and personal info typed in those fonts too (a full-width www..., a bold "discord", full-width phone numbers)
+function privateInFonts(s, mention) {
+  if (/^[\x00-\x7f]*$/.test(s)) return s;
+  const chars = Array.from(s);
+  const R = foldRun(chars, chars.map((c, k) => k), false);
+  const r = hidePrivate(R.text, mention);
+  if (r === R.text) return s;
+  const hit = new Array(chars.length).fill(false);
+  for (let j = 0; j < r.length; j++) if (r.charAt(j) === "#" && R.text.charAt(j) !== "#") hit[R.owner[j]] = true;
+  return chars.map((c, k) => (hit[k] && /\S/.test(c) ? "#".repeat(c.length) : c)).join("");
+}
 
-module.exports = { clean, words, hidePrivate };
+module.exports = { clean, words, hidePrivate, oddLetters };
