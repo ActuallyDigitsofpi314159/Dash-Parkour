@@ -1338,7 +1338,7 @@ async function handle(req, res) {
     if (!me) return fail(401, "Set a name first.");
     if (over("saveget", "p" + me.id, 60, 60000)) return fail(429, "Too fast.");
     const s = DB.saves[me.id] && DB.saves[me.id][game];
-    return ok({ data: s && s.d ? s.d : null, v: s ? s.v : 0, ep: s ? s.ep || 0 : 0 });
+    return ok({ data: s && s.d ? s.d : null, v: s ? s.v : 0, ep: s ? s.ep || 0 : 0, ...(me.grant && game.startsWith("dash-parkour") ? { grant: me.grant } : {}) });
   }
   if (req.method === "GET" && p0.startsWith("/api/dash/rec/")) {
     if (over("drecget", ip, 120, 60000) && !roleOf(me)) return fail(429, "Too many requests. Slow down a little.");
@@ -2159,6 +2159,12 @@ async function staffTasks(me, role) {
     for (const v of SOCIAL.admin("/reports", {}, me)[1].open) out.push({ kind: "message", id: v.id, at: v.at, title: "Message report: " + v.of, data: v });
   }
   return out.map((t) => ({ ...t, id: String(t.id) })).sort((x, y) => (RANK[x.kind] || 9) - (RANK[y.kind] || 9) || x.at - y.at);
+}
+// [2026-12-26] Gautham_regional's bug report: every level's time beaten, no Parkour Master. Digits: give it.
+for (const p of Object.values(DB.players.list)) if (p.lc === "gautham_regional" && !p.grant) {
+  p.grant = ["parkourMaster"];
+  p.got = [...new Set([...(p.got || []), "parkourMaster"])];
+  save("players");
 }
 // [2026-12-26] the honeypot's catches and the suspicious-address warnings (scores-watch.js)
 const WATCH = require("./scores-watch");
