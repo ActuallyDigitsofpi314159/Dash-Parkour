@@ -1643,6 +1643,19 @@ test("public contests: anyone posts one, a moderator approves it, sign-ups notif
   assert.strictEqual(v.phase, "finished");
   assert.strictEqual(v.winners[0], bp.id);
   assert.strictEqual((await call("/api/lab/contest/enter", { id: cid, pid: theirs.id, team: "Reds" }, b2)).code, 403, "closed");
+  // [2026-12-26] the list carries what the Contests page's cards show: the attached program, followers, the winner, when it ended
+  let row = (await call("/api/lab/contests", undefined, a)).j.contests.find((x) => x.id === cid);
+  assert.strictEqual(row.program.id, mine.id);
+  assert.ok(row.followers >= 2, "entrants follow it");
+  assert.strictEqual(row.winner.id, bp.id);
+  assert.strictEqual(row.winner.title, "B entry");
+  assert.ok(row.ended > 0, "when it ended");
+  assert.strictEqual(row.programs, undefined, "no full program list in the list");
+  await call("/api/lab/contest/finish", { id: cid, on: false }, mk);
+  row = (await call("/api/lab/contests", undefined, a)).j.contests.find((x) => x.id === cid);
+  assert.strictEqual(row.winner, undefined, "not over: no winner card");
+  assert.strictEqual(row.ended, undefined);
+  await call("/api/lab/contest/finish", { id: cid }, mk);
   // changing the words of a public contest sends it back to a moderator
   assert.strictEqual((await call("/api/lab/contest/edit", { id: cid, title: "Pixel Pros 2" }, mk)).j.contest.status, "pending");
   assert.strictEqual((await call("/api/lab/contests", undefined, a)).j.contests.some((x) => x.id === cid), false);

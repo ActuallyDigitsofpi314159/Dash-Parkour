@@ -470,6 +470,18 @@ function open(opts) {
       if (full) out.people = up.map((x) => ({ id: x, name: nameOf(x) }));
     }
     if (!full && k.done) out.podium = (k.winners || []).filter((pid) => live.some((e) => e.pid === pid)).slice(0, 3).map((pid) => ({ title: I.programs[pid].title, author: who(I.programs[pid].by, nameOf, I.programs[pid].name) }));
+    // [2026-12-26] the Contests page's cards: the attached program's picture, how many follow it,
+    // and (once it's over) the winner and when it ended, so the list needs no call per contest
+    if (!full) {
+      const ap = k.program && I.programs[k.program];
+      if (ap && listed(ap, nameOf)) out.program = card(ap, nameOf);
+      out.followers = followers(k).length;
+      if (k.done) {
+        const w = (k.winners || []).find((pid) => live.some((e) => e.pid === pid));
+        if (w) out.winner = card(I.programs[w], nameOf);
+        out.ended = k.doneAt || k.ends || k.at;
+      }
+    }
     if (full) {
       out.updates = (k.updates || []).slice().reverse().map((u) => ({ id: u.id, text: u.x, at: u.at }));
       out.followers = followers(k).length;
@@ -1716,6 +1728,8 @@ function open(opts) {
       // it's over (or not): { id, on }. The top three scores win if nobody was picked.
       if (c === "/contest/finish") {
         const next = { ...k, done: b.on === undefined ? true : !!b.on };
+        // when it ended, for the Contests page's Past list (newest first); kept if it's finished again
+        if (next.done && !k.done) next.doneAt = now(); else if (!next.done) delete next.doneAt;
         if (next.done && !(k.winners || []).length && k.fmt !== "bracket") next.winners = k.entries.filter((e) => typeof e.score === "number" && I.programs[e.pid]).sort((a, z) => z.score - a.score).slice(0, 3).map((e) => e.pid);
         K[k.id] = next;
         saveK();
