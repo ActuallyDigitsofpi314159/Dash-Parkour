@@ -1285,7 +1285,7 @@ async function handle(req, res) {
   if (p0.startsWith(PREFIX + "/")) p0 = p0.slice(PREFIX.length);
   const ip = clientIp(req);
   if (req.method === "OPTIONS") return send(res, 204, null, origin);
-  if (over("req", ip, 1000, 10000)) return fail(429, "Too many requests. Slow down a little.");
+  if (over("req", ip, 1000, 10000) && !roleOf(playerFor(req))) return fail(429, "Too many requests. Slow down a little.");
 
   if (req.method === "GET" && p0 === "/api/health") return ok({ ok: true, what: "D&K scores", players: Object.keys(DB.players.list).length, runs: runs.size + mazeRuns.size + timedRuns.size });
 
@@ -1328,7 +1328,7 @@ async function handle(req, res) {
     return ok(CAPTCHA.make());
   }
   if (req.method === "GET" && p0 === "/api/find") {
-    if (over("find", ip, 40, 10000)) return fail(429, "Too many searches. Slow down a little.");
+    if (over("find", ip, 40, 10000) && !roleOf(me)) return fail(429, "Too many searches. Slow down a little.");
     return ok(findPlayers(String(url.searchParams.get("q") || "")));
   }
   // ---- a player's saved progress for a game (the same on all their devices) ----
@@ -1341,7 +1341,7 @@ async function handle(req, res) {
     return ok({ data: s && s.d ? s.d : null, v: s ? s.v : 0, ep: s ? s.ep || 0 : 0 });
   }
   if (req.method === "GET" && p0.startsWith("/api/dash/rec/")) {
-    if (over("drecget", ip, 120, 60000)) return fail(429, "Too many requests. Slow down a little.");
+    if (over("drecget", ip, 120, 60000) && !roleOf(me)) return fail(429, "Too many requests. Slow down a little.");
     const e = DB.review.list[p0.slice(14)];
     if (!e || !e.pid) return fail(404, "That run has been dealt with already (or is too old).", { gone: true });
     return ok(reviewView(e));
@@ -1351,7 +1351,7 @@ async function handle(req, res) {
   if (p0.startsWith("/api/lab/")) return LAB.handle(req, res, url, p0, { me, shut: (id) => { const p = DB.players.list[id]; return p ? PROFILE.shut(p, me) : ""; }, role: roleOf(me), ip, ok, fail, over, nameOf: (id) => (DB.players.list[id] || {}).name || "", people: (q, n) => { const out = []; for (const x of Object.values(DB.players.list)) { if (x.lc && x.lc.startsWith(q)) out.push(x); } for (const x of Object.values(DB.players.list)) { if (out.length >= 40) break; if (x.lc && !x.lc.startsWith(q) && x.lc.includes(q)) out.push(x); } return out.slice(0, n).map((x) => x.id); }, hasName: (n) => { const lc = String(n).toLowerCase(); return Object.values(DB.players.list).some((x) => x.lc === lc); } });
   // [2026-12-21] someone's account profile (public; what shows is decided in scores-profile.js)
   if (req.method === "GET" && p0 === "/api/profile") {
-    if (over("profile", ip, 120, 60000)) return fail(429, "Too many requests. Slow down a little.");
+    if (over("profile", ip, 120, 60000) && !roleOf(me)) return fail(429, "Too many requests. Slow down a little.");
     const [code, obj] = PROFILE.view(url.searchParams.get("name"), me);
     return code === 200 ? ok(obj) : fail(code, obj.error);
   }
@@ -2139,6 +2139,8 @@ function helperView(c, o) {
 }
 // [2026-12-26] the tasks waiting for a staff member: helpers get the runs (not their own) and Code
 // Lab's queues; Digits and Kineto also get password resets and the chat, message and bug reports
+// the order of the cards: reports about people first, documentation last; oldest first within each
+const RANK = { message: 1, chat: 1, comment: 1, program: 1, subpost: 1, watch: 2, reset: 3, avatar: 4, asset: 4, bug: 5, contest: 6, run: 7, doc: 8 };
 async function staffTasks(me, role) {
   const nameOf = (id) => (DB.players.list[id] || {}).name || "";
   const out = [];
@@ -2156,7 +2158,7 @@ async function staffTasks(me, role) {
     for (const v of cmd("/bugs").bugs) if (v.state === "open") out.push({ kind: "bug", id: v.id, at: v.at, title: "Bug report from " + v.by, data: v });
     for (const v of SOCIAL.admin("/reports", {}, me)[1].open) out.push({ kind: "message", id: v.id, at: v.at, title: "Message report: " + v.of, data: v });
   }
-  return out.map((t) => ({ ...t, id: String(t.id) })).sort((x, y) => x.at - y.at);
+  return out.map((t) => ({ ...t, id: String(t.id) })).sort((x, y) => (RANK[x.kind] || 9) - (RANK[y.kind] || 9) || x.at - y.at);
 }
 // [2026-12-26] the honeypot's catches and the suspicious-address warnings (scores-watch.js)
 const WATCH = require("./scores-watch");
@@ -2187,7 +2189,7 @@ function watchTell() {
     watch.told[w.id] = w.marks;
     changed = true;
     const names = w.accounts.slice(0, 4).map((a) => a.name).join(", ") || "no accounts yet";
-    notifySend("Suspicious accounts", names + ": " + w.why[0], SITE.replace(/\/$/, "") + "/test/admin/?task=watch:" + w.id, "warning");
+    notifySend("Suspicious accounts", names + ": " + w.why[0], SITE.replace(/\/$/, "") + "/admin/?task=watch:" + w.id, "warning");
   }
   if (changed) watchSave();
 }

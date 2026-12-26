@@ -169,7 +169,7 @@ function open(o) {
     const NOBODY = "There's no account with that username.";
 
     if (method === "GET") {
-      if (over("socialget", who, 240, 60000)) return fail(429, "Too many requests. Slow down a little.");
+      if (over("socialget", who, 240, 60000) && !roleOf(me.id)) return fail(429, "Too many requests. Slow down a little.");
       if (c === "/me") return R(200, mine(me));
       if (c === "/poll") return R(200, news(me));
       if (c === "/unread") { fixUnread(me.id); return R(200, { unread: unreadCount(peek(me.id)), waiting: peek(me.id).in.filter((id) => nameOf(id)).length }); }

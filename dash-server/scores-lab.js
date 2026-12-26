@@ -80,7 +80,7 @@ const ACCOUNT_MAX = 50 * 1024 * 1024; // each account's programs together, as st
 // are in memory, like the rest of the server's, and start again when it restarts)
 const LIMITS = {
   createHour: 10, createDay: 30, saveHour: 60, hideHour: 60, deleteHour: 30, voteHour: 120,
-  comment10: 10, commentDay: 100, commentEditHour: 30, commentVoteHour: 120, pinHour: 60,
+  comment10: 30, commentDay: 300, commentEditHour: 30, commentVoteHour: 120, pinHour: 60,
   reportHour: 5, reportHourStaff: 20, contestDay: 20, contestHour: 30,
   profileHour: 20, subPostHour: 30, subNewDay: 10, subscribeHour: 60, avatarDay: 6,
   inviteHour: 20, liveOpMinute: 1200, liveCursorMinute: 900
@@ -90,7 +90,7 @@ const COLLAB_MAX = 5, LIVE_LOG = 400, LIVE_WAIT = 25000, LIVE_AWAY = 45000, LIVE
 // [2026-12-17] Against bots: one address can make many accounts (sign-ups are limited per
 // address, 60 an hour), so the limits above (per account) are also kept per address, higher,
 // as a school's or a family's people share one. Staff aren't limited by these.
-const IP_LIMITS = { createHour: 40, saveHour: 600, comment10: 60, commentDay: 600, voteHour: 600, commentVoteHour: 600, profileHour: 60, subPostHour: 60 };
+const IP_LIMITS = { createHour: 40, saveHour: 600, comment10: 150, commentDay: 1500, voteHour: 600, commentVoteHour: 600, profileHour: 60, subPostHour: 60 };
 // A new account (its first NEW_DAYS days) gets less: NEW_CREATE_DAY programs a day and
 // NEW_ACCOUNT_MAX of space, so a pile of new accounts can't fill the disk.
 const NEW_DAYS = 7, NEW_CREATE_DAY = 10, NEW_ACCOUNT_MAX = 5 * 1024 * 1024;
@@ -1196,7 +1196,7 @@ function open(opts) {
     }
     if (req.method === "GET") {
       // ([2026-12-17] live editing has its own limit, per account: a class at one address edits together)
-      if (c !== "/live" && over("labget", ctx.ip, 600, 60000)) return fail(429, "Too many requests. Slow down a little.");
+      if (c !== "/live" && over("labget", ctx.ip, 600, 60000) && ctx.role !== "dev" && ctx.role !== "helper") return fail(429, "Too many requests. Slow down a little.");
       const id = String(url.searchParams.get("id") || "");
       // ---- what the website needs to know: the formats, the limits, the report reasons ----
       if (c === "/config") return ok({ formats: FORMAT_NAMES, max: SRC_MAX, titleMax: TITLE_MAX, descMax: DESC_MAX, commentMax: COMMENT_MAX, reasons: REPORT_REASONS, media: true, ...(me ? { me: { id: me.id, name: me.name, ...(P[me.id] && P[me.id].display ? { display: String(P[me.id].display).replace(BIDI, "") } : {}), ...(P[me.id] && P[me.id].av ? { av: P[me.id].av } : {}) } } : {}) });
@@ -1954,7 +1954,7 @@ function open(opts) {
     if (c === "/comment") {
       const C = cfOf(id);
       if (C.lock) return fail(403, "Comments on this program are locked.", { locked: true });
-      if (over("labc10", pkey, LIMITS.comment10, 600000) || over("labcday", pkey, LIMITS.commentDay, 86400000) || ipOver("labc10ip", IP_LIMITS.comment10, 600000) || ipOver("labcdayip", IP_LIMITS.commentDay, 86400000)) return fail(429, "That's a lot of comments. Wait a while.");
+      if (ctx.role !== "dev" && ctx.role !== "helper" && (over("labc10", pkey, LIMITS.comment10, 600000) || over("labcday", pkey, LIMITS.commentDay, 86400000) || ipOver("labc10ip", IP_LIMITS.comment10, 600000) || ipOver("labcdayip", IP_LIMITS.commentDay, 86400000))) return fail(429, "That's a lot of comments. Wait a while.");
       if (!roomLeft()) return fail(507, FULL_TEXT, { noRoom: true });
       const ci = commentIn(b.text);
       if (ci.error) return fail(400, ci.error);

@@ -1409,11 +1409,12 @@ test("against bots: a new account makes 10 programs a day with 5 MB; one address
   const pid = (await make(owner)).j.program.id;
   const ip = "10.77.1.1";
   let blocked = 0;
-  for (let a = 0; a < 7; a++) {
+  const bots = L.IP_LIMITS.comment10 / 10 + 1;
+  for (let a = 0; a < bots; a++) {
     const kk = await named("Ip_Bot" + a);
     for (let i = 0; i < 10; i++) if ((await call("/api/lab/comment", { id: pid, text: "spam " + a + " " + i }, kk, undefined, ip)).code === 429) blocked++;
   }
-  assert.strictEqual(blocked, 70 - L.IP_LIMITS.comment10, "the address's " + L.IP_LIMITS.comment10 + " in 10 minutes");
+  assert.strictEqual(blocked, 10, "the address's " + L.IP_LIMITS.comment10 + " in 10 minutes");
   // out of room (LAB_MAX): no new programs, saves of code or comments; a phone notice; votes still work
   S.LAB.setLabMax(1);
   const before = NOTES.length;
