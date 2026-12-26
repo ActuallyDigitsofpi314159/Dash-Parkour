@@ -2061,3 +2061,16 @@ test("titles in look-alike \"fonts\" are filtered; letters the filter can't read
   assert.ok(!all.some((x) => x.pid === ru.id));
   assert.ok(all.some((x) => x.pid === mix.id && x.reason === "letters"));
 });
+
+test("Learn lessons: Tips & Thanks without a program; only the course's lessons, and only comments", async () => {
+  const ak = await named("LearnAnn"), bk = await named("LearnBo");
+  const c1 = await call("/api/lab/comment", { id: "learn-snowman", text: "Thanks, this one was fun" }, ak);
+  assert.strictEqual(c1.code, 200);
+  assert.strictEqual((await call("/api/lab/comment", { id: "learn-snowman", text: "Agreed!", re: c1.j.comment.id }, bk)).code, 200);
+  const all = (await call("/api/lab/comments?id=learn-snowman")).j.comments;
+  assert.strictEqual(all.length, 1);
+  assert.strictEqual(all[0].replies.length, 1);
+  assert.strictEqual((await call("/api/lab/comment", { id: "learn-nothing", text: "hi" }, ak)).code, 404);
+  assert.strictEqual((await call("/api/lab/vote", { id: "learn-snowman", on: true }, ak)).code, 404);
+  assert.strictEqual((await call("/api/lab/comments/lock", { id: "learn-snowman", lock: true }, ak)).code, 403);
+});

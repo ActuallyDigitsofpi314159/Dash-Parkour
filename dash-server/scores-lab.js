@@ -132,6 +132,7 @@ const MIT = "Released under the MIT license: https://opensource.org/licenses/MIT
 
 // ids: 12 lower-case letters and numbers for programs (unguessable: a hidden program opens
 // only by its link, and the same on any file system), 10 for comments and reports
+const LEARN = require("./scores-lab-learn");
 const ID_RE = /^[a-z0-9]{12}$/, SUB_RE = /^[a-z0-9]{10}$/;
 // [2026-12-17] a link to a Code Lab program (in comments, updates and bios: see cleanKeep)
 // [2026-12-19] both forms: .../codelab/?p=ID and .../codelab/program/ID (what the address bar shows now; ID is m[1] or m[2])
@@ -1366,7 +1367,7 @@ function open(opts) {
       }
       // ---- a program's comments ----
       if (c === "/comments") {
-        const m = ID_RE.test(id) && prog(id);
+        const m = (ID_RE.test(id) && prog(id)) || LEARN.lesson(id);
         if (!m) return fail(404, GONE, { gone: true });
         const C = cfOf(id);
         // (Tips & Thanks and Questions, each comment with its replies, oldest first)
@@ -1947,7 +1948,8 @@ function open(opts) {
 
     // the rest: a program
     const id = String(b.id || "");
-    const m = ID_RE.test(id) && prog(id);
+    // ([2026-12-26] comments also go on Learn's lessons, which aren't programs: only the comment routes)
+    const m = (ID_RE.test(id) && prog(id)) || (c.startsWith("/comment") && LEARN.lesson(id));
     if (!m) return fail(404, GONE, { gone: true });
 
     // ---- vote for it, or take the vote back: { id, on } (one vote per account) ----
@@ -1995,7 +1997,8 @@ function open(opts) {
       // (who hears about it: the program's owner of a new comment; of a reply, the comment's
       // writer and everyone else who replied to it)
       const n = { by: me.id, name: me.name, pid: id, title: m.title, cid: re || x.id, x: ci.x.slice(0, 140) };
-      if (!re) noteTo(m.by, { ...n, k: "comment", ...(kind === "q" ? { q: true } : {}) });
+      if (!m.by) { /* a Learn lesson */ }
+      else if (!re) noteTo(m.by, { ...n, k: "comment", ...(kind === "q" ? { q: true } : {}) });
       else {
         const top = C.list.find((y) => y.id === re);
         noteTo(top.by, { ...n, k: "reply", ...(kind === "q" ? { q: true } : {}) });
