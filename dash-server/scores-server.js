@@ -2665,6 +2665,13 @@ function adminCmd(a, b, q, post, by) {
     const all = Object.values(DB.bugs.list).sort((x, y) => (x.state === "open" ? 0 : 1) - (y.state === "open" ? 0 : 1) || y.at - x.at);
     return R(200, { bugs: all.slice(0, 200).map((e) => ({ ...e, account: !!(e.pid && DB.players.list[e.pid]) })) });
   }
+  // [2026-12-26] Dismiss on a "Suspicious accounts" card: what it showed is seen, and it
+  // stays away until something new turns up
+  if (a === "/watch") {
+    const w = watchList(true).find((x) => x.id === b.id);
+    if (w) { watch.seen[w.id] = [...new Set([...(watch.seen[w.id] || []), ...w.marks])]; watchSave(); }
+    return R(200, { ok: true });
+  }
   if (a === "/bug") {
     const e = DB.bugs.list[String(b.id || "")];
     if (!e) return R(404, { error: "That bug report is gone." });

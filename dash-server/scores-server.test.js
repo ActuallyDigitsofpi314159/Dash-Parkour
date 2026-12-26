@@ -1233,6 +1233,8 @@ test("the admin page: roles, helpers, the runs waiting by game", async () => {
   const k = await kin();
   let r = await call("/api/admin/me", {}, k);
   assert.strictEqual(r.j.role, "dev");
+  r = await call("/api/admin/watch", { id: "gone" }, k);
+  assert.strictEqual(r.code, 200, "dismissing a warning needs no player name");
   r = await call("/api/admin/pending", {}, kKey);
   assert.strictEqual(r.code, 403, "a player isn't staff");
   assert.strictEqual((await call("/api/admin/pending", {})).code, 401);
