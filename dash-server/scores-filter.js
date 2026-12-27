@@ -49,11 +49,26 @@ for (let word of rot13(TXT_LIST).split(",")) {
     if (word.charAt(i + 1) === c) { core += "[" + cls + "]" + (letters <= 4 ? "{2,}" : "+"); i++; }
     else core += "[" + cls + "]+";
   }
-  TXT_RX.push(new RegExp((pre ? "()" : "(^| )") + "(" + (pre ? "[^ ]*?" : "") + core + (post ? "[^ ]*" : "") + ")" + (post ? "" : "(?= |$)"), "g"));
+  TXT_RX.push(new RegExp("(^| )(" + (pre ? "[^ ]*?" : "") + core + (post ? "[^ ]*" : "") + ")" + (post ? "" : "(?= |$)"), "g"));
   TXT_RXS.push(letters >= 4 ? { rx: new RegExp(core, "g"), pre, post } : null);
 }
 // a simplified copy of the text: lower case, look-alike letters undone, separators inside
 // words dropped; map[] points back into the original
+// [2026-12-27] the server does one thing at a time, so checking text must never take long:
+// MOST is the most that is checked (every text box allows less), and a "word" longer than
+// WORD (nothing real is) is checked in pieces. A pattern also starts only where a word starts.
+const MOST = 12000, WORD = 200;
+function pieces(V) {
+  let s = "", n = 0;
+  const map = [];
+  for (let i = 0; i < V.s.length; i++) {
+    const c = V.s.charAt(i);
+    if (c === " ") n = 0;
+    else if (++n > WORD) { s += " "; map.push(V.map[i]); n = 1; }
+    s += c; map.push(V.map[i]);
+  }
+  return { s, map };
+}
 function plainOf(s) {
   let plain = "";
   const map = [];
@@ -123,7 +138,7 @@ function foldRun(chars, order, turn) {
 }
 // the bad words as ###, in any of those fonts
 function words(s) {
-  s = String(s == null ? "" : s);
+  s = String(s == null ? "" : s).slice(0, MOST);
   if (!s) return s;
   const chars = Array.from(s); // (whole characters: \ud835\udc1b is two UTF-16 units)
   const hit = new Array(chars.length).fill(false);
@@ -167,7 +182,7 @@ function wordsPlain(s) {
   }
   const out = s.split("");
   const P = plainOf(s);
-  for (const V of [P, joinedOf(P)]) {
+  for (const V of [pieces(P), pieces(joinedOf(P))]) {
     for (const rx of TXT_RX) {
       rx.lastIndex = 0;
       let m;
@@ -183,8 +198,10 @@ function wordsPlain(s) {
   // when the word starts where a typed word starts and runs across a space ("this hit" is fine).
   let Q = "";
   const qmap = [], qstart = [];
+  let run = 0;
   for (let c = 0; c < P.s.length; c++) {
     if (P.s.charAt(c) === " ") continue;
+    if (++run > WORD) { Q += " "; qmap.push(P.map[c]); qstart.push(true); run = 1; }
     qstart.push(c === 0 || P.s.charAt(c - 1) === " ");
     Q += P.s.charAt(c);
     qmap.push(P.map[c]);
@@ -238,7 +255,7 @@ function hidePrivate(text, mention) {
 
 // what everyone sees: bad words, links and personal info as ### (the same length as typed)
 function clean(s, mention) {
-  let r = String(s == null ? "" : s);
+  let r = String(s == null ? "" : s).slice(0, MOST);
   try { r = words(r); } catch (e) {}
   try { r = hidePrivate(r, mention); } catch (e) {}
   try { r = privateInFonts(r, mention); } catch (e) {}

@@ -1849,7 +1849,7 @@ test("[2026-12-15] /report sends the whole chat; the lines marked when banning g
 // to 60 chat lines of up to 200 characters, but /api/report reads at most 4096 bytes: past about
 // 18 long lines body() closes the connection, nothing is kept, and the game says it can't reach
 // the scores server. This test shows it; it passes once the route reads a full 60-line chat.
-test("/report: a full 60-line chat is kept", { todo: "the route's 4 KB body limit drops it (Code Lab planning, 2026-12-16)" }, async () => {
+test("/report: a full 60-line chat is kept", async () => {
   const rk = await named("Rep3_Reporter");
   await named("Rep3_Target");
   const chat = Array.from({ length: 60 }, (_, i) => ({ n: i % 2 ? "Rep3_Target" : "Rep3_Reporter", x: "y".repeat(200) }));
@@ -2587,4 +2587,14 @@ test("built-in names aren't games or boards, a request can't carry its own toStr
   assert.ok((await call("/api/maze/done", { run: { toString: 1 }, token: { toString: 1 } }, k, ip)).code < 500);
   assert.strictEqual((await call("/api/report", { name: "<svg onload=a()>", lines: [] }, k, ip)).code, 200);
   assert.ok(Object.values(S.DB.reports.list).every((e) => !/[<>]/.test(e.name)));
+});
+
+test("the word filter answers quickly on any text, however long: the server does one thing at a time", () => {
+  const F = require("./scores-filter");
+  for (const unit of ["f.", "s5", "a ", "a.", "@", "http://a."]) {
+    const t = process.hrtime.bigint(), out = F.clean(unit.repeat(1500000 / unit.length), () => false);
+    const ms = Number(process.hrtime.bigint() - t) / 1e6;
+    assert.ok(ms < 3000 && out.length <= 12000, JSON.stringify(unit) + " took " + Math.round(ms) + " ms");
+  }
+  assert.strictEqual(F.words("plain words, the class passed"), "plain words, the class passed");
 });

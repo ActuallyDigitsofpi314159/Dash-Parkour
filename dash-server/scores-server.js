@@ -1394,7 +1394,7 @@ async function handle(req, res) {
     return code === 200 ? ok(obj) : fail(code, obj.error);
   }
   if (req.method !== "POST") return fail(404, "Not found.");
-  const b = await body(req, p0 === "/api/maze/done" ? 1600000 : p0 === "/api/dash/rec" ? REC_MAX * 1.4 + 4096 : p0 === "/api/save" ? SAVE_MAX + 4096 : 4096); // (a level's steps can be long)
+  const b = await body(req, p0 === "/api/maze/done" ? 1600000 : p0 === "/api/dash/rec" ? REC_MAX * 1.4 + 4096 : p0 === "/api/save" ? SAVE_MAX + 4096 : p0 === "/api/report" ? 48000 : 4096); // (a level's steps can be long)
 
   // ---- [2026-12-23] a notice closed: { id } ----
   if (p0 === "/api/notices/seen") {
