@@ -504,8 +504,12 @@ function tooManyNewAccounts(ip, device) {
   // (no exemption for a home network: only the tests, which make hundreds of accounts, switch one on)
   const home = process.env.DK_TEST_NETS === "1" && /^(10\.|192\.168\.)/.test(ip);
   if (home) return over("newname", ip, 10, 3600000) ? BUSY_NET : "";
-  // (counted on the accounts too: a restart forgets the counters)
-  const today = Object.values(DB.players.list).filter((p) => p.at > now() - 86400000);
+  // (counted on the accounts too: a restart forgets the counters. [2026-12-26] Deleted and banned ones
+  // made today count as well: deleting someone's new accounts doesn't give their device more)
+  const recent = (p) => !!p && p.at > now() - 86400000;
+  const today = Object.values(DB.players.list).filter(recent)
+    .concat(Object.values(DB.deleted.list).map((e) => e.player).filter(recent))
+    .concat(Object.values(DB.banned.names).map((e) => (e.born ? { at: e.born, from: e.from, made: e.made } : null)).filter(recent));
   const net = netKey(ip), here = today.filter((p) => p.from === net);
   // (first, so one device trying again and again doesn't use up its school's count)
   if ((device ? today.filter((p) => p.made === device) : here.filter((p) => !p.made)).length >= DEVICE_DAY) return BUSY_DEVICE;
@@ -521,11 +525,13 @@ function tooManyNewAccounts(ip, device) {
 DB.banned.devices = DB.banned.devices || {};
 DB.banned.ips = DB.banned.ips || {};
 function blocked(kind, key) { const e = key && DB.banned[kind][key]; return !!e && (!e.until || e.until > now()); }
-function blockPlayer(p, by, days, full) {
+// [2026-12-26] timed: the devices are blocked for those days too (a block for "1 day" is over after a day),
+// not until someone lifts it
+function blockPlayer(p, by, days, full, timed) {
   if (DEV_SHOWN[p.lc]) return null;
   const until = now() + Math.max(1, Math.min(365, Math.floor(Number(days)) || 30)) * 86400000;
   const devices = Object.keys(p.seen || {}), ips = [...new Set((p.ips || []).map((x) => netKey(x.ip)))];
-  for (const d of devices) DB.banned.devices[d] = { for: p.lc, at: now(), by };
+  for (const d of devices) DB.banned.devices[d] = { for: p.lc, at: now(), by, ...(timed ? { until } : {}) };
   for (const i of ips) DB.banned.ips[i] = { for: p.lc, at: now(), by, until, all: full === true };
   save("banned");
   log("BLOCKED", p.name, "devices:", devices.length, "addresses:", ips.length, full === true ? "(IP ban)" : "", "by", by || "?");
@@ -1085,7 +1091,7 @@ function banPlayer(p, by, msgs, why) {
   LAB.takeAccounts([p.id]); // ([2026-12-25] its votes and subscriptions go too)
   // ([2026-12-15] with its device keys and the marked lines, for the ban box)
   // ([2026-12-25] and its addresses, for the same 90 days as a live account's, to find its other accounts)
-  DB.banned.names[p.lc] = { name: p.name, at: now(), by: by || "", keys: (p.keys || []).slice(), ...(p.seen ? { devices: Object.keys(p.seen) } : {}), ...(p.ips && p.ips.length ? { ips: p.ips.map((x) => ({ ...x })) } : {}), msgs: cleanMsgs(msgs), ...(cleanWhy(why) ? { why: cleanWhy(why) } : {}) };
+  DB.banned.names[p.lc] = { name: p.name, at: now(), by: by || "", ...(p.at ? { born: p.at } : {}), ...(p.from ? { from: p.from } : {}), ...(p.made ? { made: p.made } : {}), keys: (p.keys || []).slice(), ...(p.seen ? { devices: Object.keys(p.seen) } : {}), ...(p.ips && p.ips.length ? { ips: p.ips.map((x) => ({ ...x })) } : {}), msgs: cleanMsgs(msgs), ...(cleanWhy(why) ? { why: cleanWhy(why) } : {}) };
   if (DB.notices[p.id]) { delete DB.notices[p.id]; save("notices"); }
   for (const k of p.keys || []) byBannedKey.set(k, p.lc);
   for (const w of ["boards", "denied", "review", "play", "saves", "resets", "players", "banned"]) save(w);
@@ -2694,7 +2700,7 @@ function adminCmd(a, b, q, post, by) {
     return R(200, { ok: true });
   }
   if (a === "/oops") return R(200, { oops: OOPS.slice().reverse() });
-  if (a === "/banned") return R(200, { banned: Object.values(DB.banned.names).map(({ keys, ips, devices, ...x }) => { const own = new Set((ips || []).map((y) => netKey(y.ip))); const others = own.size ? Object.values(DB.players.list).filter((p) => (p.ips || []).some((y) => own.has(netKey(y.ip)))).map((p) => p.name) : []; const lc = String(x.name).toLowerCase(), held = [...own].some((i) => blocked("ips", i) && DB.banned.ips[i].all) || Object.values(DB.banned.devices).some((v) => v.for === lc); return { ...x, ...(others.length ? { others } : {}), ...(held ? { ipBanned: true } : own.size || (devices || []).length ? { canBlock: true } : {}) }; }).concat(Object.values(DB.players.list).filter((p) => lockLeft(p)).map((p) => ({ name: p.name, at: p.lock.at, by: p.lock.by, until: p.lock.until }))) }); // ([2026-12-12] with the temp bans: until)
+  if (a === "/banned") return R(200, { banned: Object.values(DB.banned.names).map(({ keys, ips, devices, born, from, made, ...x }) => { const own = new Set((ips || []).map((y) => netKey(y.ip))); const others = own.size ? Object.values(DB.players.list).filter((p) => (p.ips || []).some((y) => own.has(netKey(y.ip)))).map((p) => p.name) : []; const lc = String(x.name).toLowerCase(), held = [...own].some((i) => blocked("ips", i) && DB.banned.ips[i].all) || Object.values(DB.banned.devices).some((v) => v.for === lc); return { ...x, ...(others.length ? { others } : {}), ...(held ? { ipBanned: true } : own.size || (devices || []).length ? { canBlock: true } : {}) }; }).concat(Object.values(DB.players.list).filter((p) => lockLeft(p)).map((p) => ({ name: p.name, at: p.lock.at, by: p.lock.by, until: p.lock.until }))) }); // ([2026-12-12] with the temp bans: until)
   if (a === "/block" && !findPlayer(b.name)) {
     const done = blockBanned(b.name, by);
     return done ? R(200, { ok: true, ...done }) : R(404, { error: "Nothing kept to block for " + b.name });
@@ -2717,7 +2723,7 @@ function adminCmd(a, b, q, post, by) {
     return r.error ? R(403, { error: r.error }) : R(200, { ok: true, ...r, text: banAllText(r, b.confirm === true) });
   }
   if (a === "/block") {
-    const done = blockPlayer(p, by, b.days, b.full);
+    const done = blockPlayer(p, by, b.days, b.full, !!b.days);
     return done ? R(200, { ok: true, ...done }) : R(403, { error: "That's a developer: they can't be blocked." });
   }
   if (a === "/tempban") {
@@ -2821,4 +2827,6 @@ if (require.main === module) {
   server.listen(PORT, HOST, () => log("D&K scores on http://" + HOST + ":" + PORT + PREFIX));
   admin.listen(ADMIN_PORT, "127.0.0.1", () => log("admin on 127.0.0.1:" + ADMIN_PORT));
 }
-module.exports = { LAB, aeroSweep, goneSweep, deletedPrune, ipsPrune, nerfOldDash, DASH_CLOCK_LIVE, server, admin, flush, DB, runs, mazeRuns, timedRuns, saveRuns, loadRuns, sweepRuns, dayKey, BOARDS, dashTime, dashMs, retimeReviews, reviewNotice, dropReview };
+// (the tests: what a restart forgets)
+const forgetCounters = () => buckets.clear();
+module.exports = { forgetCounters, LAB, aeroSweep, goneSweep, deletedPrune, ipsPrune, nerfOldDash, DASH_CLOCK_LIVE, server, admin, flush, DB, runs, mazeRuns, timedRuns, saveRuns, loadRuns, sweepRuns, dayKey, BOARDS, dashTime, dashMs, retimeReviews, reviewNotice, dropReview };

@@ -2410,6 +2410,25 @@ test("new accounts: 4 a day per device, so a class on one address can all sign u
   } finally { clockOff(); }
 });
 
+test("new accounts: ones deleted or banned the same day still count for their device, after a restart too", async () => {
+  const make = (name, dev, ip) => callDev("/api/name", { name, pass: PW, mode: "create" }, dev, undefined, ip);
+  const d = "dev_alts_0000000000001";
+  clockOn();
+  try {
+    skew += 5 * 86400000; // (past the days the other tests used up)
+    for (let i = 0; i < 4; i++) assert.strictEqual((await make("Alt_acct_" + i, d, "203.0.113." + (30 + i))).code, 200);
+    assert.strictEqual((await adm("/delete", { name: "Alt_acct_0" })).code, 200);
+    assert.strictEqual((await adm("/delete", { name: "Alt_acct_1" })).code, 200);
+    assert.strictEqual((await adm("/ban", { name: "Alt_acct_2" })).code, 200);
+    S.forgetCounters(); // (as a restart does)
+    const again = await make("Alt_acct_x", d, "203.0.113.40");
+    assert.strictEqual(again.code, 429, "deleting or banning them doesn't make room");
+    assert.match(again.j.error, /this device/);
+    skew += 86400000 + 61000;
+    assert.strictEqual((await make("Alt_acct_y", d, "203.0.113.41")).code, 200, "the next day");
+  } finally { clockOff(); }
+});
+
 test("new accounts with no device id are 4 a day from one address, and one IPv6 /64 counts as one address", async () => {
   const make = (name, ip) => call("/api/name", { name, pass: PW, mode: "create" }, undefined, ip);
   clockOn();
@@ -2445,6 +2464,16 @@ test("/block: the device can look but not do anything, its address makes no new 
   assert.strictEqual((await callDev("/api/me", undefined, other, n, "198.51.100.21")).code, 200);
   await adm("/unblock", { name: "Stuffer" });
   assert.strictEqual((await callDev("/api/me", undefined, other, n, ip)).code, 200);
+  // [2026-12-26] for a number of days: all of it is over after them, the device too
+  clockOn();
+  try {
+    assert.strictEqual((await adm("/block", { name: "Stuffer", days: 1, full: true })).code, 200);
+    assert.strictEqual((await callDev("/api/save", { game: "maze", data: "x", v: 0 }, bad, k, "198.51.100.22")).code, 403, "the device, elsewhere");
+    assert.strictEqual((await callDev("/api/me", undefined, other, n, ip)).code, 403);
+    skew += 86400000 + 61000;
+    assert.strictEqual((await callDev("/api/me", undefined, other, n, ip)).code, 200, "the address, a day later");
+    assert.notStrictEqual((await callDev("/api/save", { game: "maze", data: "x", v: 0 }, bad, k, "198.51.100.22")).code, 403, "the device, a day later");
+  } finally { clockOff(); }
 });
 
 // [2026-12-23] /banall: says who first; then the one named is banned and the others on their address are deleted
