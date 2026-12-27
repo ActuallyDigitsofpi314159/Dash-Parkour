@@ -1222,8 +1222,9 @@ test("Kineto's account: the admin code is the first password, then an ordinary o
   assert.deepStrictEqual(r.j.player, { name: "Kineto", pass: true, email: "", role: "dev", dev: "kineto" });
   assert.ok(K.pass && !K.adminPass, "now an ordinary password");
   const key = r.j.key;
-  r = await call("/api/pass", { pass: "kineto-new-pass-9" }, key);
+  r = await call("/api/pass", { pass: "kineto-new-pass-9", old: ADMIN_KEY }, key);
   assert.strictEqual(r.code, 200, "Kineto can change it");
+  kinKey = key; // (every other login of theirs is signed out now)
   assert.strictEqual((await call("/api/name", { name: "Kineto", pass: ADMIN_KEY })).code, 403, "the admin code doesn't sign in any more");
   assert.strictEqual((await call("/api/name", { name: "Kineto", pass: "kineto-new-pass-9" })).code, 200);
   // (a new admin code in admins.json gives nothing back)
@@ -1425,7 +1426,13 @@ test("accounts: a password is required (8 to 64), and log in never makes an acco
   // the password can change, never go
   assert.strictEqual((await call("/api/pass", { pass: "" }, k1)).code, 400);
   assert.strictEqual((await call("/api/pass", { pass: "short" }, k1)).code, 400);
-  assert.strictEqual((await call("/api/pass", { pass: "a-new-password" }, k1)).code, 200);
+  // [2026-12-27] the current password, and every other device signed out
+  const k2 = (await call("/api/name", { name: "Pw_Person", pass: "eight888", mode: "login" }, undefined, ip)).j.key;
+  assert.strictEqual((await call("/api/pass", { pass: "a-new-password" }, k1)).code, 403);
+  assert.strictEqual((await call("/api/pass", { pass: "a-new-password", old: "not-it-at-all" }, k1)).code, 403);
+  assert.strictEqual((await call("/api/pass", { pass: "a-new-password", old: "eight888" }, k1)).code, 200);
+  assert.strictEqual((await call("/api/email", { email: "a@b.co", pass: "a-new-password", age: true }, k2)).code, 401, "the other device is signed out");
+  assert.strictEqual((await call("/api/pass", { pass: "a-new-password", old: "a-new-password" }, k1)).code, 200, "this one stays");
   assert.strictEqual((await call("/api/name", { name: "Pw_Person", pass: "eight888", mode: "login" }, undefined, ip)).code, 403);
   assert.strictEqual((await call("/api/name", { name: "Pw_Person", pass: "a-new-password", mode: "login" }, undefined, ip)).code, 200);
   // a new name: not one that's taken; "create" on a signed-in device makes a second account

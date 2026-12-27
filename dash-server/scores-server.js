@@ -303,6 +303,11 @@ function checkPass(pass, stored) {
     crypto.scrypt(String(pass), Buffer.from(salt, "hex"), 32, (e, got) => ok(!e && sameText(got.toString("hex"), h)));
   });
 }
+// every signed-in device of this account but the one holding `keep` (its hash) has to log in again
+function signOutOthers(p, keep) {
+  for (const h of p.keys || []) if (h !== keep) byKey.delete(h);
+  p.keys = (p.keys || []).filter((h) => h === keep);
+}
 function newKey(p) {
   const k = crypto.randomBytes(24).toString("base64url");
   const h = sha(k);
@@ -1530,8 +1535,14 @@ async function handle(req, res) {
     const pass = String(b.pass || "");
     const badPass = passProblem(pass);
     if (badPass) return fail(400, badPass);
+    // [2026-12-27] a signed-in device alone isn't enough to change it: the current password too
+    if (me.pass || me.adminPass) {
+      if (over("passchange", String(me.id), 10, 3600000)) return fail(429, "Too many tries. Wait a while.");
+      if (!(await passOk(me, String(b.old || "")))) return fail(403, b.old ? "Your current password is wrong." : "Type your current password too (reload the page if there's no box for it).");
+    }
     me.pass = await hashPass(pass);
     delete me.adminPass;
+    signOutOthers(me, sha(String(req.headers["x-dk-key"])));
     save("players");
     return ok({ player: pub(me) });
   }
@@ -1590,6 +1601,7 @@ async function handle(req, res) {
     p.pass = await hashPass(pass);
     delete DB.resets.list[e.id];
     save("resets");
+    signOutOthers(p, ""); // ([2026-12-27] a reset signs out whoever was in)
     const key = newKey(p);
     sawDevice(p, device);
     save("players");
