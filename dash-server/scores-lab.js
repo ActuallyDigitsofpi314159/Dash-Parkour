@@ -118,7 +118,7 @@ const CONTEST_TITLE_MAX = 100, CONTEST_DESC_MAX = 5000;
 const REPORT_REASONS = { ai: "AI-generated", inappropriate: "Inappropriate", controversial: "Politics or religion", stolen: "Stolen or plagiarized" };
 const REPORT_DAYS = 30; // (reports go after 30 days, as the chat reports do)
 // [2026-12-25] reports the server writes by itself (not reasons people can pick)
-const AUTO_REASONS = { letters: "Unusual letters (automatic)" };
+const AUTO_REASONS = { letters: "Unusual letters (automatic)", explicit: "Explicit words (automatic)" };
 // [2026-12-16] Hot: votes, less and less as a program gets older:
 //   hot = votes / (hours since it was made + HOT_OFFSET) ^ HOT_GRAVITY
 // (the usual time-decayed form). A bigger HOT_GRAVITY lets new programs take over sooner.
@@ -133,6 +133,7 @@ const MIT = "Released under the MIT license: https://opensource.org/licenses/MIT
 // ids: 12 lower-case letters and numbers for programs (unguessable: a hidden program opens
 // only by its link, and the same on any file system), 10 for comments and reports
 const LEARN = require("./scores-lab-learn");
+const PIX = require("./scores-lab-pasted");
 const ID_RE = /^[a-z0-9]{12}$/, SUB_RE = /^[a-z0-9]{10}$/;
 // [2026-12-17] a link to a Code Lab program (in comments, updates and bios: see cleanKeep)
 // [2026-12-19] both forms: .../codelab/?p=ID and .../codelab/program/ID (what the address bar shows now; ID is m[1] or m[2])
@@ -746,6 +747,7 @@ function open(opts) {
     modTold(m.by, "Your program \"" + m.title + "\" was hidden: several people reported it. A moderator will check it.", "Reports from other people.", m.id, m.title);
     notify("Code Lab: hidden automatically", "\"" + m.title + "\" by " + m.name + " was reported by " + n + " people and is hidden. Check it: Dismiss shows it again, Hide keeps it hidden.", ADMIN_URL + "?labreport=" + Object.values(R.p).find((x) => x.pid === m.id && x.state === "open").id, "warning");
   }
+  const EXPLICIT_NOTE = "Its title or description has explicit words. Check the program and its picture.";
   const LETTERS_NOTE = "Its title or description uses letters the word filter can't read (look-alikes from other alphabets, or English mixed with Russian or Greek letters). Check what it says.";
   const oddText = (t) => !!t && (F.oddLetters(t.title) || F.oddLetters(t.desc));
 
@@ -1084,6 +1086,27 @@ function open(opts) {
     log("CODE LAB: tidy: " + hdr + " programs had a repeated copyright header taken off, " + ttl + " documentation programs renamed");
   }
   setTimeout(() => { tidy().catch((e) => log("CODE LAB: tidy failed", e.message)); }, 20000).unref();
+  // [2026-12-26] once: take the thumbnails off programs with pasted-in pictures (the files stay),
+  // and tell the moderators about listed programs with explicit titles
+  async function sweepPictures() {
+    const marker = path.join(DIR, "pasted-1.done");
+    if (fs.existsSync(marker)) return;
+    let off = 0;
+    for (const id of Object.keys(I.programs)) {
+      const m = I.programs[id];
+      if (!m || busy.has(id)) continue;
+      if (!m.mod && !m.hidden && PIX.explicit(m.title, m.desc)) autoReport(m, "explicit", EXPLICIT_NOTE);
+      if (!m.th) continue;
+      try {
+        const { files } = await readFiles(id);
+        if (I.programs[id] === m && PIX.pasted(files) && (await setMeta(m, { th: undefined }))) off++;
+      } catch (e) { log("CODE LAB: couldn't check", id, e.message); }
+    }
+    lists.at = 0;
+    fs.writeFileSync(marker, new Date(now()).toISOString() + "\n", { mode: 0o600 });
+    log("CODE LAB: pasted pictures: took the thumbnail off " + off + " programs");
+  }
+  setTimeout(() => { sweepPictures().catch((e) => log("CODE LAB: picture sweep failed", e.message)); }, 30000).unref();
   const hot = (m, t) => (m.votes || 0) / Math.pow(Math.max(0, t - m.at) / 3600000 + HOT_OFFSET, HOT_GRAVITY);
   // the three lists, sorted again at most every 10 seconds
   const lists = { at: 0, recent: [], votes: [], hot: [] };
@@ -1576,6 +1599,8 @@ function open(opts) {
       if (dataFull(me.id, size + (th.buf ? th.buf.length : 0))) return fail(429, DATA_TEXT, { dayData: true });
       const id = newId((x) => !!I.programs[x] || fs.existsSync(fileOf(x)));
       const folds = foldsIn(fmt, b.folds, parent && b.files === undefined ? parent.folds : undefined);
+      // [2026-12-26] a program with a pasted-in picture gets no thumbnail (it doesn't run)
+      if (th.buf && PIX.pasted(files)) th = {};
       if (th.buf) writeWhole(thumbOf(id), th.buf);
       const meta = { id, by: me.id, name: me.name, ...(folds ? { folds } : {}), format: fmt, title: t.title, desc: t.desc, ...(t.raw ? { raw: t.raw } : {}), ...(cv.canvas ? { canvas: cv.canvas } : {}), ...(th.buf ? { th: at } : {}), copy, ...(parent ? { parent: { id: parent.id, title: parent.title, name: nameOf(parent.by) || parent.name, by: parent.by } } : {}), at, up: at, v: 1, hidden: !!b.hidden, size, zs: zfiles.length, h: sha(files) };
       writeFile(meta, zfiles);
@@ -1583,6 +1608,7 @@ function open(opts) {
       addKid(meta);
       lists.at = 0;
       if (oddText(t)) autoReport(meta, "letters", LETTERS_NOTE);
+      if (PIX.explicit(t.title, t.desc)) autoReport(meta, "explicit", EXPLICIT_NOTE);
       I.days[me.id] = [dayKey(at), madeToday(me.id) + 1];
       if (free) addBytes(me.id, size + (th.buf ? th.buf.length : 0));
       log("CODE LAB: made", id, FORMAT_NAMES[fmt], parent ? "(a spin-off of " + parent.id + ")" : "", "by", me.name, size + " bytes");
@@ -2268,11 +2294,13 @@ function open(opts) {
           next.size = fi.size;
           next.h = sha(fi.files);
         } else zfiles = (await readFiles(id)).zfiles;
+        const banned = (filesChange || th.buf) && PIX.pasted(filesChange ? fi.files : JSON.parse((await unsqueeze(zfiles)).toString("utf8")));
         if (I.programs[id] !== m) return fail(409, "This program changed meanwhile. Open it again.", { stale: true }); // (deleted or saved while this one compressed)
         next.v = m.v + 1;
         next.up = now();
         next.zs = zfiles.length;
-        if (th.buf) { writeWhole(thumbOf(id), th.buf); next.th = next.up; }
+        if (banned) delete next.th;
+        else if (th.buf) { writeWhole(thumbOf(id), th.buf); next.th = next.up; }
         writeFile(next, zfiles);
         keep(next, m.zs);
         if (next.title !== m.title) lists.at = 0;
@@ -2282,6 +2310,7 @@ function open(opts) {
       const room = rooms.get(id);
       if (room) { room.saved = { v: I.programs[id].v, by: me.name, at: now() }; room.pv++; wake(room); }
       if ((I.programs[id].title !== m.title || I.programs[id].desc !== m.desc) && oddText({ title: I.programs[id].title !== m.title ? I.programs[id].title : "", desc: I.programs[id].desc !== m.desc ? I.programs[id].desc : "" })) autoReport(I.programs[id], "letters", LETTERS_NOTE);
+      if ((I.programs[id].title !== m.title || I.programs[id].desc !== m.desc) && PIX.explicit(I.programs[id].title, I.programs[id].desc)) autoReport(I.programs[id], "explicit", EXPLICIT_NOTE);
       const waitS = (m.format === "html" || EMBED[m.format]) && filesChange ? ASSETS.scan(fi.files, me, id) : [];
       return ok({ program: view(I.programs[id], null, me, nameOf), ...(waitS.length ? { assets: waitS } : {}) });
     }

@@ -2111,3 +2111,21 @@ test("four reputable reports hide a program until a moderator looks; new, progra
   await report(await reporter("Rep_E", 2), "one more");
   assert.strictEqual(await hidden(), false);
 });
+
+test("a pasted-in picture gets no thumbnail; explicit titles go to the moderators, look-alike letters too", async () => {
+  const PIX = require("./scores-lab-pasted");
+  assert.ok(PIX.pasted({ js: "// DK CONVERTER UTILITY [\n" }));
+  assert.ok(PIX.pasted({ js: "var a = 'DK CONVER' + 'TER UTILITY';" }));
+  assert.ok(!PIX.pasted({ js: "rect(1, 2, 3, 4);" }));
+  for (const bad of ["\uff30\uff4f\uff52\uff4e\uff48\uff55\uff42", "Cornhub", "nsfw game"]) assert.ok(PIX.explicit(bad, ""), bad);
+  for (const fine of ["Sussex", "Corn hubbub", "Essex farm", "Nudge"]) assert.ok(!PIX.explicit(fine, ""), fine);
+  const k = await named("Paste_Owner"), g = await kin();
+  const thumb = dataUrl(jpeg(100, 100));
+  const p = (await make(k, { title: "Art", thumb, files: { js: "// DK CONVERTER UTILITY [\n" } })).j.program;
+  assert.ok((await make(k, { title: "Plain", thumb })).j.program.thumb, "(an ordinary program keeps its thumbnail)");
+  assert.strictEqual(p.thumb, undefined);
+  assert.strictEqual((await call("/api/lab/thumb?id=" + p.id)).code, 404);
+  const q = (await make(k, { title: "Cornhub" })).j.program;
+  const list = (await call("/api/admin/lab/reports", {}, g)).j.programs;
+  assert.ok(list.some((r) => r.pid === q.id && r.reason === "explicit" && r.auto));
+});
