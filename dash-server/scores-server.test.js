@@ -1879,6 +1879,14 @@ test("IP addresses: each account's last few (90 days), where they are, and who s
     assert.ok(g.j.places.find((x) => x.city === "Mountain View" && x.n >= 2));
     assert.ok(g.j.shared.find((x) => x.ip === "8.8.8.8" && x.names.includes("Ip_Two")));
   }
+  // ([2026-12-27] shared emails: names only, deleted accounts too, never the address)
+  S.DB.deleted.list.zz = { id: "zz", name: "Ip_Gone", lc: "ip_gone", until: Date.now() + 86400000, player: { name: "Ip_Gone", email: "tester@example.com" } };
+  const em = (await call("/api/admin/geo", {}, await kin())).j.emails;
+  delete S.DB.deleted.list.zz;
+  const mine = em.find((g) => g.some((x) => x.name === "Ip_One"));
+  assert.ok(mine.some((x) => x.name === "Ip_Two") && mine.some((x) => x.name === "Ip_Gone" && x.deleted));
+  assert.ok(!JSON.stringify(em).includes("@"), "no addresses sent");
+  assert.strictEqual((await call("/api/admin/geo", {}, k2)).code, 403);
   // older than 90 days: gone
   p1.ips[0].last = Date.now() - 91 * 86400000;
   S.ipsPrune();

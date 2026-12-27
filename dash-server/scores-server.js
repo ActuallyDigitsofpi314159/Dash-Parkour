@@ -2647,7 +2647,14 @@ function adminCmd(a, b, q, post, by) {
     const out = [...places.values()].map(({ ids, ...x }) => ({ ...x, n: ids.size, names: [...ids].slice(0, 12).map((id) => DB.players.list[id].name) })).sort((x, y) => y.n - x.n);
     shared.sort((x, y) => y.names.length - x.names.length);
     const withIp = Object.values(DB.players.list).filter((p) => p.ips && p.ips.length).length;
-    return R(200, { places: out, shared: shared.slice(0, 50), accounts: withIp, geoDb: GEO.info() });
+    // ([2026-12-27] the accounts that share an email: names only, never the address. Deleted ones
+    // too, for their 30 days; a banned account keeps no email. /geo is Digits and Kineto only)
+    const byEmail = new Map();
+    const addEmail = (pl, gone) => { if (!pl || !pl.email) return; if (!byEmail.has(pl.email)) byEmail.set(pl.email, []); byEmail.get(pl.email).push({ name: pl.name, ...(gone ? { deleted: true } : {}) }); };
+    for (const pl of Object.values(DB.players.list)) addEmail(pl);
+    for (const e of Object.values(DB.deleted.list)) addEmail(e.player, true);
+    const emails = [...byEmail.values()].filter((x) => x.length > 1).sort((x, y) => y.length - x.length);
+    return R(200, { places: out, shared: shared.slice(0, 50), emails, accounts: withIp, geoDb: GEO.info() });
   }
   // [2026-12-09] the reports: open ones first, then the last 30 days' decided ones
   if (a === "/reports") {
