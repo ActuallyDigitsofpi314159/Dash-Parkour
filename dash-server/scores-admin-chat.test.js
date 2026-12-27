@@ -31,3 +31,26 @@ test("admin chat: send, live wait, kept across a restart", async () => {
   assert.strictEqual(C2.send(a, "again")[1].message.id, 3);
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test("admin chat: helpers see what was said from when they were let in", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "achat-"));
+  // a chat from before helpers were let in
+  fs.writeFileSync(path.join(dir, "admin-chat.json"), JSON.stringify({ seq: 2, m: [{ id: 1, at: 1, by: 1, name: "Digitsofpi", text: "old one" }, { id: 2, at: 2, by: 2, name: "Kineto", text: "old two" }] }));
+  const C = open({ dir, now: () => 1000 });
+  const a = { id: 1, name: "Digitsofpi" }, h = { id: 3, name: "Help_Er" };
+  assert.strictEqual(C.send(h, "hi all")[0], 200);
+  assert.deepStrictEqual((await C.poll(h, 0, 0, true)).messages.map((m) => m.text), ["hi all"]);
+  assert.deepStrictEqual((await C.poll(a, 0, 0)).messages.map((m) => m.text), ["old one", "old two", "hi all"]);
+  // (asking from before it doesn't help)
+  assert.deepStrictEqual((await C.poll(h, 1, 0, true)).messages.map((m) => m.text), ["hi all"]);
+  // kept across a restart
+  const C2 = open({ dir, now: () => 1000 });
+  assert.deepStrictEqual((await C2.poll(h, 0, 0, true)).messages.map((m) => m.text), ["hi all"]);
+  // a chat that starts with helpers in it: all of it
+  const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), "achat-"));
+  const C3 = open({ dir: dir2, now: () => 1000 });
+  C3.send(a, "first");
+  assert.deepStrictEqual((await C3.poll(h, 0, 0, true)).messages.map((m) => m.text), ["first"]);
+  fs.rmSync(dir, { recursive: true, force: true });
+  fs.rmSync(dir2, { recursive: true, force: true });
+});

@@ -63,7 +63,7 @@ const named = async (name, fresh) => {
 let kinKey = null;
 const kin = async () => kinKey || (kinKey = (await call("/api/name", { name: "Kineto", pass: ADMIN_KEY })).j.key);
 
-test('admin chat over the API: Digits and Kineto only, live', async () => {
+test('admin chat over the API: Digits, Kineto and the helpers, live', async () => {
   const stranger = await named('Chat_Stranger');
   assert.strictEqual((await call('/api/admin/chat/poll', { after: 0, wait: 0 })).code, 401);
   assert.strictEqual((await call('/api/admin/chat/poll', { after: 0, wait: 0 }, stranger)).code, 403, 'not for players');
@@ -79,4 +79,11 @@ test('admin chat over the API: Digits and Kineto only, live', async () => {
   setTimeout(() => call('/api/admin/chat/send', { text: 'second' }, k), 30);
   r = await waiting;
   assert.deepStrictEqual(r.j.messages.map((m) => m.text), ['second']);
+  // [2026-12-26] a helper is in it too
+  const h = await named('Chat_Helper');
+  assert.strictEqual((await call('/api/admin/helper', { name: 'Chat_Helper', on: true }, k)).code, 200);
+  assert.strictEqual((await call('/api/admin/chat/send', { text: 'helper here' }, h)).code, 200);
+  r = await call('/api/admin/chat/poll', { after: 0, wait: 0 }, h);
+  assert.strictEqual(r.code, 200);
+  assert.deepStrictEqual(r.j.messages.map((m) => m.text).slice(-1), ['helper here']);
 });
