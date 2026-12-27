@@ -118,7 +118,7 @@ const CONTEST_TITLE_MAX = 100, CONTEST_DESC_MAX = 5000;
 const REPORT_REASONS = { ai: "AI-generated", inappropriate: "Inappropriate", controversial: "Politics or religion", stolen: "Stolen or plagiarized" };
 const REPORT_DAYS = 30; // (reports go after 30 days, as the chat reports do)
 // [2026-12-25] reports the server writes by itself (not reasons people can pick)
-const AUTO_REASONS = { letters: "Unusual letters (automatic)", explicit: "Explicit words (automatic)" };
+const AUTO_REASONS = { letters: "Unusual letters (automatic)", explicit: "Explicit words (automatic)", data: "Picture data from a new account (automatic)" };
 // [2026-12-16] Hot: votes, less and less as a program gets older:
 //   hot = votes / (hours since it was made + HOT_OFFSET) ^ HOT_GRAVITY
 // (the usual time-decayed form). A bigger HOT_GRAVITY lets new programs take over sooner.
@@ -715,7 +715,8 @@ function open(opts) {
   // [2026-12-26] enough reputable people reporting a program hides it until a moderator looks.
   // A reporter counts if the account is REPUTE_DAYS old, has two different programs of its own
   // in the lists, and says why in words no other counted reporter used. Accounts sharing a
-  // device count once (and the author's never count).
+  // device count once (and the author's never count). [2026-12-26] One that doesn't say why
+  // counts half (the same account and device rules).
   const REPUTE_REPORTS = 4, REPUTE_DAYS = 3, REPUTE_PROGRAMS = 2;
   const why = (t) => String(t || "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
   function reputable(aid, ctx) {
@@ -733,19 +734,33 @@ function open(opts) {
   async function autoHide(m, ctx) {
     if (!m || m.mod || m.cleared === m.v || busy.has(m.id)) return;
     const said = new Set(), devices = new Set((ctx.devices ? ctx.devices(m.by) : []));
-    let n = 0;
+    let n = 0, people = 0;
     for (const r of Object.values(R.p).filter((x) => x.pid === m.id && !x.auto && x.state === "open").sort((a, b) => a.at - b.at)) {
       const words = why(r.note), ds = ctx.devices ? ctx.devices(r.byId) : [];
-      if (!words || said.has(words) || ds.some((d) => devices.has(d)) || !reputable(r.byId, ctx)) continue;
-      said.add(words);
+      if ((words && said.has(words)) || ds.some((d) => devices.has(d)) || !reputable(r.byId, ctx)) continue;
+      if (words) said.add(words);
       for (const d of ds) devices.add(d);
-      n++;
+      n += words ? 1 : 0.5;
+      people++;
     }
     if (n < REPUTE_REPORTS || !(await setMeta(m, { mod: { by: "Code Lab", at: now(), auto: true } }))) return;
     lists.at = 0;
-    log("CODE LAB: hidden automatically:", m.id, "(" + n + " reports)");
+    log("CODE LAB: hidden automatically:", m.id, "(" + people + " reports, worth " + n + ")");
     modTold(m.by, "Your program \"" + m.title + "\" was hidden: several people reported it. A moderator will check it.", "Reports from other people.", m.id, m.title);
-    notify("Code Lab: hidden automatically", "\"" + m.title + "\" by " + m.name + " was reported by " + n + " people and is hidden. Check it: Dismiss shows it again, Hide keeps it hidden.", ADMIN_URL + "?labreport=" + Object.values(R.p).find((x) => x.pid === m.id && x.state === "open").id, "warning");
+    notify("Code Lab: hidden automatically", "\"" + m.title + "\" by " + m.name + " was reported by " + people + " people and is hidden. Check it: Dismiss shows it again, Hide keeps it hidden.", ADMIN_URL + "?labreport=" + Object.values(R.p).find((x) => x.pid === m.id && x.state === "open").id, "warning");
+  }
+  // [2026-12-26] a new account's program with a lot of data in its code (PIX.data: a picture written as
+  // text, whatever its names) waits for a moderator: out of the lists, and only its owner, its
+  // collaborators and the staff can open it (prog). Dismiss shows it, and the same data isn't held
+  // again (dataOk). Saved again while it waits: the open report gets the new version to look at.
+  const DATA_NOTE = "A new account's program has a lot of data written in its code (it could be a picture). Only its owner can see it until you look: Dismiss shows it, Hide keeps it hidden.";
+  function heldTold(m, d, first) {
+    autoReport(m, "data", DATA_NOTE + " (" + Math.max(1, Math.round(d.size / 1024)) + " KB of data)");
+    const r = Object.values(R.p).find((x) => x.pid === m.id && x.auto && x.reason === "data" && x.state === "open");
+    if (r && r.v !== m.v) { try { fs.copyFileSync(fileOf(m.id), snapOf(r.id)); r.v = m.v; saveReports("p"); } catch (e) {} }
+    lists.at = 0;
+    log("CODE LAB: held for a moderator:", m.id, "(" + d.size + " characters of data)");
+    if (first) modTold(m.by, "Your program \"" + m.title + "\" is waiting for a moderator to check it, because it has a lot of data written in its code (like a picture) and the account is new. Until then, only you can see it.", "New accounts' programs with pictures written as code are checked first.", m.id, m.title);
   }
   const EXPLICIT_NOTE = "Its title or description has explicit words. Check the program and its picture.";
   const LETTERS_NOTE = "Its title or description uses letters the word filter can't read (look-alikes from other alphabets, or English mixed with Russian or Greek letters). Check what it says.";
@@ -970,7 +985,7 @@ function open(opts) {
     return {
       id: m.id, format: m.format, title: m.title, description: m.desc, ...(tagsOf(m.desc).length ? { tags: tagsOf(m.desc) } : {}),
       author: who(m.by, nameOf, m.name),
-      at: m.at, up: m.up, v: m.v, hidden: !!(m.hidden || m.mod), ...(m.mod ? { modHidden: true } : {}),
+      at: m.at, up: m.up, v: m.v, hidden: !!(m.hidden || m.mod), ...(m.mod ? { modHidden: true } : {}), ...(m.mod && m.mod.auto ? { waiting: true } : {}),
       ...(m.canvas ? { canvas: m.canvas } : {}), ...(m.th ? { thumb: m.th } : {}), ...(m.folds ? { folds: m.folds } : {}),
       size: m.size, max: SRC_MAX, copy: m.copy.map((c) => "Copyright (c) " + c.y + " " + c.n),
       votes: m.votes || 0, ...(me && V[m.id] && V[m.id][me.id] ? { voted: true } : {}),
@@ -1243,7 +1258,10 @@ function open(opts) {
     const GONE = "There's no program at that link (it may have been deleted).";
     // [2026-12-23] a deleted or banned account's programs can't be opened, by anyone (they stay
     // on disk: undeleting the account brings them back)
-    const prog = (pid) => { const m = I.programs[pid]; return m && nameOf(m.by) ? m : undefined; };
+    // [2026-12-26] and one waiting for a moderator (hidden by reports, or held: a new account's data)
+    // opens only for its owner, its collaborators and the staff
+    const waitOk = (m) => !(m.mod && m.mod.auto) || ctx.role === "dev" || ctx.role === "helper" || (!!me && madeBy(m, me.id));
+    const prog = (pid) => { const m = I.programs[pid]; return m && nameOf(m.by) && waitOk(m) ? m : undefined; };
     if (req.method === "GET" && c.startsWith("/media/")) {
       if (over("labmedia", ctx.ip, 3000, 60000)) return fail(429, "Too many requests. Slow down a little.");
       if (!MEDIA.send(req, res, c.slice(7), (aid) => !!nameOf(aid))) return fail(404, "Not found.");
@@ -1522,6 +1540,8 @@ function open(opts) {
     const ipKey = "ip" + (ctx.ip || "?");
     const ipOver = (kind, max, ms) => !staff && over(kind, ipKey, max, ms);
     const fresh = !staff && !!me.at && now() - me.at < NEW_DAYS * 86400000;
+    // [2026-12-26] an account under REPUTE_DAYS old: its programs' data waits for a moderator (heldTold)
+    const young = (aid) => { const b0 = ctx.born ? ctx.born(aid) : 0; return !!b0 && now() - b0 < REPUTE_DAYS * 86400000; };
     const spaceMax = lifted(me.id) ? Infinity : fresh ? NEW_ACCOUNT_MAX : ACCOUNT_MAX;
     // [2026-12-23] the first day's limits on code (NEW_PROGRAM_MAX, NEW_CODE_MAX)
     const dayOne = !staff && !!me.at && now() - me.at < 86400000 && !lifted(me.id);
@@ -1602,11 +1622,20 @@ function open(opts) {
       // [2026-12-26] a program with a pasted-in picture gets no thumbnail (it doesn't run)
       if (th.buf && PIX.pasted(files)) th = {};
       if (th.buf) writeWhole(thumbOf(id), th.buf);
+      // [2026-12-26] a new account's data waits for a moderator (heldTold), unless it's a listed program's, as it was
+      let held = !staff && young(me.id) ? PIX.data(files) : null, dataOk = "";
+      if (held && parent && listed(parent, nameOf)) {
+        const pd = b.files === undefined ? held : PIX.data((await readFiles(parent.id)).files);
+        if (pd && pd.key === held.key) { dataOk = held.key; held = null; }
+      }
       const meta = { id, by: me.id, name: me.name, ...(folds ? { folds } : {}), format: fmt, title: t.title, desc: t.desc, ...(t.raw ? { raw: t.raw } : {}), ...(cv.canvas ? { canvas: cv.canvas } : {}), ...(th.buf ? { th: at } : {}), copy, ...(parent ? { parent: { id: parent.id, title: parent.title, name: nameOf(parent.by) || parent.name, by: parent.by } } : {}), at, up: at, v: 1, hidden: !!b.hidden, size, zs: zfiles.length, h: sha(files) };
+      if (held) meta.mod = { by: "Code Lab", at, auto: true, data: held.key };
+      if (dataOk) meta.dataOk = dataOk;
       writeFile(meta, zfiles);
       keep(meta, 0);
       addKid(meta);
       lists.at = 0;
+      if (held) heldTold(meta, held, true);
       if (oddText(t)) autoReport(meta, "letters", LETTERS_NOTE);
       if (PIX.explicit(t.title, t.desc)) autoReport(meta, "explicit", EXPLICIT_NOTE);
       I.days[me.id] = [dayKey(at), madeToday(me.id) + 1];
@@ -2285,6 +2314,7 @@ function open(opts) {
       if ((filesChange || th.buf) && !roomLeft()) return fail(507, FULL_TEXT, { noRoom: true });
       const upBytes = (filesChange ? fi.size : 0) + (th.buf ? th.buf.length : 0);
       if (upBytes && dataFull(me.id, upBytes)) return fail(429, DATA_TEXT, { dayData: true });
+      let held = null;
       busy.add(id);
       try {
         let zfiles;
@@ -2295,6 +2325,12 @@ function open(opts) {
           next.h = sha(fi.files);
         } else zfiles = (await readFiles(id)).zfiles;
         const banned = (filesChange || th.buf) && PIX.pasted(filesChange ? fi.files : JSON.parse((await unsqueeze(zfiles)).toString("utf8")));
+        // [2026-12-26] new data from a new account (saving, or owning it) waits for a moderator (heldTold);
+        // one a moderator hid stays as it was
+        if (filesChange && !staff && (young(me.id) || young(m.by)) && (!m.mod || m.mod.auto)) {
+          const d = PIX.data(fi.files);
+          if (d && d.key !== m.dataOk) { held = d; next.mod = { ...(m.mod || { by: "Code Lab", at: now(), auto: true }), data: d.key }; }
+        }
         if (I.programs[id] !== m) return fail(409, "This program changed meanwhile. Open it again.", { stale: true }); // (deleted or saved while this one compressed)
         next.v = m.v + 1;
         next.up = now();
@@ -2309,6 +2345,7 @@ function open(opts) {
       // ([2026-12-17] the others editing it live hear it was saved, and get the new version)
       const room = rooms.get(id);
       if (room) { room.saved = { v: I.programs[id].v, by: me.name, at: now() }; room.pv++; wake(room); }
+      if (held) heldTold(I.programs[id], held, !m.mod);
       if ((I.programs[id].title !== m.title || I.programs[id].desc !== m.desc) && oddText({ title: I.programs[id].title !== m.title ? I.programs[id].title : "", desc: I.programs[id].desc !== m.desc ? I.programs[id].desc : "" })) autoReport(I.programs[id], "letters", LETTERS_NOTE);
       if ((I.programs[id].title !== m.title || I.programs[id].desc !== m.desc) && PIX.explicit(I.programs[id].title, I.programs[id].desc)) autoReport(I.programs[id], "explicit", EXPLICIT_NOTE);
       const waitS = (m.format === "html" || EMBED[m.format]) && filesChange ? ASSETS.scan(fi.files, me, id) : [];
@@ -2331,7 +2368,7 @@ function open(opts) {
     if (c === "/hide") {
       if (over("labhide", pkey, LIMITS.hideHour, 3600000)) return fail(429, "Too fast. Wait a few minutes.");
       const hidden = !!b.hidden;
-      if (!hidden && m.mod) return fail(403, "A moderator hid this program, so it stays hidden.", { modHidden: true });
+      if (!hidden && m.mod) return fail(403, m.mod.auto ? "It's waiting for a moderator to check it, so it stays hidden for now." : "A moderator hid this program, so it stays hidden.", { modHidden: true });
       if (hidden === !!m.hidden) return ok({ program: view(m, null, me, nameOf) });
       const next = await setMeta(m, { hidden });
       if (!next) return fail(409, "This program changed meanwhile. Open it again.", { stale: true });
@@ -2514,7 +2551,7 @@ function open(opts) {
       // [2026-12-26] dismissing a program that reports hid shows it again, and reports can't hide that version again
       const shown = action === "dismiss" && m && m.mod && m.mod.auto;
       if (shown) {
-        if (!(await setMeta(m, { mod: undefined, cleared: m.v }))) return [409, { error: "The program changed meanwhile. Try again." }];
+        if (!(await setMeta(m, { mod: undefined, cleared: m.v, ...(m.mod.data ? { dataOk: m.mod.data } : {}) }))) return [409, { error: "The program changed meanwhile. Try again." }];
         lists.at = 0;
         text = "Dismissed: it's back in the lists.";
       }
@@ -2538,7 +2575,7 @@ function open(opts) {
     if (c === "/unhide") {
       const m = I.programs[String(b.id || "")];
       if (!m) return [404, { error: "That program is gone." }];
-      if (m.mod && !(await setMeta(m, { mod: undefined, cleared: m.v }))) return [409, { error: "The program changed meanwhile. Try again." }];
+      if (m.mod && !(await setMeta(m, { mod: undefined, cleared: m.v, ...(m.mod.data ? { dataOk: m.mod.data } : {}) }))) return [409, { error: "The program changed meanwhile. Try again." }];
       lists.at = 0;
       log("ADMIN", by, "showed Code Lab program", m.id, "again");
       return [200, { ok: true, text: m.hidden ? "The moderator's hide is off (its owner has it hidden too)." : "It's back in the lists." }];

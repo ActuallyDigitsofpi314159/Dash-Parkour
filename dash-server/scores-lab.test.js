@@ -2081,7 +2081,7 @@ test("Learn lessons: Tips & Thanks without a program; only the course's lessons,
   assert.strictEqual((await call("/api/lab/comments/lock", { id: "learn-snowman", lock: true }, ak)).code, 403);
 });
 
-test("four reputable reports hide a program until a moderator looks; new, programless or copied ones don't count", async () => {
+test("four reputable reports hide a program until a moderator looks (one without a reason counts half); new, programless or copied ones don't count", async () => {
   const author = await named("Auto_Author"), g = await kin();
   const p = (await make(author, { title: "Rude one" })).j.program;
   let n = 0;
@@ -2098,18 +2098,85 @@ test("four reputable reports hide a program until a moderator looks; new, progra
   await report(await reporter("Rep_New", 2, true), "A brand new account says so");
   await report(await reporter("Rep_One", 1), "Only one program of mine");
   await report(await reporter("Rep_Same", 2), "it is RUDE!!");
-  await report(await reporter("Rep_Blank", 2), "");
+  await report(await reporter("Rep_NewBlank", 2, true), "");
   assert.strictEqual(await hidden(), false, "none of those count");
-  await report(await reporter("Rep_D", 2), "Not okay for kids");
+  // (no reason given: half each, with the same account and device rules)
+  const acct = (name) => Object.values(S.DB.players.list).find((x) => x.lc === name.toLowerCase());
+  const e = await reporter("Rep_Blank", 2);
+  acct("Rep_Blank").seen = { "device-blank": Date.now() };
+  await report(e, "");
+  assert.strictEqual(await hidden(), false, "three and a half");
+  const twin = await reporter("Rep_Twin", 2);
+  acct("Rep_Twin").seen = { "device-blank": Date.now() };
+  await report(twin, "");
+  assert.strictEqual(await hidden(), false, "the same device counts once");
+  await report(await reporter("Rep_Blank2", 2), "   ");
   assert.strictEqual(await hidden(), true);
+  // (while it waits, only its owner and the staff can open it)
+  assert.strictEqual((await get(p.id, a)).code, 404);
+  assert.strictEqual((await get(p.id)).code, 404);
+  assert.strictEqual((await get(p.id, g)).code, 200);
+  assert.ok((await get(p.id, author)).j.program.waiting);
   const list = (await call("/api/admin/lab/reports", {}, g)).j.programs.filter((r) => r.pid === p.id);
   assert.ok(list.every((r) => r.state === "open"), "still waiting for a moderator");
   // dismissed: shown again, and that version isn't hidden by reports again
   assert.strictEqual((await call("/api/admin/lab/report", { id: list[0].id, action: "dismiss" }, g)).code, 200);
   assert.strictEqual(await hidden(), false);
+  assert.strictEqual((await get(p.id, a)).code, 200, "opens for anyone again");
   for (const [i, k] of [a, b, c].entries()) await report(k, "again " + i);
   await report(await reporter("Rep_E", 2), "one more");
   assert.strictEqual(await hidden(), false);
+});
+
+test("a new account's program with a lot of data in its code waits for a moderator; Dismiss lets that data through", async () => {
+  const PIX = require("./scores-lab-pasted");
+  const b64 = crypto.randomBytes(4000).toString("base64");
+  const pixels = Array.from({ length: 80 }, (_, i) => '  "' + ".".repeat(i % 40) + "x".repeat(50) + ".".repeat(40 - (i % 40)) + '",').join("\n");
+  const words = "var words = [" + Array.from({ length: 900 }, (_, i) => '"' + ["apple", "house", "train", "piano", "melon", "tiger", "cloud", "river"][i % 8] + "\"").join(",") + "];";
+  const links = "var pics = [" + Array.from({ length: 80 }, (_, i) => '"https://example.com/pictures/picture-number-' + i + '.png"').join(",\n") + "];";
+  const nums = "var px = [" + Array.from({ length: 3000 }, (_, i) => (i * 37) % 256).join(",") + "];";
+  // (what counts: base64, pixel rows, number lists, a made-up alphabet; not words, links or ordinary code)
+  assert.ok(PIX.data({ js: 'var img = "data:image/png;base64,' + b64 + '";' }));
+  assert.ok(PIX.data({ js: "var art = [\n" + pixels + "\n];" }));
+  assert.ok(PIX.data({ js: nums }));
+  assert.ok(PIX.data({ html: "<div hidden id=d>" + b64 + "</div>" }), "outside quotes too");
+  assert.ok(PIX.data({ js: "var d = '" + Array.from({ length: 3000 }, (_, i) => String.fromCharCode(256 + ((i * 7919) % 200))).join("") + "';" }));
+  assert.ok(PIX.data({ js: "var d = [" + b64.match(/.{1,20}/g).map((x) => '"' + x + '"').join("+") + "];" }), "cut into little pieces");
+  for (const fine of [words, links, "rect(10, 10, 50, 50);\n".repeat(2000), 'var level = ["#####", "#...#", "#####"];']) assert.strictEqual(PIX.data({ js: fine }), null, fine.slice(0, 40));
+  const g = await kin(), other = await named("Data_Other");
+  const sv = async (key, id, js) => (await call("/api/lab/save", { id, v: (await get(id, key)).j.program.v, files: { js } }, key)).j;
+  const art = 'var img = "data:image/png;base64,' + b64 + '";\nimage(getImage(img), 0, 0);\n';
+  // a new account: held, told, reported; only its owner and the staff open it
+  const k = await named("Data_New", true);
+  const p = (await make(k, { title: "Picture", files: { js: art } })).j.program;
+  assert.ok(p.waiting && p.modHidden);
+  assert.strictEqual((await get(p.id, other)).code, 404);
+  assert.strictEqual((await get(p.id, k)).code, 200);
+  assert.strictEqual((await get(p.id, g)).code, 200);
+  const rep = (await call("/api/admin/lab/reports", {}, g)).j.programs.find((r) => r.pid === p.id && r.reason === "data");
+  assert.ok(rep && rep.auto && rep.state === "open");
+  assert.ok((await call("/api/lab/notes", undefined, k)).j.notes.some((n) => n.kind === "mod" && n.pid === p.id));
+  assert.strictEqual((await call("/api/lab/hide", { id: p.id, hidden: false }, k)).code, 403, "its owner can't show it");
+  // saved again while it waits: the report has the new version
+  const v2 = (await sv(k, p.id, art + "// two\n")).program;
+  assert.ok(v2.waiting);
+  assert.strictEqual((await call("/api/admin/lab/reports", {}, g)).j.programs.find((r) => r.id === rep.id).v, v2.v);
+  // dismissed: shown, and the same data isn't held again; new data is
+  assert.strictEqual((await call("/api/admin/lab/report", { id: rep.id, action: "dismiss" }, g)).code, 200);
+  assert.strictEqual((await get(p.id, other)).code, 200);
+  assert.ok(!(await sv(k, p.id, art + "fill(255, 0, 0);\n")).program.hidden);
+  assert.ok((await sv(k, p.id, nums)).program.waiting, "different data");
+  // a plain program, then data saved into it
+  const q = (await make(k, { title: "Plain" })).j.program;
+  assert.ok(!q.hidden);
+  assert.ok((await sv(k, q.id, art)).program.waiting);
+  // an older account, the staff: not held. A new account's unchanged spin-off of a listed program: not held
+  const old = (await make(other, { title: "Old art", files: { js: art } })).j.program;
+  assert.ok(!old.hidden);
+  assert.ok(!(await make(g, { title: "Staff art", files: { js: nums } })).j.program.hidden);
+  const s = (await call("/api/lab/spinoff", { id: old.id }, k)).j.program;
+  assert.ok(s && !s.hidden);
+  assert.ok(!(await sv(k, s.id, art + "// mine\n")).program.hidden, "its data is the listed program's");
 });
 
 test("a pasted-in picture gets no thumbnail; explicit titles go to the moderators, look-alike letters too", async () => {
