@@ -54,6 +54,7 @@ const OT = require("./scores-ot"); // ([2026-12-17] live editing: merging edits 
 // ([2026-12-19] py: Python, run in the browser by Pyodide. [2026-12-21] lua, cpp and cs: Lua, C++ and C#, each run in the browser
 // by an engine in WebAssembly, in a runner of their own: runner-text.html)
 const FORMATS = { pjs: ["js"], p5: ["js"], html: ["html", "css", "js"], py: ["py"], lua: ["lua"], cpp: ["cpp"], cs: ["cs"], godot: ["web"], unity: ["web"] };
+Object.setPrototypeOf(FORMATS, null); // [2026-12-27] no built-in names: "constructor" isn't a language
 const FORMAT_NAMES = { pjs: "ProcessingJS", p5: "p5.js", html: "HTML", py: "Python", lua: "Lua", cpp: "C++", cs: "C#", godot: "Godot", unity: "Unity" };
 // [2026-12-21] Godot and Unity programs are a web export hosted on the maker's own GitHub Pages: the one file, "web", is its address
 const EMBED = { godot: true, unity: true };
@@ -116,6 +117,7 @@ const CONTEST_TITLE_MAX = 100, CONTEST_DESC_MAX = 5000;
 // guidelines: change it here (the website asks for it, /api/lab/config).
 // ([2026-12-17] controversial: politics, religion pushed on people, and the like, against the guidelines)
 const REPORT_REASONS = { ai: "AI-generated", inappropriate: "Inappropriate", controversial: "Politics or religion", stolen: "Stolen or plagiarized" };
+Object.setPrototypeOf(REPORT_REASONS, null);
 const REPORT_DAYS = 30; // (reports go after 30 days, as the chat reports do)
 // [2026-12-25] reports the server writes by itself (not reasons people can pick)
 const AUTO_REASONS = { letters: "Unusual letters (automatic)", explicit: "Explicit words (automatic)", data: "Picture data from a new account (automatic)" };
@@ -446,7 +448,7 @@ function open(opts) {
   // ---- contests: { id: { id, title, desc, by, name, at, ends, closed, entries: [{ pid, by,
   // at }], winners: [pid] } }: ends 0 for no end; one entry per account (entering again swaps it)
   const CONTESTS_FILE = path.join(DIR, "contests.json.gz");
-  const K = readGz(CONTESTS_FILE, {});
+  const K = Object.setPrototypeOf(readGz(CONTESTS_FILE, {}), null); // ([2026-12-27] no built-in names: "constructor" isn't a contest)
   const saveK = () => writeGz(CONTESTS_FILE, K);
   const contestOpen = (k) => !k.closed && !k.done && (!k.ends || now() < k.ends);
   // [2026-12-19] public contests: anyone can post one, it waits for a moderator (st: "pending", then "ok" or "rejected";

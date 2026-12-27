@@ -208,6 +208,9 @@ BOARDS["aero-hi"] = { game: "Aero 2000", what: "High score", better: "high" };
 BOARDS["aero-hi7"] = { game: "Aero 2000", what: "High score (this week)", better: "high", rows: () => thisWeek("aero-hi7") };
 BOARDS["aero-endless"] = { game: "Aero 2000", what: "Endless: wave reached", better: "high", wave: true };
 BOARDS["aero-endless7"] = { game: "Aero 2000", what: "Endless: wave reached (this week)", better: "high", wave: true, rows: () => thisWeek("aero-endless7") };
+// [2026-12-27] no built-in names: "constructor" isn't a board or a game
+Object.setPrototypeOf(BOARDS, null);
+Object.setPrototypeOf(GAME_NAMES, null);
 
 // ---------------- names ----------------
 // (the same rules as the DASH Parkour party server: developers' names need an admin key,
@@ -1283,12 +1286,14 @@ function send(res, code, obj, origin) {
   res.writeHead(code, h);
   res.end(code === 204 ? undefined : JSON.stringify(obj));
 }
+// [2026-12-27] what a request sends can't carry these: an object with its own "toString" crashed the request
+const plain = (k, v) => (k === "toString" || k === "valueOf" || k === "__proto__" ? undefined : v);
 function body(req, max) {
   return new Promise((ok) => {
     let s = "", done = false;
     const fin = (v) => { if (!done) { done = true; ok(v); } };
     req.on("data", (c) => { s += c; if (s.length > (max || 4096)) { fin({}); req.destroy(); } });
-    req.on("end", () => { try { fin(JSON.parse(s || "{}") || {}); } catch (e) { fin({}); } });
+    req.on("end", () => { try { fin(JSON.parse(s || "{}", plain) || {}); } catch (e) { fin({}); } });
     req.on("error", () => fin({}));
     req.on("close", () => fin({}));
   });
@@ -2068,7 +2073,7 @@ async function handle(req, res) {
   if (p0 === "/api/report") {
     if (!me) return fail(401, "Sign in to your D&K account to report someone.");
     const staff = !staffNo("");
-    const name = String(b.name || "").trim().slice(0, 16);
+    const name = String(b.name || "").replace(/[<>"'&\u0000-\u001f]/g, "").trim().slice(0, 16); // ([2026-12-27] it shows on the admin page)
     if (!name) return fail(400, "Who? Type /report and the player's name.");
     if (name.toLowerCase() === me.lc) return fail(400, "That's you!");
     if (!staff && over("report1", "p" + me.id + ":" + name.toLowerCase(), 1, 1800000)) return ok({ ok: true, text: "You reported " + name + " a moment ago. Digits and Kineto will take a look." });
@@ -2157,6 +2162,7 @@ async function handle(req, res) {
 const REC_MAX = 3 * 1024 * 1024;
 // the games whose progress is kept with the name, and how long a save may be
 const SAVE_GAMES = { dash: 65536, dash2: 65536, dash3: 65536, maze: 512, pol: 512, aero: 512 }; // (dash, dash2, dash3: DASH's 3 save files)
+Object.setPrototypeOf(SAVE_GAMES, null);
 const SAVE_MAX = 65536;
 // [2026-12-26] what a helper is shown of the Users answers
 function helperView(c, o) {

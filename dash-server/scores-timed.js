@@ -194,4 +194,6 @@ function ownClockMs(G, serverMs, gameMs, sinceTicket, last) {
   return g >= serverMs - G.ownLagMs - serverMs * 0.03 ? g : null;
 }
 
+// [2026-12-27] no built-in names: "constructor" isn't a game
+Object.setPrototypeOf(GAMES, null);
 module.exports = { ownClockMs, GAMES, MIN_MS, rng, polRand, polGoal, GP_GOALS, FPH_START, FPH_PORTAL, minMs, reachable, posOf, gameClockMs };

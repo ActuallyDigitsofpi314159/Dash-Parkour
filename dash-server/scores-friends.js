@@ -28,6 +28,7 @@ const TEXT_MAX = 500, KEPT = 200, FRIENDS_MAX = 200, OUT_MAX = 50, IN_MAX = 100,
 const DM_TTL = 24 * 3600000, GROUP_MAX = 8, GROUPS_MAX = 20, GROUP_NAME_MAX = 30;
 const GAMES = { dash: "DASH Parkour" };
 const REASONS = { mean: "Bullying or being mean", info: "Asking for personal information", adult: "Something inappropriate", spam: "Spam", other: "Something else" };
+Object.setPrototypeOf(REASONS, null); // [2026-12-27] no built-in names: "constructor" isn't a reason
 
 function open(o) {
   const { dir, now, log, notify, adminUrl, clean, nameOf, idOfName, hasEmail, places, roleOf, online = () => false, snap = () => ({}), chat = false, card = () => ({}) } = o;
@@ -38,6 +39,7 @@ function open(o) {
   let D = readGz(FILE);
   if (!D || !D.u) D = { u: {}, reports: {} };
   if (!D.groups) D.groups = {};
+  Object.setPrototypeOf(D.groups, null);
   const save = () => writeGz(FILE, D);
   // [2026-12-21] game invites to friends: in memory only, gone after INVITE_FOR
   const invites = new Map(); // to -> Map(from -> { game, code, at })

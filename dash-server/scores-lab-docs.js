@@ -23,6 +23,7 @@ const zlib = require("zlib");
 const crypto = require("crypto");
 
 const LIBS = { pjs: "ProcessingJS", p5: "p5.js", html: "HTML and CSS", py: "Python", lua: "Lua", cpp: "C++", cs: "C#" };
+Object.setPrototypeOf(LIBS, null); // [2026-12-27] no built-in names: "constructor" isn't a language
 const NAME_MAX = 40, CAT_MAX = 40, ABOUT_MAX = 120, NOTE_MAX = 300;
 const ENTRIES_MAX = 2000, PENDING_PER_ENTRY = 25, PENDING_PER_ACCOUNT = 10, SUBS_KEPT = 3000;
 const SUB_HOUR = 10, ENTRY_HOUR = 60;
@@ -356,6 +357,8 @@ function open(o) {
     return true;
   }
 
+  Object.setPrototypeOf(D.entries, null); // [2026-12-27] no built-in names: "constructor" isn't a docs entry
+  Object.setPrototypeOf(D.subs, null);
   return { get, post, entryFor, revive, pidOf: (id) => (D.entries[id] || {}).pid, entries: () => D.entries, subs: () => D.subs, isDoc: (pid) => Object.values(D.entries).some((e) => e.pid === pid) };
 }
 

@@ -2570,3 +2570,19 @@ test("a new account has its address from the start (a script that never comes ba
   assert.strictEqual(s2.code, 200, JSON.stringify(s2.j));
   assert.deepStrictEqual(p.ips.map((x) => x.ip), ["9.9.9.9", "1.0.0.1"], "and at sign-in");
 });
+
+test("built-in names aren't games or boards, a request can't carry its own toString, and a report name can't be markup", async () => {
+  const ip = "9.8.7.6";
+  const r = await call("/api/name", { name: "Sec_Check", pass: PW, mode: "create" }, undefined, ip);
+  assert.strictEqual(r.code, 200, JSON.stringify(r.j));
+  const k = r.j.key;
+  for (const game of ["constructor", "__proto__", "toString", "hasOwnProperty"]) {
+    assert.strictEqual((await call("/api/save", { game, data: "x", base: 0 }, k, ip)).code, 400, game);
+    assert.strictEqual((await call("/api/save/erase", { game }, k, ip)).code, 400, game);
+    assert.strictEqual((await call("/api/timed/start", { game }, k, ip)).code, 400, game);
+    assert.strictEqual((await call("/api/board/" + game, undefined, undefined, ip)).code, 404, game);
+  }
+  assert.ok((await call("/api/maze/done", { run: { toString: 1 }, token: { toString: 1 } }, k, ip)).code < 500);
+  assert.strictEqual((await call("/api/report", { name: "<svg onload=a()>", lines: [] }, k, ip)).code, 200);
+  assert.ok(Object.values(S.DB.reports.list).every((e) => !/[<>]/.test(e.name)));
+});
