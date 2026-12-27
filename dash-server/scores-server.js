@@ -141,9 +141,12 @@ function writeJson(f, data) {
 //   device signed in to the name; v counts up with each change)
 const DB = { players: readJson(FILES.players, { next: 1, list: {} }), boards: readJson(FILES.boards, {}), denied: readJson(FILES.denied, {}), play: readJson(FILES.play, {}), review: readJson(FILES.review, { list: {} }), saves: readJson(FILES.saves, {}), resets: readJson(FILES.resets, { list: {} }), banned: readJson(FILES.banned, { names: {} }), reports: readJson(FILES.reports, { list: {} }), bugs: readJson(FILES.bugs, { list: {} }), daily: readJson(FILES.daily, { used: {} }), deleted: readJson(FILES.deleted, { list: {} }), aero: readJson(FILES.aero, { runs: {} }), notices: readJson(FILES.notices, {}), holiday: readJson(FILES.holiday, { p: {}, dev: {} }) };
 // [2026-12-21] account profiles, online status and profile settings (scores-profile.js)
+let aeroLive = new Date(2027, 0, 11).getTime(); // (tests move it: setAeroLive)
 const PROFILE = require("./scores-profile").open({ DB, save: (w) => save(w), now: () => Date.now(), roleOf: (p) => roleOf(p), lockLeft: (p) => lockLeft(p),
   idOfName: (lc) => idOfName(lc), games: { dash: "DASH Parkour", wumpus: "Wumpus Hunt", maze: "Maze Man 2", gp: "Generic Platformer", pol: "Path of Light", aero: "Aero 2000", fph: "Funny Physics 3D" },
-  places: (p) => goodPlaces(p), areFriends: (a, b) => SOCIAL.areFriends(a, b) });
+  places: (p) => goodPlaces(p), areFriends: (a, b) => SOCIAL.areFriends(a, b),
+  // [2026-12-27] Aero 2000 isn't on profiles until it comes out: January 11, 2027, midnight (the Pi's time)
+  hiddenGame: (g) => g === "aero" && Date.now() < aeroLive });
 const dirty = new Set();
 function save(which) { dirty.add(which); }
 function flush() {
@@ -2850,4 +2853,4 @@ if (require.main === module) {
 }
 // (the tests: what a restart forgets)
 const forgetCounters = () => buckets.clear();
-module.exports = { forgetCounters, LAB, aeroSweep, goneSweep, deletedPrune, ipsPrune, nerfOldDash, DASH_CLOCK_LIVE, server, admin, flush, DB, runs, mazeRuns, timedRuns, saveRuns, loadRuns, sweepRuns, dayKey, BOARDS, dashTime, dashMs, retimeReviews, reviewNotice, dropReview };
+module.exports = { setAeroLive: (t) => { aeroLive = t; }, forgetCounters, LAB, aeroSweep, goneSweep, deletedPrune, ipsPrune, nerfOldDash, DASH_CLOCK_LIVE, server, admin, flush, DB, runs, mazeRuns, timedRuns, saveRuns, loadRuns, sweepRuns, dayKey, BOARDS, dashTime, dashMs, retimeReviews, reviewNotice, dropReview };

@@ -79,6 +79,22 @@ test("a profile: public things for anyone, the email and settings only for its o
   assert.strictEqual((await call("/api/profile?name=nobody_here")).code, 404);
 });
 
+test("a game not out yet (Aero 2000 until January 11) is left out of profiles: the next one moves up", async () => {
+  await named("Prof_Aero");
+  const id = rec("Prof_Aero").id, t = Date.now();
+  const put = (g, ms, at) => { S.DB.play[g] = S.DB.play[g] || { p: {}, dev: {} }; S.DB.play[g].p[id] = { all: ms, d: {}, at }; };
+  put("aero", 9000000, t); put("dash", 5000000, t - 5000); put("wumpus", 3000000, t - 9000); put("maze", 2000000, t - 7000);
+  S.setAeroLive(t + 86400000);
+  let pr = await see("prof_aero");
+  assert.deepStrictEqual(pr.games.map((g) => g.key), ["dash", "wumpus", "maze"]);
+  assert.strictEqual(pr.recent.key, "dash");
+  S.setAeroLive(t - 1); // (out now)
+  pr = await see("prof_aero");
+  assert.deepStrictEqual(pr.games.map((g) => g.key), ["aero", "dash", "wumpus"]);
+  assert.strictEqual(pr.recent.key, "aero");
+  S.setAeroLive(new Date(2027, 0, 11).getTime());
+});
+
 test("badges: only ones the game reported can be shown, and three at most", async () => {
   const a = await named("Prof_Cat");
   assert.strictEqual((await call("/api/profile/settings", { badges: ["pointy"] }, a)).code, 400);

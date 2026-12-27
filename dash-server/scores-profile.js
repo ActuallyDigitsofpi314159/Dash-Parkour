@@ -14,6 +14,10 @@ const BADGE_KEY = /^[A-Za-z0-9]{2,40}$/;
 
 function open(o) {
   const { DB, save, now, roleOf, lockLeft, idOfName, games, places, areFriends } = o;
+  // [2026-12-27] a game not out yet (Aero 2000 until January 11): left out of every profile, so
+  // the next one moves up (hiddenGame(key) says which; a board's game is the start of its name)
+  const hiddenGame = o.hiddenGame || (() => false);
+  const shownBoard = (x) => !hiddenGame(String(x.board || "").split("-")[0]);
   // (exact times stay in memory; the file gets them now and then, so it isn't rewritten all day)
   const live = new Map();
   function seen(p) {
@@ -36,13 +40,13 @@ function open(o) {
   }
 
   function topGames(p) {
-    return Object.entries(games)
+    return Object.entries(games).filter(([g]) => !hiddenGame(g))
       .map(([g, name]) => ({ key: g, game: name, ms: (((DB.play[g] || {}).p || {})[p.id] || {}).all || 0 }))
       .filter((x) => x.ms >= 60000).sort((a, z) => z.ms - a.ms).slice(0, 3);
   }
   // [2026-12-23] the game played last (its latest check-in), or nothing
   function recentGame(p) {
-    return Object.entries(games)
+    return Object.entries(games).filter(([g]) => !hiddenGame(g))
       .map(([g, name]) => { const r = ((DB.play[g] || {}).p || {})[p.id] || {}; return { key: g, game: name, at: r.all > 0 ? r.at || 0 : 0 }; })
       .filter((x) => x.at > 0).sort((a, z) => z.at - a.at)[0] || null;
   }
@@ -59,7 +63,7 @@ function open(o) {
     if (why && !mine) return [200, { profile: { name: p.name, [why]: true } }];
     const out = {
       name: p.name, joined: p.at, online: online(p.id), last: lastOn(p), games: topGames(p), recent: recentGame(p), ...(p.dev ? { dev: p.dev } : {}),
-      places: places(p).slice(0, 3), badges: (p.badges || []).filter((k) => (p.got || []).includes(k)),
+      places: places(p).filter(shownBoard).slice(0, 3), badges: (p.badges || []).filter((k) => (p.got || []).includes(k)),
       ...(roleOf(p) ? { role: roleOf(p) } : {})
     };
     if (mine) out.mine = { email: p.email || "", private: !!p.private, notify: p.notify !== false, got: p.got || [] };
