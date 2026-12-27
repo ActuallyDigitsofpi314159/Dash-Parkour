@@ -2196,3 +2196,16 @@ test("a pasted-in picture gets no thumbnail; explicit titles go to the moderator
   const list = (await call("/api/admin/lab/reports", {}, g)).j.programs;
   assert.ok(list.some((r) => r.pid === q.id && r.reason === "explicit" && r.auto));
 });
+
+test("the team: everyone with the helper role now, for the Contributors page", async () => {
+  const g = await kin(), h = await named("Team_Helper");
+  const names = async () => (await call("/api/lab/team")).j.helpers.map((x) => x.name);
+  assert.ok(!(await names()).includes("Team_Helper"));
+  assert.strictEqual((await call("/api/admin/helper", { name: "Team_Helper", on: true }, g)).code, 200);
+  const t = (await call("/api/lab/team")).j.helpers.find((x) => x.name === "Team_Helper");
+  assert.ok(t && t.role === "helper" && t.id);
+  assert.ok(!(await names()).includes("Kineto"), "(the developers have their own section)");
+  assert.strictEqual((await call("/api/admin/helper", { name: "Team_Helper", on: false }, g)).code, 200);
+  assert.ok(!(await names()).includes("Team_Helper"));
+  assert.ok(h);
+});

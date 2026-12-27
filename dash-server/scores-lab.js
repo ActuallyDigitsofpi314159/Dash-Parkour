@@ -1289,6 +1289,8 @@ function open(opts) {
       const id = String(url.searchParams.get("id") || "");
       // ---- what the website needs to know: the formats, the limits, the report reasons ----
       if (c === "/config") return ok({ formats: FORMAT_NAMES, max: SRC_MAX, titleMax: TITLE_MAX, descMax: DESC_MAX, commentMax: COMMENT_MAX, reasons: REPORT_REASONS, media: true, ...(me ? { me: { id: me.id, name: me.name, ...(P[me.id] && P[me.id].display ? { display: String(P[me.id].display).replace(BIDI, "") } : {}), ...(P[me.id] && P[me.id].av ? { av: P[me.id].av } : {}) } } : {}) });
+      // ---- [2026-12-26] the moderators: everyone with the helper role now, for the Contributors page ----
+      if (c === "/team") return ok({ helpers: (ctx.helpers ? ctx.helpers() : []).filter((aid) => nameOf(aid)).sort((a, b) => a - b).map((aid) => who(aid, nameOf)) });
       // ---- a program, with its code (anyone with its link) ----
       if (c === "/program") {
         const m = ID_RE.test(id) && prog(id);
