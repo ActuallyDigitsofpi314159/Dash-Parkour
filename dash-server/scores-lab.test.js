@@ -430,16 +430,21 @@ test("search: title matches first (whole, start, a word, anywhere), then creator
   assert.strictEqual((await call("/api/lab/search?q=")).j.programs.length, 0);
 });
 
-test("a creator's programs: hidden ones too; a moderator's hide only for the creator", async () => {
+test("a creator's programs: hidden ones and a moderator's hide only for the creator (nobody else gets them)", async () => {
   const k = await named("By_Maker");
   const a = (await make(k, { title: "By one" })).j.program, h = (await make(k, { title: "By two", hidden: true })).j.program, m = (await make(k, { title: "By three" })).j.program;
   S.LAB.index().programs[m.id].mod = { by: "Kineto", at: Date.now() };
   const r = await call("/api/lab/by?id=" + a.author.id);
   assert.strictEqual(r.code, 200);
   assert.strictEqual(r.j.author.name, "By_Maker");
-  assert.deepStrictEqual(r.j.programs.map((x) => x.id).sort(), [a.id, h.id].sort());
-  assert.ok(r.j.programs.find((x) => x.id === h.id).hidden);
-  assert.strictEqual((await call("/api/lab/by?id=" + a.author.id, undefined, k)).j.programs.length, 3, "the creator sees all three");
+  assert.deepStrictEqual(r.j.programs.map((x) => x.id), [a.id], "a visitor gets only the one in the lists");
+  const other = await named("By_Visitor");
+  assert.deepStrictEqual((await call("/api/lab/by?id=" + a.author.id, undefined, other)).j.programs.map((x) => x.id), [a.id], "so does someone else signed in");
+  assert.deepStrictEqual((await call("/api/lab/by?id=" + a.author.id + "&sort=votes")).j.programs.map((x) => x.id), [a.id]);
+  const own = (await call("/api/lab/by?id=" + a.author.id, undefined, k)).j.programs;
+  assert.strictEqual(own.length, 3, "the creator sees all three");
+  assert.ok(own.find((x) => x.id === h.id).hidden);
+  assert.strictEqual((await call("/api/lab/profile?id=" + a.author.id)).j.profile.programs, 1, "only programs in the lists count");
   assert.strictEqual((await call("/api/lab/by?id=999999")).code, 404);
   delete S.LAB.index().programs[m.id].mod;
 });
@@ -1901,6 +1906,53 @@ test("comment history: yours, newest first; not deleted ones, not on hidden prog
   r = await call("/api/lab/mycomments", undefined, b);
   assert.deepStrictEqual(r.j.comments.map((c) => c.cid), [two.id]);
   assert.strictEqual((await call("/api/lab/mycomments", undefined, null)).code, 401);
+});
+
+// [2026-12-27] Profile History (for everyone) and your chat page (only yours): comments, replies, questions, votes
+test("profile numbers: comments, replies, questions and votes, only on programs in the lists; the chat list by kind and votes", async () => {
+  const a = await named("PH_Maker"), b = await named("PH_Talker"), f = await named("PH_Fan");
+  const p = (await make(a, { title: "Talked about" })).j.program, h = (await make(a, { title: "Secret one", hidden: true })).j.program;
+  const tip = (await call("/api/lab/comment", { id: p.id, text: "Nice work on this" }, b)).j.comment;
+  const q = (await call("/api/lab/comment", { id: p.id, text: "How does the jump work?", kind: "q" }, b)).j.comment;
+  const ownQ = (await call("/api/lab/comment", { id: p.id, text: "Any ideas for level two?", kind: "q" }, a)).j.comment;
+  await call("/api/lab/comment", { id: p.id, text: "Thanks a lot", re: tip.id }, a);
+  const ans = (await call("/api/lab/comment", { id: p.id, text: "Maybe a lava level", re: ownQ.id }, b)).j.comment;
+  await call("/api/lab/comment", { id: h.id, text: "On the hidden one" }, b);
+  assert.strictEqual((await call("/api/lab/vote", { id: p.id, on: true }, f)).code, 200);
+  assert.strictEqual((await call("/api/lab/vote", { id: h.id, on: true }, f)).code, 200);
+  await call("/api/lab/comment/vote", { id: p.id, cid: tip.id, v: 1 }, f);
+  const sb = (await call("/api/lab/profile?id=" + p.author.id)).j.profile;
+  assert.deepStrictEqual(sb.stats, { comments: 0, replies: 1, questions: 1, votes: 1 }, "the maker: one reply, one question, one vote (the hidden program's vote doesn't count)");
+  assert.strictEqual(sb.programs, 1);
+  const talker = (await call("/api/lab/profile?name=PH_Talker")).j.profile;
+  assert.deepStrictEqual(talker.stats, { comments: 1, replies: 1, questions: 1, votes: 0 }, "the talker: the comment on the hidden program doesn't count");
+  // the chat list: yours, one kind at a time, newest or most votes first
+  let r = await call("/api/lab/mycomments?kind=comments", undefined, b);
+  assert.deepStrictEqual(r.j.comments.map((c) => [c.kind, c.text]), [["comment", "Nice work on this"]]);
+  r = await call("/api/lab/mycomments?kind=questions", undefined, b);
+  assert.deepStrictEqual(r.j.comments.map((c) => c.cid), [q.id]);
+  r = await call("/api/lab/mycomments?kind=replies", undefined, b);
+  assert.deepStrictEqual(r.j.comments.map((c) => [c.cid, !!c.answer, !!c.reply]), [[ans.id, true, true]], "a reply to a question is an answer");
+  r = await call("/api/lab/mycomments", undefined, b);
+  assert.strictEqual(r.j.total, 3, "all three kinds, and not the one on the hidden program");
+  r = await call("/api/lab/mycomments?sort=votes", undefined, b);
+  assert.strictEqual(r.j.comments[0].cid, tip.id, "most votes first");
+});
+
+test("a subpage whose program is hidden shows only to its owner", async () => {
+  const a = await named("SubHid_Owner"), v = await named("SubHid_Visitor");
+  const h = (await make(a, { title: "Secret dev log", hidden: true })).j.program;
+  assert.strictEqual((await call("/api/lab/sub/new", { pid: h.id }, a)).code, 200);
+  const own = (await call("/api/lab/profile?name=SubHid_Owner", undefined, a)).j.profile;
+  assert.ok(own.sub && own.sub.program && own.sub.program.hidden, "the owner sees it (marked hidden)");
+  for (const k of [v, undefined]) {
+    const pr = (await call("/api/lab/profile?name=SubHid_Owner", undefined, k)).j.profile;
+    assert.strictEqual(pr.sub, undefined, "nobody else gets it");
+    assert.ok(!JSON.stringify(pr).includes("Secret dev log"));
+  }
+  const p = (await make(a, { title: "Public dev log" })).j.program;
+  await call("/api/lab/sub/new", { pid: p.id }, a);
+  assert.strictEqual((await call("/api/lab/profile?name=SubHid_Owner", undefined, v)).j.profile.sub.program.id, p.id, "a program in the lists shows to everyone");
 });
 
 // [2026-12-23] whoever had something taken down is told, with what was typed; a friend request is a notice too

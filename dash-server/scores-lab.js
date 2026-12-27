@@ -1197,7 +1197,11 @@ function open(opts) {
   // [2026-12-23] your commenting history: who said what on which program. Read from every comments file the first time
   // anyone asks, then kept up to date as comments are saved
   let said = null;
-  const saidIn = (C) => C.list.filter((c) => !c.del).map((c) => ({ by: c.by, cid: c.id, x: c.x, at: c.at, s: c.s || 0, ...(c.re ? { re: c.re } : {}) }));
+  // ([2026-12-27] with its kind: a question (q), or for a reply whether it answers one (a))
+  const saidIn = (C) => {
+    const qs = new Set(C.list.filter((c) => c.k === "q" && !c.re).map((c) => c.id));
+    return C.list.filter((c) => !c.del).map((c) => ({ by: c.by, cid: c.id, x: c.x, at: c.at, s: c.s || 0, ...(c.re ? { re: c.re, ...(qs.has(c.re) ? { a: 1 } : {}) } : c.k === "q" ? { q: 1 } : {}) }));
+  };
   function saidBy(id, nameOf) {
     if (!said) {
       said = new Map();
@@ -1207,7 +1211,7 @@ function open(opts) {
     for (const [pid, list] of said) {
       const m = I.programs[pid];
       if (!m || !listed(m, nameOf)) continue;
-      for (const c of list) if (c.by === id) out.push({ pid, title: m.title, cid: c.cid, text: c.x, at: c.at, score: c.s, ...(c.re ? { reply: true } : {}) });
+      for (const c of list) if (c.by === id) out.push({ pid, title: m.title, cid: c.cid, text: c.x, at: c.at, score: c.s, kind: c.re ? "reply" : c.q ? "question" : "comment", ...(c.re ? { reply: true } : {}), ...(c.a ? { answer: true } : {}) });
     }
     return out.sort((a, b) => b.at - a.at);
   }
@@ -1360,8 +1364,9 @@ function open(opts) {
         const name = nameOf(aid);
         if (!name) return fail(404, "There's no D&K account like that (or it's gone).", { gone: true });
         const mine = !!me && me.id === aid;
-        // (ones made together are on everyone's profile; hidden ones only on the owner's)
-        const arr = Object.values(I.programs).filter((m) => (m.by === aid ? !m.mod || mine : madeBy(m, aid) && listed(m, nameOf))).sort(url.searchParams.get("sort") === "votes" ? (a, b) => (b.votes || 0) - (a.votes || 0) || b.at - a.at : (a, b) => b.at - a.at); // [2026-12-19] ?sort=votes: most votes first (otherwise newest first)
+        // (ones made together are on everyone's profile. [2026-12-27] Hidden ones, and ones a moderator hid, only to their
+        // owner: nobody else gets them in this list)
+        const arr = Object.values(I.programs).filter((m) => (mine && m.by === aid) || (madeBy(m, aid) && listed(m, nameOf))).sort(url.searchParams.get("sort") === "votes" ? (a, b) => (b.votes || 0) - (a.votes || 0) || b.at - a.at : (a, b) => b.at - a.at); // [2026-12-19] ?sort=votes: most votes first (otherwise newest first)
         return ok({ author: who(aid, nameOf), ...page(arr, url, nameOf) });
       }
       // ---- a program's spin-offs (direct ones, not hidden): most votes first ----
@@ -1409,8 +1414,16 @@ function open(opts) {
         if (why) return ok({ profile: { id: aid, name: nameOf(aid), [why]: true, bio: "", pins: [], programs: 0 } });
         const pr = P[aid] || {};
         const pins = (pr.pins || []).map((x) => I.programs[x]).filter((x) => x && madeBy(x, aid) && listed(x, nameOf));
-        const count = Object.values(I.programs).filter((x) => madeBy(x, aid) && listed(x, nameOf)).length;
-        return ok({ profile: { ...who(aid, nameOf), bio: pr.bio || "", pins: pins.map((x) => card(x, nameOf)), programs: count, ...(pr.sub ? { sub: subView(aid, pr.sub, me, nameOf, ctx.role) } : {}), ...(me && me.id === aid && pr.avNew ? { avPending: true } : {}), ...(me && me.id === aid ? { mine: true, pinIds: pr.pins || [] } : {}) } });
+        const shown = Object.values(I.programs).filter((x) => madeBy(x, aid) && listed(x, nameOf));
+        const count = shown.length;
+        // [2026-12-27] Profile History, for everyone: comments, replies and questions on programs in the lists, and the
+        // votes on their programs in the lists (hidden ones count nowhere)
+        const stats = { comments: 0, replies: 0, questions: 0, votes: shown.reduce((t, x) => t + (x.votes || 0), 0) };
+        for (const x of saidBy(aid, nameOf)) stats[x.kind === "reply" ? "replies" : x.kind === "question" ? "questions" : "comments"]++;
+        // [2026-12-27] a subpage whose program its owner hid shows only to its owner (a hidden program shows to nobody else here)
+        const subM = pr.sub && pr.sub.pid ? I.programs[pr.sub.pid] : null;
+        const showSub = !!pr.sub && ((me && me.id === aid) || !(subM && subM.hidden));
+        return ok({ profile: { ...who(aid, nameOf), bio: pr.bio || "", pins: pins.map((x) => card(x, nameOf)), programs: count, stats, ...(showSub ? { sub: subView(aid, pr.sub, me, nameOf, ctx.role) } : {}), ...(me && me.id === aid && pr.avNew ? { avPending: true } : {}), ...(me && me.id === aid ? { mine: true, pinIds: pr.pins || [] } : {}) } });
       }
       // ---- [2026-12-17] your notifications (and how many are new) ----
       if (c === "/notes/count") return ok({ unseen: me ? unseen(me.id, nameOf) : 0 });
@@ -1441,10 +1454,15 @@ function open(opts) {
         const list = from > 0 || !before ? box.list.slice(from, from + NOTES_PAGE) : [];
         return ok({ unseen: unseen(me.id, nameOf), unread: box.list.filter((n) => !n.r).length, more: from + NOTES_PAGE < box.list.length && list.length > 0, notes: list.map((n) => ({ id: n.id, at: n.at, kind: n.k, ...(n.q ? { q: true } : {}), from: who(n.by, nameOf, n.name), ...(n.pid ? { pid: n.pid, title: (I.programs[n.pid] || {}).title || n.title } : {}), ...(n.cid ? { cid: n.cid } : {}), ...(n.con ? { con: n.con, ctitle: n.ct } : {}), ...(n.sub ? { sub: n.sub, owner: nameOf(n.owner) || "" } : {}), text: n.x, ...(n.at > box.seen ? { fresh: true } : {}), ...(n.r ? {} : { unread: true }) })) });
       }
-      // ---- your own comments, newest first, 20 at a time ([2026-12-23]) ----
+      // ---- your own comments, newest first, 20 at a time ([2026-12-23]). [2026-12-27] Only yours (your profile's chat
+      // page): ?kind=comments|replies|questions for one kind, ?sort=votes for the most votes first ----
       if (c === "/mycomments") {
         if (!me) return fail(401, "Sign in to your D&K account to see your comments.");
-        const all = saidBy(me.id, nameOf), from = Math.max(0, Math.floor(Number(url.searchParams.get("page")) || 0)) * 20;
+        const kind = { comments: "comment", replies: "reply", questions: "question" }[url.searchParams.get("kind")];
+        let all = saidBy(me.id, nameOf);
+        if (kind) all = all.filter((x) => x.kind === kind);
+        if (url.searchParams.get("sort") === "votes") all = all.slice().sort((a, b) => (b.score || 0) - (a.score || 0) || b.at - a.at);
+        const from = Math.max(0, Math.floor(Number(url.searchParams.get("page")) || 0)) * 20;
         return ok({ comments: all.slice(from, from + 20), total: all.length, more: from + 20 < all.length });
       }
       // ---- a program's comments ----
