@@ -570,7 +570,9 @@ const T = require("./scores-timed");
 // the server's clock, moved on by hand (so a level doesn't take real seconds)
 const realNow = Date.now;
 let skew = 0;
-function clockOn() { Date.now = () => realNow() + skew; }
+// [2026-12-27] and it stands still between those moves: real request time (about 16 ms each on
+// Windows) added up past what the times below allow
+function clockOn() { const t = realNow(); Date.now = () => t + skew; }
 function clockOff() { Date.now = realNow; }
 const wait = (ms) => { skew += ms; };
 // a player in a timed game: sends events in order
@@ -592,7 +594,7 @@ function timedPlayer(s, key) {
   return { ev, walk, seq: () => seq };
 }
 const GP_SPAWN = [0, 5, 0];
-// (real milliseconds pass between the requests too)
+// (a little leeway: the server rounds, and takes some check-ins together)
 const near = (a, b, what) => assert.ok(Math.abs(a - b) <= 100, (what || "") + " " + a + " vs " + b);
 
 test("the timed games' goals and minimum times", () => {
