@@ -29,7 +29,7 @@ const GAMES = { dash: "DASH Parkour" };
 const REASONS = { mean: "Bullying or being mean", info: "Asking for personal information", adult: "Something inappropriate", spam: "Spam", other: "Something else" };
 
 function open(o) {
-  const { dir, now, log, notify, adminUrl, clean, nameOf, idOfName, hasEmail, places, roleOf, online = () => false, snap = () => ({}), chat = false } = o;
+  const { dir, now, log, notify, adminUrl, clean, nameOf, idOfName, hasEmail, places, roleOf, online = () => false, snap = () => ({}), chat = false, card = () => ({}) } = o;
   fs.mkdirSync(dir, { recursive: true });
   const FILE = path.join(dir, "friends.json.gz");
   const readGz = (f) => { try { return JSON.parse(zlib.gunzipSync(fs.readFileSync(f))); } catch (e) { return null; } };
@@ -90,6 +90,8 @@ function open(o) {
     }
     if (changed) save();
   }
+  // ([2026-12-27] card(id): more about a friend for the Account page: its id, Code Lab picture
+  // version (av) and when it was last online (last))
   // (accounts that are gone, or waiting out their 30 days, aren't shown)
   const names = (ids) => ids.map((id) => nameOf(id)).filter(Boolean).sort((a, z) => a.toLowerCase().localeCompare(z.toLowerCase()));
   const person = (id) => ({ name: nameOf(id), ...(roleOf(id) ? { role: roleOf(id) } : {}) });
@@ -100,7 +102,7 @@ function open(o) {
     const u = peek(me.id);
     return {
       groups: (chat ? groupsOf(me.id) : []).map((g) => ({ id: g.id, name: gname(g), members: gmembers(g, me.id), unread: u.unread["g:" + g.id] || 0 })).sort((a, z) => z.unread - a.unread || a.name.toLowerCase().localeCompare(z.name.toLowerCase())),
-      friends: u.f.filter((id) => nameOf(id)).map((id) => ({ ...person(id), unread: chat ? u.unread[id] || 0 : 0, dm: chat && hasEmail(id), ...(online(id) ? { online: true } : {}) })).sort((a, z) => z.unread - a.unread || a.name.toLowerCase().localeCompare(z.name.toLowerCase())),
+      friends: u.f.filter((id) => nameOf(id)).map((id) => ({ ...person(id), ...card(id), unread: chat ? u.unread[id] || 0 : 0, dm: chat && hasEmail(id), ...(online(id) ? { online: true } : {}) })).sort((a, z) => z.unread - a.unread || a.name.toLowerCase().localeCompare(z.name.toLowerCase())),
       incoming: names(u.in), outgoing: names(u.out), blocked: names(u.block),
       settings: { showFriends: !!u.show, requests: u.requests !== false },
       unread: unreadCount(u), waiting: u.in.filter((id) => nameOf(id)).length,

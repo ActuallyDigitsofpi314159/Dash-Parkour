@@ -82,6 +82,8 @@ if (require.main === module) require("./scores-thumbcheck").warm(); // (loads th
 const SOCIAL = require("./scores-friends").open({ dir: path.join(DATA_DIR, "social"), log, now: () => Date.now(), notify: (...a) => notifySend(...a), adminUrl: SITE.replace(/\/$/, "") + "/admin/",
   clean: (x) => require("./scores-filter").clean(x), nameOf: (id) => (DB.players.list[id] || {}).name || "", idOfName: (lc) => idOfName(lc),
   hasEmail: (id) => !!(DB.players.list[id] || {}).email, roleOf: (id) => roleOf(DB.players.list[id]) || undefined, places: (p) => goodPlaces(p), online: (id) => PROFILE.online(id), chat: process.env.SOCIAL_CHAT === "1",
+  // [2026-12-27] (each friend's picture and last online, for the Account page)
+  card: (id) => { const pr = (LAB.profiles() || {})[id], p = DB.players.list[id]; return { id: Number(id), ...(pr && pr.av ? { av: pr.av } : {}), ...(p ? { last: PROFILE.lastOn(p) } : {}) }; },
   snap: (id) => { const pr = LAB.profiles()[id] || {}; return { display: pr.display || "", bio: pr.bio || "" }; } });
 // [2026-12-21] messages are thrown away after 24 hours: at the start, then every half hour
 try { SOCIAL.sweep(); } catch (e) { log("SOCIAL: sweep failed:", e.message); }

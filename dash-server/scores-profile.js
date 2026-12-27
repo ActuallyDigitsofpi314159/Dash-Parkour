@@ -93,7 +93,7 @@ function open(o) {
     return [200, { ok: true }];
   }
 
-  return { seen, online, shut, view, settings, badges };
+  return { seen, online, lastOn, shut, view, settings, badges };
 }
 
 module.exports = { open };

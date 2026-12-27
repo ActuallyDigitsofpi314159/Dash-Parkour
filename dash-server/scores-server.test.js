@@ -2263,7 +2263,10 @@ test("Friends and messages: requests, DMs only between friends, filtered, privat
   assert.strictEqual((await soc("/request", { name: "Nobody_Here" }, a)).code, 404);
   assert.deepStrictEqual((await soc("/request", { name: "pal_ben" }, a)).j.outgoing, ["Pal_Ben"]);
   assert.deepStrictEqual((await soc("/me", undefined, b)).j.incoming, ["Pal_Ann"]);
-  assert.strictEqual((await soc("/accept", { name: "Pal_Ann" }, b)).j.friends[0].name, "Pal_Ann");
+  const acc = (await soc("/accept", { name: "Pal_Ann" }, b)).j.friends[0];
+  assert.strictEqual(acc.name, "Pal_Ann");
+  // ([2026-12-27] with its id and when it was last online, for the Account page's friends list)
+  assert.ok(Number.isInteger(acc.id) && acc.id > 0 && acc.last > 0, JSON.stringify(acc));
   // a message: filtered, unread for the other one until opened
   assert.strictEqual((await soc("/dm", { name: "Pal_Ben", text: "my email is someone@example.com" }, a)).code, 200);
   assert.strictEqual((await soc("/me", undefined, b)).j.unread, 1);
