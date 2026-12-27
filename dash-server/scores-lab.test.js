@@ -2080,3 +2080,34 @@ test("Learn lessons: Tips & Thanks without a program; only the course's lessons,
   assert.strictEqual((await call("/api/lab/vote", { id: "learn-snowman", on: true }, ak)).code, 404);
   assert.strictEqual((await call("/api/lab/comments/lock", { id: "learn-snowman", lock: true }, ak)).code, 403);
 });
+
+test("four reputable reports hide a program until a moderator looks; new, programless or copied ones don't count", async () => {
+  const author = await named("Auto_Author"), g = await kin();
+  const p = (await make(author, { title: "Rude one" })).j.program;
+  let n = 0;
+  const reporter = async (name, programs, fresh) => {
+    const k = await named(name, fresh);
+    for (let i = 0; i < programs; i++) assert.strictEqual((await make(k, { files: { js: "ellipse(" + (++n) + ", 2, 3, 3);\n" } })).code, 200);
+    return k;
+  };
+  const report = (k, note) => call("/api/lab/report", { id: p.id, reason: "inappropriate", note }, k);
+  const hidden = async () => !!(await get(p.id, author)).j.program.modHidden;
+  const a = await reporter("Rep_A", 2), b = await reporter("Rep_B", 2), c = await reporter("Rep_C", 2);
+  await report(a, "It is rude"); await report(b, "Drawn nudity"); await report(c, "Bad words in it");
+  assert.strictEqual(await hidden(), false, "three aren't enough");
+  await report(await reporter("Rep_New", 2, true), "A brand new account says so");
+  await report(await reporter("Rep_One", 1), "Only one program of mine");
+  await report(await reporter("Rep_Same", 2), "it is RUDE!!");
+  await report(await reporter("Rep_Blank", 2), "");
+  assert.strictEqual(await hidden(), false, "none of those count");
+  await report(await reporter("Rep_D", 2), "Not okay for kids");
+  assert.strictEqual(await hidden(), true);
+  const list = (await call("/api/admin/lab/reports", {}, g)).j.programs.filter((r) => r.pid === p.id);
+  assert.ok(list.every((r) => r.state === "open"), "still waiting for a moderator");
+  // dismissed: shown again, and that version isn't hidden by reports again
+  assert.strictEqual((await call("/api/admin/lab/report", { id: list[0].id, action: "dismiss" }, g)).code, 200);
+  assert.strictEqual(await hidden(), false);
+  for (const [i, k] of [a, b, c].entries()) await report(k, "again " + i);
+  await report(await reporter("Rep_E", 2), "one more");
+  assert.strictEqual(await hidden(), false);
+});

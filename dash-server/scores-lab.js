@@ -711,6 +711,41 @@ function open(opts) {
     log("CODE LAB: automatic report", r.id, "on", m.id, "(" + reason + ")");
     notify("Code Lab: " + AUTO_REASONS[reason], "\"" + m.title + "\" by " + m.name + ": " + note, ADMIN_URL + "?labreport=" + r.id, "warning");
   }
+  // [2026-12-26] enough reputable people reporting a program hides it until a moderator looks.
+  // A reporter counts if the account is REPUTE_DAYS old, has two different programs of its own
+  // in the lists, and says why in words no other counted reporter used. Accounts sharing a
+  // device count once (and the author's never count).
+  const REPUTE_REPORTS = 4, REPUTE_DAYS = 3, REPUTE_PROGRAMS = 2;
+  const why = (t) => String(t || "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+  function reputable(aid, ctx) {
+    const born = ctx.born ? ctx.born(aid) : 0;
+    if (!ctx.nameOf(aid) || !born || now() - born < REPUTE_DAYS * 86400000) return false;
+    const mine = new Set();
+    for (const x of Object.values(I.programs)) {
+      // (a spin-off nobody changed isn't a program of one's own)
+      if (x.by !== aid || !listed(x, ctx.nameOf) || (x.parent && I.programs[x.parent.id] && I.programs[x.parent.id].h === x.h)) continue;
+      mine.add(x.h);
+      if (mine.size >= REPUTE_PROGRAMS) return true;
+    }
+    return false;
+  }
+  async function autoHide(m, ctx) {
+    if (!m || m.mod || m.cleared === m.v || busy.has(m.id)) return;
+    const said = new Set(), devices = new Set((ctx.devices ? ctx.devices(m.by) : []));
+    let n = 0;
+    for (const r of Object.values(R.p).filter((x) => x.pid === m.id && !x.auto && x.state === "open").sort((a, b) => a.at - b.at)) {
+      const words = why(r.note), ds = ctx.devices ? ctx.devices(r.byId) : [];
+      if (!words || said.has(words) || ds.some((d) => devices.has(d)) || !reputable(r.byId, ctx)) continue;
+      said.add(words);
+      for (const d of ds) devices.add(d);
+      n++;
+    }
+    if (n < REPUTE_REPORTS || !(await setMeta(m, { mod: { by: "Code Lab", at: now(), auto: true } }))) return;
+    lists.at = 0;
+    log("CODE LAB: hidden automatically:", m.id, "(" + n + " reports)");
+    modTold(m.by, "Your program \"" + m.title + "\" was hidden: several people reported it. A moderator will check it.", "Reports from other people.", m.id, m.title);
+    notify("Code Lab: hidden automatically", "\"" + m.title + "\" by " + m.name + " was reported by " + n + " people and is hidden. Check it: Dismiss shows it again, Hide keeps it hidden.", ADMIN_URL + "?labreport=" + Object.values(R.p).find((x) => x.pid === m.id && x.state === "open").id, "warning");
+  }
   const LETTERS_NOTE = "Its title or description uses letters the word filter can't read (look-alikes from other alphabets, or English mixed with Russian or Greek letters). Check what it says.";
   const oddText = (t) => !!t && (F.oddLetters(t.title) || F.oddLetters(t.desc));
 
@@ -2080,6 +2115,7 @@ function open(opts) {
       saveReports("p");
       log("CODE LAB: program report", r.id, me.name, "reported", id, "(" + reason + ")");
       notify("Code Lab report: " + m.title, me.name + " reported \"" + m.title + "\" by " + r.author.name + ": " + REPORT_REASONS[reason] + (r.note ? "\n" + r.note.slice(0, 200) : ""), ADMIN_URL + "?labreport=" + r.id, "warning");
+      await autoHide(I.programs[id], ctx);
       return ok({ ok: true, text: "Reported. Digits and Kineto will take a look." });
     }
 
@@ -2344,7 +2380,7 @@ function open(opts) {
     // the reports: on programs, and on comments (open ones first, newest first, 100 of each)
     if (c === "/reports") {
       return [200, {
-        programs: sortR(Object.values(R.p)).map((r) => { const m = I.programs[r.pid]; return { ...r, reasonText: REPORT_REASONS[r.reason] || AUTO_REASONS[r.reason] || r.reason, now: m ? { title: m.title, raw: m.raw || null, hidden: !!m.hidden, mod: !!m.mod, v: m.v } : null }; }),
+        programs: sortR(Object.values(R.p)).map((r) => { const m = I.programs[r.pid]; return { ...r, reasonText: REPORT_REASONS[r.reason] || AUTO_REASONS[r.reason] || r.reason, now: m ? { title: m.title, raw: m.raw || null, hidden: !!m.hidden, mod: !!m.mod, auto: !!(m.mod && m.mod.auto), v: m.v } : null }; }),
         comments: sortR(Object.values(R.c)).map((r) => { const C = I.programs[r.pid] ? cfOf(r.pid) : null; const x = C && C.list.find((y) => y.id === r.cid); return { ...r, now: x ? { text: x.raw || x.x, deleted: !!x.del } : null }; }),
         subs: sortR(Object.values(R.s)).map((r) => { const op = P[r.owner.id], x = op && op.sub && op.sub.posts.find((y) => y.id === r.post); return { ...r, now: x ? { text: x.raw || x.x, hidden: !!x.mod } : null }; }),
         reasons: REPORT_REASONS
@@ -2434,7 +2470,7 @@ function open(opts) {
         if (r.state === "open") return [409, { error: "That one is open already." }];
         if (r.state === "deleted") return [409, { error: "A deleted program can't come back." }];
         const m0 = I.programs[r.pid];
-        if (r.state === "hidden" && m0 && m0.mod && !(await setMeta(m0, { mod: undefined }))) return [409, { error: "The program changed meanwhile. Try again." }];
+        if (r.state === "hidden" && m0 && m0.mod && !(await setMeta(m0, { mod: undefined, cleared: m0.v }))) return [409, { error: "The program changed meanwhile. Try again." }];
         lists.at = 0;
         for (const x of Object.values(R.p)) if (x === r || (x.pid === r.pid && x.state === r.state && x.decidedAt === r.decidedAt)) { x.state = "open"; delete x.decidedBy; delete x.decidedAt; }
         saveReports("p");
@@ -2446,8 +2482,15 @@ function open(opts) {
       if (action !== "dismiss" && !m) return [409, { error: "That program is gone already (its owner deleted it): dismiss the report." }];
       if (action !== "dismiss" && busy.has(m.id)) return [409, { error: "The program is being saved right now. Try again." }];
       let text = "Dismissed.";
+      // [2026-12-26] dismissing a program that reports hid shows it again, and reports can't hide that version again
+      const shown = action === "dismiss" && m && m.mod && m.mod.auto;
+      if (shown) {
+        if (!(await setMeta(m, { mod: undefined, cleared: m.v }))) return [409, { error: "The program changed meanwhile. Try again." }];
+        lists.at = 0;
+        text = "Dismissed: it's back in the lists.";
+      }
       if (action === "hide") {
-        if (!m.mod && !(await setMeta(m, { mod: { by, at: now() } }))) return [409, { error: "The program changed meanwhile. Try again." }];
+        if ((!m.mod || m.mod.auto) && !(await setMeta(m, { mod: { by, at: now() } }))) return [409, { error: "The program changed meanwhile. Try again." }];
         lists.at = 0;
         text = "Hidden: it's out of the lists, and only a moderator can show it again.";
       } else if (action === "delete") {
@@ -2457,7 +2500,7 @@ function open(opts) {
       if (action !== "dismiss") modTold(m.by, "Your program \"" + m.title + "\" was " + (action === "hide" ? "hidden" : "deleted") + " by a moderator.", b.why, action === "hide" ? m.id : null, m.title);
       const state = { dismiss: "dismissed", hide: "hidden", delete: "deleted" }[action];
       // (the program's other open reports are decided with it, unless it was only dismissed)
-      for (const x of Object.values(R.p)) if (x === r || (action !== "dismiss" && x.pid === r.pid && x.state === "open")) Object.assign(x, { state, decidedBy: by, decidedAt: now() });
+      for (const x of Object.values(R.p)) if (x === r || ((action !== "dismiss" || shown) && x.pid === r.pid && x.state === "open")) Object.assign(x, { state, decidedBy: by, decidedAt: now() });
       saveReports("p");
       log("ADMIN", by, state, "Code Lab report", r.id, "on", r.pid);
       return [200, { ok: true, text }];
@@ -2466,7 +2509,7 @@ function open(opts) {
     if (c === "/unhide") {
       const m = I.programs[String(b.id || "")];
       if (!m) return [404, { error: "That program is gone." }];
-      if (m.mod && !(await setMeta(m, { mod: undefined }))) return [409, { error: "The program changed meanwhile. Try again." }];
+      if (m.mod && !(await setMeta(m, { mod: undefined, cleared: m.v }))) return [409, { error: "The program changed meanwhile. Try again." }];
       lists.at = 0;
       log("ADMIN", by, "showed Code Lab program", m.id, "again");
       return [200, { ok: true, text: m.hidden ? "The moderator's hide is off (its owner has it hidden too)." : "It's back in the lists." }];
