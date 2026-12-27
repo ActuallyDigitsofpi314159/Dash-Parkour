@@ -430,21 +430,19 @@ test("search: title matches first (whole, start, a word, anywhere), then creator
   assert.strictEqual((await call("/api/lab/search?q=")).j.programs.length, 0);
 });
 
-test("a creator's programs: hidden ones and a moderator's hide only for the creator (nobody else gets them)", async () => {
+test("a creator's programs: hidden ones too (they count); a moderator's hide only for the creator", async () => {
   const k = await named("By_Maker");
   const a = (await make(k, { title: "By one" })).j.program, h = (await make(k, { title: "By two", hidden: true })).j.program, m = (await make(k, { title: "By three" })).j.program;
   S.LAB.index().programs[m.id].mod = { by: "Kineto", at: Date.now() };
   const r = await call("/api/lab/by?id=" + a.author.id);
   assert.strictEqual(r.code, 200);
   assert.strictEqual(r.j.author.name, "By_Maker");
-  assert.deepStrictEqual(r.j.programs.map((x) => x.id), [a.id], "a visitor gets only the one in the lists");
+  assert.deepStrictEqual(r.j.programs.map((x) => x.id).sort(), [a.id, h.id].sort());
+  assert.ok(r.j.programs.find((x) => x.id === h.id).hidden);
   const other = await named("By_Visitor");
-  assert.deepStrictEqual((await call("/api/lab/by?id=" + a.author.id, undefined, other)).j.programs.map((x) => x.id), [a.id], "so does someone else signed in");
-  assert.deepStrictEqual((await call("/api/lab/by?id=" + a.author.id + "&sort=votes")).j.programs.map((x) => x.id), [a.id]);
-  const own = (await call("/api/lab/by?id=" + a.author.id, undefined, k)).j.programs;
-  assert.strictEqual(own.length, 3, "the creator sees all three");
-  assert.ok(own.find((x) => x.id === h.id).hidden);
-  assert.strictEqual((await call("/api/lab/profile?id=" + a.author.id)).j.profile.programs, 1, "only programs in the lists count");
+  assert.deepStrictEqual((await call("/api/lab/by?id=" + a.author.id, undefined, other)).j.programs.map((x) => x.id).sort(), [a.id, h.id].sort(), "the same for someone else signed in");
+  assert.strictEqual((await call("/api/lab/by?id=" + a.author.id, undefined, k)).j.programs.length, 3, "the creator sees all three");
+  assert.strictEqual((await call("/api/lab/profile?id=" + a.author.id)).j.profile.programs, 2, "the hidden one counts; the one a moderator hid doesn't");
   assert.strictEqual((await call("/api/lab/by?id=999999")).code, 404);
   delete S.LAB.index().programs[m.id].mod;
 });
@@ -1117,7 +1115,7 @@ test("profiles: display name (filtered, not someone else's), bio, two pins; name
   assert.strictEqual(r.j.profile.display, "Sparkle Coder");
   assert.strictEqual(r.j.profile.bio, "I make games.\nHi!");
   assert.deepStrictEqual(r.j.profile.pins.map((x) => x.id), [p2.id, p1.id]);
-  assert.strictEqual(r.j.profile.programs, 3, "listed ones");
+  assert.strictEqual(r.j.profile.programs, 4, "[2026-12-27] the hidden one counts too");
   assert.strictEqual(r.j.profile.mine, undefined);
   assert.strictEqual((await call("/api/lab/profile?name=prof_user", undefined, k)).j.profile.mine, true);
   assert.strictEqual((await call("/api/lab/profile?name=nobody_here")).code, 404);
@@ -1922,8 +1920,8 @@ test("profile numbers: comments, replies, questions and votes, only on programs 
   assert.strictEqual((await call("/api/lab/vote", { id: h.id, on: true }, f)).code, 200);
   await call("/api/lab/comment/vote", { id: p.id, cid: tip.id, v: 1 }, f);
   const sb = (await call("/api/lab/profile?id=" + p.author.id)).j.profile;
-  assert.deepStrictEqual(sb.stats, { comments: 0, replies: 1, questions: 1, votes: 1 }, "the maker: one reply, one question, one vote (the hidden program's vote doesn't count)");
-  assert.strictEqual(sb.programs, 1);
+  assert.deepStrictEqual(sb.stats, { comments: 0, replies: 1, questions: 1, votes: 2 }, "the maker: one reply, one question, two votes (the hidden program's counts too)");
+  assert.strictEqual(sb.programs, 2, "the hidden one counts");
   const talker = (await call("/api/lab/profile?name=PH_Talker")).j.profile;
   assert.deepStrictEqual(talker.stats, { comments: 1, replies: 1, questions: 1, votes: 0 }, "the talker: the comment on the hidden program doesn't count");
   // the chat list: yours, one kind at a time, newest or most votes first
@@ -1939,20 +1937,14 @@ test("profile numbers: comments, replies, questions and votes, only on programs 
   assert.strictEqual(r.j.comments[0].cid, tip.id, "most votes first");
 });
 
-test("a subpage whose program is hidden shows only to its owner", async () => {
+test("a subpage whose program is hidden shows to everyone (a hidden program opens with its link)", async () => {
   const a = await named("SubHid_Owner"), v = await named("SubHid_Visitor");
   const h = (await make(a, { title: "Secret dev log", hidden: true })).j.program;
   assert.strictEqual((await call("/api/lab/sub/new", { pid: h.id }, a)).code, 200);
-  const own = (await call("/api/lab/profile?name=SubHid_Owner", undefined, a)).j.profile;
-  assert.ok(own.sub && own.sub.program && own.sub.program.hidden, "the owner sees it (marked hidden)");
-  for (const k of [v, undefined]) {
+  for (const k of [a, v, undefined]) {
     const pr = (await call("/api/lab/profile?name=SubHid_Owner", undefined, k)).j.profile;
-    assert.strictEqual(pr.sub, undefined, "nobody else gets it");
-    assert.ok(!JSON.stringify(pr).includes("Secret dev log"));
+    assert.ok(pr.sub && pr.sub.program && pr.sub.program.id === h.id && pr.sub.program.hidden);
   }
-  const p = (await make(a, { title: "Public dev log" })).j.program;
-  await call("/api/lab/sub/new", { pid: p.id }, a);
-  assert.strictEqual((await call("/api/lab/profile?name=SubHid_Owner", undefined, v)).j.profile.sub.program.id, p.id, "a program in the lists shows to everyone");
 });
 
 // [2026-12-23] whoever had something taken down is told, with what was typed; a friend request is a notice too

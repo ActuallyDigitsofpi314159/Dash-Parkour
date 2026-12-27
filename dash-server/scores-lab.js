@@ -1030,6 +1030,9 @@ function open(opts) {
   const card = (m, nameOf) => ({ ...(others(m, nameOf).length ? { with: others(m, nameOf).map((x) => who(x, nameOf)) } : {}), id: m.id, format: m.format, title: m.title, author: who(m.by, nameOf, m.name), at: m.at, up: m.up, votes: m.votes || 0, ...(tagsOf(m.desc).length ? { tags: tagsOf(m.desc) } : {}), ...(m.th ? { thumb: m.th } : {}), ...(m.parent ? { spinoff: true } : {}), ...(m.hidden || m.mod ? { hidden: true } : {}) });
   // in the lists: not hidden (by its owner or a moderator), and its account is still there
   const listed = (m, nameOf) => !m.hidden && !m.mod && !!nameOf(m.by);
+  // on a creator's profile ([2026-12-27] and counted there): their own, hidden ones too (a moderator's hide only for
+  // the creator, mine), and ones made with others that are in the lists
+  const onProfile = (m, aid, mine, nameOf) => (m.by === aid ? !m.mod || !!mine : madeBy(m, aid) && listed(m, nameOf));
   // [2026-12-18] documentation: the entries, and the programs people send for them (scores-lab-docs.js)
   // [2026-12-19] outside pictures, sounds, videos, scripts, styles and links in HTML programs: checked by hand (scores-lab-assets.js)
   const ASSETS = require("./scores-lab-assets").open({ dir: DIR, now, log });
@@ -1364,9 +1367,9 @@ function open(opts) {
         const name = nameOf(aid);
         if (!name) return fail(404, "There's no D&K account like that (or it's gone).", { gone: true });
         const mine = !!me && me.id === aid;
-        // (ones made together are on everyone's profile. [2026-12-27] Hidden ones, and ones a moderator hid, only to their
-        // owner: nobody else gets them in this list)
-        const arr = Object.values(I.programs).filter((m) => (mine && m.by === aid) || (madeBy(m, aid) && listed(m, nameOf))).sort(url.searchParams.get("sort") === "votes" ? (a, b) => (b.votes || 0) - (a.votes || 0) || b.at - a.at : (a, b) => b.at - a.at); // [2026-12-19] ?sort=votes: most votes first (otherwise newest first)
+        // (ones made together are on everyone's profile; hidden ones too (they open with their link, and say hidden),
+        // ones a moderator hid only on the owner's)
+        const arr = Object.values(I.programs).filter((m) => onProfile(m, aid, mine, nameOf)).sort(url.searchParams.get("sort") === "votes" ? (a, b) => (b.votes || 0) - (a.votes || 0) || b.at - a.at : (a, b) => b.at - a.at); // [2026-12-19] ?sort=votes: most votes first (otherwise newest first)
         return ok({ author: who(aid, nameOf), ...page(arr, url, nameOf) });
       }
       // ---- a program's spin-offs (direct ones, not hidden): most votes first ----
@@ -1414,16 +1417,14 @@ function open(opts) {
         if (why) return ok({ profile: { id: aid, name: nameOf(aid), [why]: true, bio: "", pins: [], programs: 0 } });
         const pr = P[aid] || {};
         const pins = (pr.pins || []).map((x) => I.programs[x]).filter((x) => x && madeBy(x, aid) && listed(x, nameOf));
-        const shown = Object.values(I.programs).filter((x) => madeBy(x, aid) && listed(x, nameOf));
+        // [2026-12-27] the number of programs: the ones anyone sees on the profile (hidden ones count; ones a moderator hid don't)
+        const shown = Object.values(I.programs).filter((x) => onProfile(x, aid, false, nameOf));
         const count = shown.length;
-        // [2026-12-27] Profile History, for everyone: comments, replies and questions on programs in the lists, and the
-        // votes on their programs in the lists (hidden ones count nowhere)
+        // Profile History, for everyone: comments, replies and questions on programs in the lists, and the votes on the
+        // programs that count
         const stats = { comments: 0, replies: 0, questions: 0, votes: shown.reduce((t, x) => t + (x.votes || 0), 0) };
         for (const x of saidBy(aid, nameOf)) stats[x.kind === "reply" ? "replies" : x.kind === "question" ? "questions" : "comments"]++;
-        // [2026-12-27] a subpage whose program its owner hid shows only to its owner (a hidden program shows to nobody else here)
-        const subM = pr.sub && pr.sub.pid ? I.programs[pr.sub.pid] : null;
-        const showSub = !!pr.sub && ((me && me.id === aid) || !(subM && subM.hidden));
-        return ok({ profile: { ...who(aid, nameOf), bio: pr.bio || "", pins: pins.map((x) => card(x, nameOf)), programs: count, stats, ...(showSub ? { sub: subView(aid, pr.sub, me, nameOf, ctx.role) } : {}), ...(me && me.id === aid && pr.avNew ? { avPending: true } : {}), ...(me && me.id === aid ? { mine: true, pinIds: pr.pins || [] } : {}) } });
+        return ok({ profile: { ...who(aid, nameOf), bio: pr.bio || "", pins: pins.map((x) => card(x, nameOf)), programs: count, stats, ...(pr.sub ? { sub: subView(aid, pr.sub, me, nameOf, ctx.role) } : {}), ...(me && me.id === aid && pr.avNew ? { avPending: true } : {}), ...(me && me.id === aid ? { mine: true, pinIds: pr.pins || [] } : {}) } });
       }
       // ---- [2026-12-17] your notifications (and how many are new) ----
       if (c === "/notes/count") return ok({ unseen: me ? unseen(me.id, nameOf) : 0 });
