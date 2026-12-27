@@ -1309,12 +1309,14 @@ function open(opts) {
         return res.end(buf);
       }
       // ---- [2026-12-17] a profile picture (approved by a moderator): ?id= (&v= its version) ----
+      // [2026-12-26] or ?name= (a username), for programs; not for a banned or private account
       if (c === "/avatar") {
-        const aid = Math.floor(Number(id));
+        const nm = String(url.searchParams.get("name") || "").toLowerCase();
+        const aid = nm ? idOfName(nm) : Math.floor(Number(id));
         let buf = null;
-        if (aid && P[aid] && P[aid].av && nameOf(aid)) try { buf = await fs.promises.readFile(avOf(aid)); } catch (e) {}
+        if (aid && P[aid] && P[aid].av && nameOf(aid) && !(nm && ctx.shut && ctx.shut(aid))) try { buf = await fs.promises.readFile(avOf(aid)); } catch (e) {}
         if (!buf) return fail(404, "No picture.");
-        res.writeHead(200, { "Content-Type": "image/jpeg", "Access-Control-Allow-Origin": "*", "Cross-Origin-Resource-Policy": "cross-origin", "Content-Length": buf.length, "Cache-Control": "public, max-age=31536000, immutable", "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'" });
+        res.writeHead(200, { "Content-Type": "image/jpeg", "Access-Control-Allow-Origin": "*", "Cross-Origin-Resource-Policy": "cross-origin", "Content-Length": buf.length, "Cache-Control": nm ? "public, max-age=300" : "public, max-age=31536000, immutable", "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'" });
         return res.end(buf);
       }
       // ---- [2026-12-17] a profile: ?name= (a username) or ?id= (an account number) ----

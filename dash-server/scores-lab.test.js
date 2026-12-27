@@ -1272,6 +1272,12 @@ test("profile pictures wait for a moderator: nobody sees one until it's approved
   assert.ok(pr.av > 0, "who() carries its version");
   const img = await call("/api/lab/avatar?id=" + ownerId + "&v=" + pr.av);
   assert.strictEqual(img.code, 200);
+  // [2026-12-26] by username too, for programs; not once the account is private
+  assert.strictEqual((await call("/api/lab/avatar?name=PIC_owner")).code, 200);
+  assert.strictEqual((await call("/api/lab/avatar?name=Nobody_Here")).code, 404);
+  await call("/api/profile/settings", { private: true }, k);
+  assert.strictEqual((await call("/api/lab/avatar?name=Pic_Owner")).code, 404, "private: not found by name");
+  await call("/api/profile/settings", { private: false }, k);
   assert.strictEqual((await call("/api/lab/notes", undefined, k)).j.notes[0].kind, "av");
   // a second one, rejected: the first stays
   await call("/api/lab/avatar", { image: dataUrl(jpeg(100, 100)) }, k);
