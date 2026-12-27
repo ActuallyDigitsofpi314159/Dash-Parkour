@@ -866,7 +866,7 @@ function open(opts) {
   // [2026-12-25] once: documentation descriptions left as the blank template get written (scores-lab-docs-fill.js)
   let filledRun = null;
   function fillDocs() {
-    const marker = path.join(DIR, "docfill-1.done");
+    const marker = path.join(DIR, "docfill-3.done"); // (3: two more Lua ones, 2026-12-27)
     if (filledRun || fs.existsSync(marker)) return filledRun;
     const { BLANK, DESCS } = require("./scores-lab-docs-fill");
     filledRun = (async () => {
@@ -1406,7 +1406,7 @@ function open(opts) {
         const why = ctx.shut && !(me && me.id === aid) ? ctx.shut(aid) : "";
         if (why) return ok({ profile: { id: aid, name: nameOf(aid), [why]: true, bio: "", pins: [], programs: 0 } });
         const pr = P[aid] || {};
-        const pins = (pr.pins || []).map((x) => I.programs[x]).filter((x) => x && listed(x, nameOf));
+        const pins = (pr.pins || []).map((x) => I.programs[x]).filter((x) => x && madeBy(x, aid) && listed(x, nameOf));
         const count = Object.values(I.programs).filter((x) => madeBy(x, aid) && listed(x, nameOf)).length;
         return ok({ profile: { ...who(aid, nameOf), bio: pr.bio || "", pins: pins.map((x) => card(x, nameOf)), programs: count, ...(pr.sub ? { sub: subView(aid, pr.sub, me, nameOf, ctx.role) } : {}), ...(me && me.id === aid && pr.avNew ? { avPending: true } : {}), ...(me && me.id === aid ? { mine: true, pinIds: pr.pins || [] } : {}) } });
       }
@@ -1905,7 +1905,7 @@ function open(opts) {
       if (want.length > PINS_MAX) return fail(400, "Pin up to " + PINS_MAX + " programs.");
       for (const x of want) {
         const m = I.programs[x];
-        if (!m || m.by !== me.id) return fail(403, "You can only pin your own programs.");
+        if (!m || !madeBy(m, me.id)) return fail(403, "You can only pin your own programs and ones you're a collaborator on.");
         if (m.hidden || m.mod) return fail(400, "That program is hidden: show it in the lists first.");
       }
       P[me.id] = { ...(P[me.id] || {}), pins: want };

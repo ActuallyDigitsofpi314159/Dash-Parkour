@@ -1352,6 +1352,10 @@ test("collaborators: the owner lets people edit; they edit live together and sav
   assert.strictEqual((await call("/api/lab/collab/answer", { id: p.id, yes: true }, other)).code, 404, "only the one asked");
   r = await call("/api/lab/collab/answer", { id: p.id, yes: true }, pal);
   assert.strictEqual(r.code, 200, JSON.stringify(r.j));
+  // (a collaborator can pin it on their own profile; someone else still can't)
+  assert.strictEqual((await call("/api/lab/pins", { pins: [p.id] }, pal)).code, 200, "a collaborator pins it");
+  assert.deepStrictEqual((await call("/api/lab/profile?name=collab_pal")).j.profile.pins.map((x) => x.id), [p.id]);
+  assert.strictEqual((await call("/api/lab/pins", { pins: [p.id] }, other)).code, 403);
   assert.deepStrictEqual(r.j.program.editors.map((x) => x.name), ["Collab_Pal"]);
   assert.strictEqual((await call("/api/lab/notes", undefined, own)).j.notes[0].kind, "collabok");
   assert.strictEqual((await get(p.id, pal)).j.program.collab, true);

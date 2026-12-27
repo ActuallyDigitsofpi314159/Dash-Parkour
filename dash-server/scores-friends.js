@@ -11,7 +11,8 @@
 //   - block: ends the friendship, and nothing from them arrives (they aren't told)
 //   - report: the last messages are kept with the report for Digits and Kineto to look at.
 //     Reporting never bans or deletes by itself.
-//   - the friends list is private unless its owner turns "show my friends" on
+//   - the friends list shows on a profile unless its owner turns "show my friends" off
+//     ([2026-12-27]; u.hide, as the old u.show was saved false for everyone)
 //   - [2026-12-21] messages are thrown away 24 hours after they're sent (a report keeps its own copy for
 //     Digits and Kineto to look at); group chats of up to 8 friends, where everyone is friends with
 //     everyone; a profile can be reported without any messages
@@ -42,7 +43,7 @@ function open(o) {
   const invites = new Map(); // to -> Map(from -> { game, code, at })
   const INVITE_FOR = 2 * 60000;
 
-  const blank = () => ({ f: [], in: [], out: [], block: [], unread: {}, show: false, requests: true });
+  const blank = () => ({ f: [], in: [], out: [], block: [], unread: {}, requests: true });
   const peek = (id) => D.u[id] || blank();
   const user = (id) => D.u[id] || (D.u[id] = blank());
   const has = (list, id) => list.includes(id);
@@ -104,7 +105,7 @@ function open(o) {
       groups: (chat ? groupsOf(me.id) : []).map((g) => ({ id: g.id, name: gname(g), members: gmembers(g, me.id), unread: u.unread["g:" + g.id] || 0 })).sort((a, z) => z.unread - a.unread || a.name.toLowerCase().localeCompare(z.name.toLowerCase())),
       friends: u.f.filter((id) => nameOf(id)).map((id) => ({ ...person(id), ...card(id), unread: chat ? u.unread[id] || 0 : 0, dm: chat && hasEmail(id), ...(online(id) ? { online: true } : {}) })).sort((a, z) => z.unread - a.unread || a.name.toLowerCase().localeCompare(z.name.toLowerCase())),
       incoming: names(u.in), outgoing: names(u.out), blocked: names(u.block),
-      settings: { showFriends: !!u.show, requests: u.requests !== false },
+      settings: { showFriends: !u.hide, requests: u.requests !== false },
       unread: unreadCount(u), waiting: u.in.filter((id) => nameOf(id)).length,
       dmOk: hasEmail(me.id), places: places(me), reasons: REASONS
     };
@@ -181,7 +182,8 @@ function open(o) {
         if (!id) return fail(404, NOBODY);
         const u = peek(id), self = id === me.id, my = peek(me.id);
         const blockedEither = has(u.block, me.id) || has(my.block, id);
-        const shown = self || (u.show && !blockedEither);
+        // (shown unless they turned it off; never to someone on either side of a block)
+        const shown = self || (!u.hide && !blockedEither);
         return R(200, {
           name: nameOf(id), shown, friends: shown ? names(u.f) : [],
           me: self ? "self" : has(my.f, id) ? "friend" : has(my.out, id) ? "sent" : has(my.in, id) ? "asked" : has(my.block, id) ? "blocked" : "none"
@@ -209,7 +211,7 @@ function open(o) {
     if (c === "/settings") {
       if (over("socialset", who, 30, 60000)) return fail(429, "Too fast. Wait a moment.");
       const u = user(me.id);
-      if (typeof b.showFriends === "boolean") u.show = b.showFriends;
+      if (typeof b.showFriends === "boolean") u.hide = !b.showFriends;
       if (typeof b.requests === "boolean") u.requests = b.requests;
       save();
       return R(200, mine(me));

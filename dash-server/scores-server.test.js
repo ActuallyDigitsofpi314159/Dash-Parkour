@@ -2256,7 +2256,7 @@ test("Friends and messages: requests, DMs only between friends, filtered, privat
   const a = await named("Pal_Ann"), b = await named("Pal_Ben"), c = await named("Pal_Cat");
   assert.strictEqual((await soc("/me")).code, 401);
   let m = (await soc("/me", undefined, a)).j;
-  assert.deepStrictEqual([m.friends, m.places, m.settings.showFriends, m.dmOk], [[], [], false, true]);
+  assert.deepStrictEqual([m.friends, m.places, m.settings.showFriends, m.dmOk], [[], [], true, true]);
   // not friends yet: no messages, and their list isn't shown
   assert.strictEqual((await soc("/dm", { name: "Pal_Ben", text: "hi" }, a)).code, 403);
   assert.strictEqual((await soc("/request", { name: "Pal_Ann" }, a)).code, 400);
@@ -2274,7 +2274,9 @@ test("Friends and messages: requests, DMs only between friends, filtered, privat
   assert.ok(!d.msgs[0].x.includes("example.com") && d.msgs[0].x.includes("###") && d.msgs[0].mine === false);
   assert.strictEqual((await soc("/me", undefined, b)).j.unread, 0);
   assert.strictEqual((await soc("/dm", { name: "Pal_Ben", text: "x".repeat(501) }, a)).code, 400);
-  // the list: private until its owner turns it on
+  // the list: shown until its owner turns it off
+  assert.strictEqual((await soc("/friends?name=Pal_Ann", undefined, c)).j.shown, true);
+  await soc("/settings", { showFriends: false }, a);
   assert.strictEqual((await soc("/friends?name=Pal_Ann", undefined, c)).j.shown, false);
   await soc("/settings", { showFriends: true, requests: false }, a);
   assert.deepStrictEqual((await soc("/friends?name=Pal_Ann", undefined, c)).j.friends, ["Pal_Ben"]);
