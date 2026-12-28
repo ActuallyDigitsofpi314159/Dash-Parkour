@@ -154,6 +154,11 @@ function blockedName(n) {
   return hit ? hit[0] : BLOCKED_E.includes(t) || BLOCKED_E.includes(q) ? t : "";
 }
 const BLOCKED_NAME_MSG = "That name isn't allowed in DASH Parkour. Pick another name to play.";
+// [2026-12-27] a name anyone online can read (the invite list) goes through the leaderboards'
+// word filter too (next to this file on the Pi): a made-up game could send any words there
+let FILTER = null;
+try { FILTER = require("./scores-filter"); } catch (e) {}
+const rudeName = (n) => !!blockedName(n) || (!!FILTER && FILTER.clean(n) !== n);
 // [v1.12] Admin keys aren't used any more: Digitsofpi and Kineto ("dev") and the helpers
 // they appoint are signed in to their D&K accounts. The scores server (on this Pi, the same
 // user) says who a D&K key is (the game sends it as key) or a username and password (this
@@ -179,6 +184,7 @@ function scoresAsk(p, data) {
     req.end(s);
   });
 }
+let passWrong = []; // when each wrong password was tried (the last 10 minutes)
 async function staffOf(body) {
   let j = null;
   const key = String((body && body.key) || "");
@@ -194,7 +200,17 @@ async function staffOf(body) {
     return who;
   }
   if (body && body.user && body.pass) {
+    // [2026-12-27] 30 wrong passwords in 10 minutes from anywhere, and none are tried for a
+    // while (signing in from the game uses the account key, which this doesn't touch)
+    const t = Date.now();
+    passWrong = passWrong.filter((x) => t - x < 600000);
+    if (passWrong.length >= 30) {
+      notifyOnce("passguess", 3600 * 1000, "Admin password guessing", "30 wrong admin passwords in 10 minutes. The party server's password sign-in is paused for a bit (signing in from the game still works).", { tags: "lock", priority: "high", click: null });
+      return null;
+    }
+    passWrong.push(t); // (counted before the answer; taken back when it was right)
     j = await scoresAsk("/check", { name: String(body.user).slice(0, 16), pass: String(body.pass).slice(0, 64) });
+    if (j && j.role) passWrong.splice(passWrong.indexOf(t), 1);
     return j && j.role ? { name: j.role === "dev" ? j.dev : j.name, shown: j.name, role: j.role } : null;
   }
   return null;
@@ -226,13 +242,15 @@ function noAccountMsg(body) {
 // ""): who, or null (and the answer is sent). 5 wrong tries a minute from one address.
 const NOT_STAFF = "Sign in to the D&K account of Digitsofpi, Kineto or a helper first.";
 async function staffGate(res, ip, body, need, what) {
-  const t = adminTries.get(ip) || { t: Date.now(), n: 0 };
+  const from = netKey(ip) || String(ip);
+  const t = adminTries.get(from) || { t: Date.now(), n: 0 };
   if (t.n >= 5) { fail(res, 429, "Too many wrong tries. Wait a minute."); return null; }
+  t.n++; // (taken back below when it's right)
+  adminTries.set(from, t);
   const who = await staffOf(body);
+  if (who) t.n--;
   if (who && (need !== "dev" || who.role === "dev")) return who;
   if (!who) {
-    t.n++;
-    adminTries.set(ip, t);
     if (t.n === 5) notifyOnce("admguess:" + ipKey(ip), 3600 * 1000, "Admin guessing", "Someone got 5 admin sign-ins wrong in a minute and is locked out for now (address " + ipKey(ip).slice(0, 8) + "). Check dash-party errors.", { tags: "lock", priority: "high", click: null });
     log("ADMIN: not staff (" + (what || "?") + ") from", ipKey(ip).slice(0, 8));
   }
@@ -614,6 +632,21 @@ function statDay(t) {
   }
   return d;
 }
+// [2026-12-27] a new made-up device id every time filled the stats file without end: so many
+// new devices a day are counted from one connection, and in all
+const NEW_DEVS_NET = 500, NEW_DEVS_DAY = 5000;
+let newDevs = { day: "", n: 0, nets: new Map() };
+const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+function countable(d, h, net, now) {
+  if (own(d.seen, h)) return true;
+  const day = dayKey(now);
+  if (newDevs.day !== day) newDevs = { day, n: Object.keys(d.seen).length, nets: new Map() };
+  const n = newDevs.nets.get(net) || 0;
+  if (newDevs.n >= NEW_DEVS_DAY || n >= NEW_DEVS_NET) return false;
+  newDevs.n++;
+  newDevs.nets.set(net, n + 1);
+  return true;
+}
 function statHello(dev, mp, game, extra) {
   if (!dev) return "";
   const now = Date.now();
@@ -628,6 +661,7 @@ function statHello(dev, mp, game, extra) {
   online.set(h, { seen: now, mp: !!mp, game: !!game, name: extra.name || "", inv: extra.inv !== false, pid, banned: !!extra.banned, app: appOf(extra.app) });
   pstats.hellos++;
   const d = statDay(now);
+  if (!countable(d, h, extra.net || "", now)) return h; // (online all the same, just not counted)
   // [v1.10] seen today (a visit); it counts as a player in statReal, after a minute of play
   d.seen[h] = 1;
   if (mp) d.mpSeen[h] = 1;
@@ -700,6 +734,7 @@ const MP_MODES = ["linked", "race", "relay", "freeze"]; // [v1.10] // different 
 function statPlay(h, d, was, now, game, extra) {
   if (!d.time) Object.assign(d, { time: {}, gameTime: 0, skinTime: {}, skinDev: {}, levels: 0, won: 0 });
   if (!pstats.prog) Object.assign(pstats, { prog: {}, won: {} });
+  if (extra.skin && extra.skin in {}) extra.skin = ""; // ("constructor" and the like aren't skins)
   // playtime: up to 20 s per hello, only if the last hello was recent and the game is showing
   if (extra.vis && was && now - was.seen < ONLINE_MS) {
     const dt = Math.min(20, (now - was.seen) / 1000);
@@ -710,7 +745,7 @@ function statPlay(h, d, was, now, game, extra) {
       if (!d.modeTime) d.modeTime = {};
       d.modeTime[extra.md] = Math.round(((d.modeTime[extra.md] || 0) + dt) * 10) / 10;
     }
-    if (extra.skin) {
+    if (extra.skin && (own(d.skinTime, extra.skin) || Object.keys(d.skinTime).length < SKIN_MAX)) {
       d.skinTime[extra.skin] = (d.skinTime[extra.skin] || 0) + dt;
     }
   } else if (!(h in d.time)) {
@@ -719,7 +754,7 @@ function statPlay(h, d, was, now, game, extra) {
   const real = statReal(h, d, now);
   // skin: which players used it today ([v1.10] players who played a minute)
   const sk = extra.skin;
-  if (real && sk && (d.skinDev[sk] || Object.keys(d.skinDev).length < SKIN_MAX)) {
+  if (real && sk && (own(d.skinDev, sk) || Object.keys(d.skinDev).length < SKIN_MAX)) {
     const ds = d.skinDev[sk] || (d.skinDev[sk] = {});
     ds[h] = 1;
   }
@@ -1317,6 +1352,9 @@ function send(res, code, obj) {
   res.end(body);
 }
 const fail = (res, code, error, extra) => send(res, code, Object.assign({ error }, extra || {}));
+// [2026-12-27] ("toString", "valueOf" and "__proto__" sent as names are left out: an object
+// with its own toString can't be turned into text, so it failed the whole request)
+const plain = (k, v) => (k === "toString" || k === "valueOf" || k === "__proto__" ? undefined : v);
 function readBody(req) {
   return new Promise((resolve, reject) => {
     let size = 0;
@@ -1330,7 +1368,7 @@ function readBody(req) {
     });
     req.on("end", () => {
       try {
-        const v = chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : {};
+        const v = chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8"), plain) : {};
         resolve(v && typeof v === "object" && !Array.isArray(v) ? v : {});
       } catch (e) {
         reject(e);
@@ -1572,11 +1610,14 @@ function statusPage(req, res) {
 
 // ---------------- the API ----------------
 async function handle(req, res) {
-  const url = new URL(req.url, "http://x");
+  let url;
+  try { url = new URL(req.url, "http://x"); } catch (e) { return fail(res, 400, "Bad address."); }
   const p0 = url.pathname.replace(/\/+$/, "") || "/";
   const ip = clientIp(req);
   if (req.method === "OPTIONS") return send(res, 204, {});
-  if (limited(ip, req.method === "GET" ? 1 : 2)) return fail(res, 429, "Too many requests. Slow down a little.");
+  // [2026-12-27] (and a ceiling for a whole IPv6 /64: a new address each time got round it)
+  const cost = req.method === "GET" ? 1 : 2;
+  if (limited(ip, cost) || (ip.includes(":") && limited("net " + netKey(ip), cost, 600))) return fail(res, 429, "Too many requests. Slow down a little.");
   // [v1.11] being moved to another Pi (or updated): the games show this message
   if (maint && p0.startsWith("/api/") && p0 !== "/api/health") return send(res, 503, { error: maint, maint });
 
@@ -1688,7 +1729,7 @@ async function handle(req, res) {
     // [v1.7] (not listed under a developer's name)
     // [v1.9] vis: the game is on screen; skin, lv (levels beaten), won: for dash-party stats
     const skin = clean(body.skin, 24).replace(/[^\w '.!?-]/g, "");
-    const h = statHello(bdev, body.mp, body.game, { name: devName(hname) ? "" : hname, inv: body.inv !== 0 && body.inv !== false, banned, vis: body.vis !== 0 && body.vis !== false, skin, lv: body.lv, won: !!body.won, md: body.md, app: body.app });
+    const h = statHello(bdev, body.mp, body.game, { name: devName(hname) || rudeName(hname) ? "" : hname, inv: body.inv !== 0 && body.inv !== false, banned, vis: body.vis !== 0 && body.vis !== false, skin, lv: body.lv, won: !!body.won, md: body.md, app: body.app, net: netKey(ip) || ip });
     const out = { online: onlineNow().n };
     if (invite && Date.now() < invite.until && invite.fromDev !== bdev && parties.has(invite.party) && !banned && !(invite.skip && invite.skip.has(devHash(bdev))) && appOf(invite.app) === appOf(body.app)) {
       out.invite = { id: invite.id, from: invite.from, party: invite.party, name: invite.name, token: invite.token };
@@ -1794,7 +1835,7 @@ async function handle(req, res) {
     const box = inbox.get(to) || [];
     // (one invite per party in the box: the newest)
     let vfrom = clean(body.from, 16) || (who ? clean(who.name, 16) : "A player");
-    if (devName(vfrom) && !who) vfrom = "A player"; // [v1.7] (a developer's name needs the key)
+    if ((devName(vfrom) || rudeName(vfrom)) && !who) vfrom = "A player"; // [v1.7] (a developer's name needs the key)
     const v = { id: id(6), from: vfrom, dev: !!who, party: pp.id, name: pp.name, token, until: now + PINV_MS };
     inbox.set(to, box.filter((x) => x.party !== pp.id).concat(v).slice(-5));
     hEvent(pp, "invite", v.from + " -> " + clean(target.name, 16));
@@ -2044,11 +2085,12 @@ async function handle(req, res) {
 
   // [2026-12-15] DK Remote's relay logins (signed with its secret; see dkRemoteTurn)
   if (p0 === "/api/dkremote/turn" && req.method === "POST") {
-    const hits = (dkHits.get(ip) || []).filter((at) => Date.now() - at < 3600 * 1000);
+    const from = netKey(ip) || ip;
+    const hits = (dkHits.get(from) || []).filter((at) => Date.now() - at < 3600 * 1000);
     if (hits.length >= 30) return fail(res, 429, "Too many.");
     hits.push(Date.now());
     if (dkHits.size > 1000) dkHits.clear();
-    dkHits.set(ip, hits);
+    dkHits.set(from, hits);
     return dkRemoteTurn(res, body);
   }
 
@@ -2094,13 +2136,14 @@ async function handle(req, res) {
       return fail(res, 403, BLOCKED_NAME_MSG, { badName: true });
     }
     if (devName(body.host)) {
-      const t = adminTries.get(ip) || { t: Date.now(), n: 0 };
+      const from = netKey(ip) || String(ip);
+      const t = adminTries.get(from) || { t: Date.now(), n: 0 };
       if (t.n >= 5) return fail(res, 429, "Too many wrong tries. Wait a minute.");
       const who = body.key ? await staffOf(body) : null;
       if (!who || who.role !== "dev" || who.name !== devName(body.host)) {
         if (body.key) {
           t.n++;
-          adminTries.set(ip, t);
+          adminTries.set(from, t);
         }
         log("NAME: a developer's name without their account (party)", ipKey(ip).slice(0, 8));
         return fail(res, 403, DEV_NAME_MSG, { devName: true });
