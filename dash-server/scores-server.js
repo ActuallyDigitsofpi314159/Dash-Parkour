@@ -2075,7 +2075,7 @@ async function handle(req, res) {
         const [code, obj] = ACHAT.send(me, b.text);
         return code === 200 ? ok(obj) : fail(code, obj.error);
       }
-      return ok(await ACHAT.poll(me, b.after, Number(b.wait) || 0, role !== "dev"));
+      return ok(await ACHAT.poll(me, b.after, Number(b.wait) || 0, role !== "dev", b.seen));
     }
     // [2026-12-18] who is being held off, how hard the site is being hit: Digits and Kineto
     if (c === "/guard") {
@@ -2232,7 +2232,7 @@ function helperView(c, o) {
 // [2026-12-26] the tasks waiting for a staff member: helpers get the runs (not their own) and Code
 // Lab's queues; Digits and Kineto also get password resets and the chat, message and bug reports
 // the order of the cards: reports about people first, documentation last; oldest first within each
-const RANK = { message: 1, chat: 1, comment: 1, program: 1, subpost: 1, watch: 2, reset: 3, avatar: 4, asset: 4, bug: 5, contest: 6, run: 7, doc: 8 };
+const RANK = { staffchat: 1, message: 1, chat: 1, comment: 1, program: 1, subpost: 1, watch: 2, reset: 3, avatar: 4, asset: 4, bug: 5, contest: 6, run: 7, doc: 8 };
 async function staffTasks(me, role) {
   const nameOf = (id) => (DB.players.list[id] || {}).name || "";
   const out = [];
@@ -2242,6 +2242,9 @@ async function staffTasks(me, role) {
     out.push({ kind: "run", id: r.id, at: r.at, title: r.what + " by " + r.name, data: { ...r, game: g.game } });
   }
   out.push(...(await LAB.tasks(me, nameOf, role)));
+  // [2026-12-28] unread messages in the admins' chat
+  const u = ACHAT.unread(me, role !== "dev");
+  if (u.n) out.push({ kind: "staffchat", id: u.last, at: u.at, title: u.n + " unread message" + (u.n === 1 ? "" : "s") + " in the admin chat", data: { n: u.n } });
   if (role === "dev") {
     const cmd = (c) => adminCmd(c, {}, () => null, false, me.name)[1];
     for (const w of watchList()) if (WATCH.isNew(w.marks, watch.seen[w.id])) out.push({ kind: "watch", id: w.id, at: w.at, title: "Suspicious accounts: " + (w.accounts.slice(0, 3).map((a) => a.name).join(", ") || "sign-up bot"), data: w });

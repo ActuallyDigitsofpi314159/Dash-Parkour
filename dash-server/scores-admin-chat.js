@@ -5,6 +5,7 @@
 // the role before anything here runs. The last KEEP messages are kept
 // in DATA_DIR/admin-chat.json (written to a temporary file and renamed). Live: a client asks
 // "anything after message N?" and the answer waits (up to 25 seconds) until there is something.
+// [2026-12-28] It keeps how far each of them has read, so unread messages show as a task.
 const fs = require("fs");
 const path = require("path");
 
@@ -12,11 +13,14 @@ const KEEP = 500, MAX = 1000, WAIT_MAX = 25000, HERE_MS = 45000;
 
 function open({ dir, now }) {
   const file = path.join(dir, "admin-chat.json");
-  let M = [], seq = 0, helperFrom = null;
+  let M = [], seq = 0, helperFrom = null, readFrom = null;
+  const read = {}; // account id -> the last message they have had on screen
   try {
     const j = JSON.parse(fs.readFileSync(file, "utf8"));
     if (Array.isArray(j.m)) { M = j.m.slice(-KEEP); seq = Math.max(Number(j.seq) || 0, M.length ? M[M.length - 1].id : 0); }
     if (j.helperFrom >= 0) helperFrom = Number(j.helperFrom);
+    if (j.readFrom >= 0) readFrom = Number(j.readFrom);
+    Object.assign(read, j.read);
   } catch (e) { /* no chat yet */ }
   const waiting = new Set();
   const seen = new Map(); // account id -> { name, at }: who is looking at the chat
@@ -25,11 +29,21 @@ function open({ dir, now }) {
     try {
       fs.mkdirSync(dir, { recursive: true });
       const tmp = file + ".tmp";
-      fs.writeFileSync(tmp, JSON.stringify({ seq, m: M, helperFrom }));
+      fs.writeFileSync(tmp, JSON.stringify({ seq, m: M, helperFrom, readFrom, read }));
       fs.renameSync(tmp, file);
     } catch (e) { /* kept in memory still */ }
   }
   if (helperFrom === null) { helperFrom = seq; if (seq) save(); }
+  // (nothing said before this was counted is unread)
+  if (readFrom === null) { readFrom = seq; if (seq) save(); }
+  const readTo = (id) => (read[id] === undefined ? readFrom : read[id]);
+  function mark(id, upTo) { if (upTo > readTo(id)) { read[id] = upTo; save(); } }
+  // what others said that this one hasn't had on screen: { n, last, at }
+  function unread(me, helper) {
+    const from = Math.max(readTo(me.id), helper ? helperFrom : 0);
+    const list = M.filter((x) => x.id > from && x.by !== me.id), end = list[list.length - 1];
+    return { n: list.length, last: end ? end.id : 0, at: end ? end.at : 0 };
+  }
   const here = () => [...seen.values()].filter((x) => now() - x.at < HERE_MS).map((x) => x.name);
   const since = (after) => M.filter((x) => x.id > after).slice(-200);
 
@@ -41,16 +55,19 @@ function open({ dir, now }) {
     const m = { id: ++seq, at: now(), by: me.id, name: me.name, text };
     M.push(m);
     if (M.length > KEEP) M = M.slice(-KEEP);
+    read[me.id] = seq; // (writing here, they're reading it)
     save();
     for (const wake of [...waiting]) wake();
     return [200, { message: m }];
   }
   // what came after message `after` (0: the latest ones); waits up to `wait` ms for something new.
-  // helper: only from helperFrom on
-  function poll(me, after, wait, helper) {
+  // helper: only from helperFrom on. seen: false while their page is out of sight
+  function poll(me, after, wait, helper, seen2) {
     seen.set(me.id, { name: me.name, at: now() });
     after = Number(after) || 0;
     if (after > seq) after = 0; // (the chat started over)
+    // ("after N" says they have everything up to N)
+    if (seen2 !== false) mark(me.id, after);
     if (helper) after = Math.max(after, helperFrom);
     const reply = () => ({ messages: since(after), last: seq, here: here() });
     const first = since(after);
@@ -62,7 +79,7 @@ function open({ dir, now }) {
       waiting.add(wake);
     });
   }
-  return { send, poll };
+  return { send, poll, unread };
 }
 
 module.exports = { open };

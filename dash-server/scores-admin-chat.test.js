@@ -54,3 +54,21 @@ test("admin chat: helpers see what was said from when they were let in", async (
   fs.rmSync(dir, { recursive: true, force: true });
   fs.rmSync(dir2, { recursive: true, force: true });
 });
+
+test("admin chat: what others said is unread until you've had it on screen", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "achat-"));
+  const C = open({ dir, now: () => 5000 });
+  const a = { id: 1, name: "Digitsofpi" }, k = { id: 2, name: "Kineto" };
+  C.send(a, "one");
+  C.send(a, "two");
+  assert.strictEqual(C.unread(a).n, 0, "your own never is");
+  assert.strictEqual(C.unread(k).n, 2);
+  const r = await C.poll(k, 0, 0);
+  assert.strictEqual(C.unread(k).n, 2, "sent, but not yet said to have arrived");
+  await C.poll(k, r.last, 0, false, false);
+  assert.strictEqual(C.unread(k).n, 2, "their page was out of sight");
+  await C.poll(k, r.last, 0);
+  assert.strictEqual(C.unread(k).n, 0);
+  C.send(a, "three");
+  assert.strictEqual(open({ dir, now: () => 5000 }).unread(k).n, 1, "kept across a restart");
+});

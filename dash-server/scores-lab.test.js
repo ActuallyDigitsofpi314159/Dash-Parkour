@@ -2257,3 +2257,30 @@ test("the team: everyone with the helper role now, for the Contributors page", a
   assert.ok(!(await names()).includes("Team_Helper"));
   assert.ok(h);
 });
+
+// [2026-12-28] the three dots' quick hide: no report needed, and the admin page can Undo it
+test("quick hide: staff hide a program or a comment straight away, and undo it; players can't", async () => {
+  const ok = await named("Qh_Owner"), pk = await named("Qh_Player"), hk = await named("Qh_Helper"), dk = await kin();
+  Object.values(S.DB.players.list).find((x) => x.name === "Qh_Helper").helper = Date.now();
+  const p = (await make(ok)).j.program;
+  const cid = (await call("/api/lab/comment", { id: p.id, text: "something to hide" }, pk)).j.comment.id;
+  const hide = (body, k) => call("/api/admin/lab/qhide", body, k);
+  const shown = async () => (await call("/api/lab/comments?id=" + p.id)).j.comments.length;
+  const reports = async () => (await call("/api/admin/lab/reports", {}, dk)).j;
+  assert.strictEqual((await hide({ id: p.id }, pk)).code, 403);
+  assert.strictEqual((await hide({ id: p.id, cid }, hk)).code, 200);
+  assert.strictEqual(await shown(), 0);
+  assert.strictEqual((await hide({ id: p.id, cid }, hk)).code, 409);
+  const rc = (await reports()).comments.find((x) => x.cid === cid);
+  assert.deepStrictEqual([rc.state, rc.quick], ["deleted", true]);
+  assert.strictEqual((await call("/api/admin/lab/creport", { id: rc.id, action: "undo" }, hk)).code, 200);
+  assert.strictEqual(await shown(), 1);
+  assert.strictEqual((await reports()).comments.find((x) => x.id === rc.id).state, "dismissed");
+  assert.strictEqual((await hide({ id: p.id }, hk)).code, 200);
+  const view = async () => (await call("/api/lab/program?id=" + p.id, undefined, ok)).j.program;
+  assert.strictEqual((await view()).modHidden, true);
+  const rp = (await reports()).programs.find((x) => x.pid === p.id);
+  assert.deepStrictEqual([rp.state, rp.reasonText, rp.quick], ["hidden", "Quick hide", true]);
+  assert.strictEqual((await call("/api/admin/lab/report", { id: rp.id, action: "undo" }, hk)).code, 200);
+  assert.ok(!(await view()).modHidden);
+});

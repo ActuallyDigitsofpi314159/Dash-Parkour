@@ -2443,13 +2443,18 @@ function open(opts) {
     DOCS.get("/docs/pending", null, { role, nameOf, fail: () => {}, ok: (j) => { for (const v of j.pending) add("doc", v.id, v.at, "Documentation: " + v.entryName, v); } });
     return out;
   }
+  // a decision undone: the report is open again (a quick hide never had one: it's dismissed)
+  function reopen(x, by) {
+    if (x.quick) Object.assign(x, { state: "dismissed", decidedBy: by, decidedAt: now() });
+    else { x.state = "open"; delete x.decidedBy; delete x.decidedAt; }
+  }
   async function admin(c, b, me, nameOf, idOf, role) {
     const by = me.name;
     // [2026-12-19] Digits and Kineto ("dev") can do all of it. The helpers can read the reports and the pictures and decide them,
     // but only in ways that can be undone: dismiss, hide (a post, a program, a comment) and approve or reject a picture all have
     // an Undo. Deleting a program, the no-limit list and everything else here stays with Digits and Kineto.
     const dev = role === "dev";
-    if (!dev && !["/reports", "/avatars", "/avatar", "/snapshot", "/report", "/unhide", "/creport", "/sreport", "/contests", "/contest", "/assets", "/asset"].includes(c)) return [403, { error: "Only Digits and Kineto can do that." }];
+    if (!dev && !["/reports", "/avatars", "/avatar", "/snapshot", "/report", "/unhide", "/qhide", "/creport", "/sreport", "/contests", "/contest", "/assets", "/asset"].includes(c)) return [403, { error: "Only Digits and Kineto can do that." }];
     // [2026-12-18] accounts with no limit on new programs: { name } to look, { name, on: true|false } to change
     if (c === "/unlimited") {
       if (b.name !== undefined) {
@@ -2561,7 +2566,8 @@ function open(opts) {
         const m0 = I.programs[r.pid];
         if (r.state === "hidden" && m0 && m0.mod && !(await setMeta(m0, { mod: undefined, cleared: m0.v }))) return [409, { error: "The program changed meanwhile. Try again." }];
         lists.at = 0;
-        for (const x of Object.values(R.p)) if (x === r || (x.pid === r.pid && x.state === r.state && x.decidedAt === r.decidedAt)) { x.state = "open"; delete x.decidedBy; delete x.decidedAt; }
+        const was = r.state, when = r.decidedAt;
+        for (const x of Object.values(R.p)) if (x === r || (x.pid === r.pid && x.state === was && x.decidedAt === when)) reopen(x, by);
         saveReports("p");
         log("ADMIN", by, "undid the decision on Code Lab report", r.id);
         return [200, { ok: true, text: "Undone: the report is open again" + (m0 && !m0.hidden ? " and the program is back in the lists." : ".") }];
@@ -2593,6 +2599,38 @@ function open(opts) {
       saveReports("p");
       log("ADMIN", by, state, "Code Lab report", r.id, "on", r.pid);
       return [200, { ok: true, text }];
+    }
+    // [2026-12-28] quick hide, from the three dots on a program or a comment: { id, cid? }. No report
+    // needed first; it goes in with the reports as already decided, so the admin page can Undo it.
+    if (c === "/qhide") {
+      const m = I.programs[String(b.id || "")];
+      if (!m) return [404, { error: "That program is gone." }];
+      const cid = String(b.cid || ""), C = cid ? cfOf(m.id) : null;
+      const x = cid ? C.list.find((y) => String(y.id) === cid && !y.del) : null;
+      if (cid && !x) return [409, { error: "That comment is gone already." }];
+      if (!dev && (infoOf(cid ? x.by : m.by) || {}).role === "dev") return [403, { error: "Only Digits and Kineto can hide that." }];
+      const box = cid ? R.c : R.p, rec = { id: newId((k) => !!box[k], 10), at: now(), by, byId: me.id, byRole: role, pid: m.id, title: m.title, note: "", quick: true };
+      const decided = { state: cid ? "deleted" : "hidden", decidedBy: by, decidedAt: now() };
+      if (cid) {
+        saveC(m.id, { ...C, list: C.list.map((z) => (z === x ? { ...z, del: { at: now(), by, mod: true } } : z)) });
+        Object.assign(rec, { cid: x.id, author: { id: x.by, name: nameOf(x.by) || x.name }, text: x.raw || x.x, shown: x.x, hist: x.hist || [] });
+      } else {
+        if (m.mod && !m.mod.auto) return [409, { error: "A moderator has it hidden already." }];
+        if (busy.has(m.id)) return [409, { error: "The program is being saved right now. Try again." }];
+        Object.assign(rec, { author: { id: m.by, name: nameOf(m.by) || m.name }, v: m.v, reason: "Quick hide" });
+        fs.mkdirSync(RDIR, { recursive: true, mode: 0o700 });
+        fs.copyFileSync(fileOf(m.id), snapOf(rec.id));
+        if (!(await setMeta(m, { mod: { by, at: now() } }))) return [409, { error: "The program changed meanwhile. Try again." }];
+        lists.at = 0;
+      }
+      box[rec.id] = rec;
+      // (the open reports on it are decided with it)
+      for (const o of Object.values(box)) if (o === rec || (o.state === "open" && (cid ? o.cid === x.id : o.pid === m.id))) Object.assign(o, decided);
+      saveReports(cid ? "c" : "p");
+      if (cid) modTold(x.by, "Your comment \"" + String(x.x).slice(0, 60) + "\" on \"" + m.title + "\" was taken down by a moderator.", b.why, m.id, m.title);
+      else modTold(m.by, "Your program \"" + m.title + "\" was hidden by a moderator.", b.why, m.id, m.title);
+      log("ADMIN", by, "quick-hid", cid ? "a comment on" : "Code Lab program", m.id);
+      return [200, { ok: true, text: "Hidden. To undo it: the admin page, History, Code Lab." }];
     }
     // a moderator's hide undone (the owner's own hide stays as it was)
     if (c === "/unhide") {
@@ -2629,7 +2667,8 @@ function open(opts) {
           const C = cfOf(r.pid);
           if (C.list.some((x) => x.id === r.cid && x.del && x.del.mod)) saveC(r.pid, { ...C, list: C.list.map((x) => (x.id === r.cid && x.del && x.del.mod ? (({ del, ...rest }) => rest)(x) : x)) });
         }
-        for (const x of Object.values(R.c)) if (x === r || (x.cid === r.cid && x.state === r.state && x.decidedAt === r.decidedAt)) { x.state = "open"; delete x.decidedBy; delete x.decidedAt; }
+        const was = r.state, when = r.decidedAt;
+        for (const x of Object.values(R.c)) if (x === r || (x.cid === r.cid && x.state === was && x.decidedAt === when)) reopen(x, by);
         saveReports("c");
         log("ADMIN", by, "undid the decision on Code Lab comment report", r.id);
         return [200, { ok: true, text: "Undone: the comment is back and the report is open again." }];
