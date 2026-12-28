@@ -2064,6 +2064,8 @@ test("temp ban: locked for that many seconds (no sign-in, saves, multiplayer), t
   assert.strictEqual((await call("/api/name", { name: "Temp_Ban1", pass: PW, mode: "login" }, undefined, "203.0.113.77")).code, 403, "no sign-in");
   assert.strictEqual((await adm("/who", { key: k })).j.name, "", "no multiplayer");
   assert.ok((await call("/api/admin/banned", {}, await kin())).j.banned.some((x) => x.name === "Temp_Ban1" && x.until));
+  // [2026-12-28] and it is in their notifications
+  assert.match((await call("/api/lab/notes", undefined, k)).j.notes[0].text, /Your account was banned for 2 minutes\./);
   // it ends by itself
   p.lock.until = Date.now() - 1;
   assert.strictEqual((await call("/api/save", { game: "dash", data: "abc", base: 0 }, k)).code, 200);

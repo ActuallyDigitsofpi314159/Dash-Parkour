@@ -803,6 +803,11 @@ function open(opts) {
     noteTo(to, { k: "mod", by: 0, name: "D&K team", ...(pid ? { pid, title } : {}), x: what + " Why: " + reason });
     if (opts.tell) opts.tell(to, { text: what, why: reason });
   }
+  // [2026-12-28] a temp ban is in your notifications too (the ban box says it while it lasts; this stays after)
+  function banTold(to, secs, why) {
+    const n = secs >= 86400 ? [Math.round(secs / 86400), "day"] : secs >= 3600 ? [Math.round(secs / 3600), "hour"] : secs >= 60 ? [Math.round(secs / 60), "minute"] : [secs, "second"];
+    noteTo(to, { k: "mod", by: 0, name: "D&K team", x: "Your account was banned for " + n[0] + " " + n[1] + (n[0] === 1 ? "" : "s") + "." + (why ? " Why: " + why : "") });
+  }
   // ---- subpages ----
   // [2026-12-17] a subpage is one of its owner's programs (pid), with a little more: people
   // subscribe to it, and its owner posts updates on it that reach them as notifications. (One
@@ -2766,7 +2771,7 @@ function open(opts) {
     }
     return out;
   }
-  return { recentComments, handle, admin, tasks, flush, load, takeAccounts, giveBack, voterIds, tidy: testTidy, put: testPut, relist: () => { lists.at = 0; }, contests: () => K, index: () => I, votes: () => V, reports: () => R, fileOf, thumbOf, used: (pid) => usedBy.get(pid) || 0, profiles: () => P, notes: () => NT, bots: BOT, setLabMax: (n) => { labMax = n || LAB_MAX; } };
+  return { banTold, recentComments, handle, admin, tasks, flush, load, takeAccounts, giveBack, voterIds, tidy: testTidy, put: testPut, relist: () => { lists.at = 0; }, contests: () => K, index: () => I, votes: () => V, reports: () => R, fileOf, thumbOf, used: (pid) => usedBy.get(pid) || 0, profiles: () => P, notes: () => NT, bots: BOT, setLabMax: (n) => { labMax = n || LAB_MAX; } };
 }
 
 module.exports = { open, pagesUrl, FORMATS, SRC_MAX, BODY_MAX, LIMITS, IP_LIMITS, NEW_DAYS, NEW_CREATE_DAY, NEW_ACCOUNT_MAX, NEW_PROGRAM_MAX, NEW_CODE_MAX, ACCOUNT_MAX, REPORT_REASONS, HOT_GRAVITY, HOT_OFFSET, header, stripHeader, unpack, jpegSize, thumbIn, canvasIn };

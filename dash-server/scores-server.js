@@ -392,6 +392,7 @@ function tempBan(p, secs, by, msgs, why) {
   if (!(secs >= 1 && secs <= 10 * 365 * 86400)) return "Give the seconds as a number from 1 up.";
   p.lock = { until: now() + secs * 1000, at: now(), by: by || "", secs, msgs: cleanMsgs(msgs), ...(cleanWhy(why) ? { why: cleanWhy(why) } : {}) };
   save("players");
+  LAB.banTold(p.id, secs, p.lock.why);
   log("TEMP BANNED", p.name, "for", secs + "s", "by", by || "?");
   partyKick(p.name);
   return "";
