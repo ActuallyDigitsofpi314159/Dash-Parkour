@@ -72,3 +72,22 @@ test("admin chat: what others said is unread until you've had it on screen", asy
   C.send(a, "three");
   assert.strictEqual(open({ dir, now: () => 5000 }).unread(k).n, 1, "kept across a restart");
 });
+
+test("admin chat: the others see who is typing, until they send, stop or go quiet", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "achat-"));
+  let t = 1000;
+  const C = open({ dir, now: () => t });
+  const a = { id: 1, name: "Digitsofpi" }, k = { id: 2, name: "Kineto" };
+  const waiting = C.poll(k, 0, 5000);
+  setTimeout(() => C.type(a, true), 20);
+  assert.deepStrictEqual((await waiting).typing, ["Digitsofpi"], "a waiting poll answers at once");
+  assert.deepStrictEqual((await C.poll(a, 0, 0)).typing, [], "not your own");
+  C.type(a, false);
+  assert.deepStrictEqual((await C.poll(k, 0, 0)).typing, []);
+  C.type(a, true);
+  C.send(a, "done");
+  assert.deepStrictEqual((await C.poll(k, 0, 0)).typing, []);
+  C.type(a, true);
+  t += 7000;
+  assert.deepStrictEqual((await C.poll(k, 0, 0)).typing, []);
+});

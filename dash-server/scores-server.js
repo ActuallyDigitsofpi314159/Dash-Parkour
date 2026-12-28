@@ -2067,9 +2067,13 @@ async function handle(req, res) {
     }
     // [2026-12-18] the admins' chat: Digits and Kineto, checked here. [2026-12-26] And the helpers,
     // who see what was said from when they were let in
-    if (c === "/chat/send" || c === "/chat/poll") {
+    if (c === "/chat/send" || c === "/chat/poll" || c === "/chat/typing") {
       const no = staffCheck();
       if (no !== null) return no;
+      if (c === "/chat/typing") {
+        ACHAT.type(me, b.on !== false);
+        return ok({ ok: true });
+      }
       if (c === "/chat/send") {
         if (over("adminchat", "p" + me.id, 30, 10000)) return fail(429, "Slow down a little.");
         const [code, obj] = ACHAT.send(me, b.text);

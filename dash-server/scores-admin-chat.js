@@ -9,7 +9,7 @@
 const fs = require("fs");
 const path = require("path");
 
-const KEEP = 500, MAX = 1000, WAIT_MAX = 25000, HERE_MS = 45000;
+const KEEP = 500, MAX = 1000, WAIT_MAX = 25000, HERE_MS = 45000, TYPING_MS = 6000;
 
 function open({ dir, now }) {
   const file = path.join(dir, "admin-chat.json");
@@ -22,7 +22,8 @@ function open({ dir, now }) {
     if (j.readFrom >= 0) readFrom = Number(j.readFrom);
     Object.assign(read, j.read);
   } catch (e) { /* no chat yet */ }
-  const waiting = new Set();
+  const waiting = new Map(); // a waiting poll's wake-up -> whose it is
+  const typing = new Map(); // account id -> { name, at }: who is writing right now
   const seen = new Map(); // account id -> { name, at }: who is looking at the chat
 
   function save() {
@@ -57,9 +58,17 @@ function open({ dir, now }) {
     if (M.length > KEEP) M = M.slice(-KEEP);
     read[me.id] = seq; // (writing here, they're reading it)
     save();
-    for (const wake of [...waiting]) wake();
+    typing.delete(me.id);
+    for (const wake of [...waiting.keys()]) wake();
     return [200, { message: m }];
   }
+  // [2026-12-28] writing (on) or stopped: the others' waiting polls answer at once
+  function type(me, on) {
+    if (on) typing.set(me.id, { name: me.name, at: now() });
+    else if (!typing.delete(me.id)) return;
+    for (const [wake, id] of [...waiting]) if (id !== me.id) wake();
+  }
+  const writing = (me) => [...typing].filter(([id, x]) => id !== me.id && now() - x.at < TYPING_MS).map(([, x]) => x.name);
   // what came after message `after` (0: the latest ones); waits up to `wait` ms for something new.
   // helper: only from helperFrom on. seen: false while their page is out of sight
   function poll(me, after, wait, helper, seen2) {
@@ -69,17 +78,17 @@ function open({ dir, now }) {
     // ("after N" says they have everything up to N)
     if (seen2 !== false) mark(me.id, after);
     if (helper) after = Math.max(after, helperFrom);
-    const reply = () => ({ messages: since(after), last: seq, here: here() });
+    const reply = () => ({ messages: since(after), last: seq, here: here(), typing: writing(me) });
     const first = since(after);
     if (first.length || !wait) return Promise.resolve(reply());
     return new Promise((resolve) => {
       let timer = null;
       const wake = () => { clearTimeout(timer); waiting.delete(wake); resolve(reply()); };
       timer = setTimeout(wake, Math.min(Number(wait) || 0, WAIT_MAX));
-      waiting.add(wake);
+      waiting.set(wake, me.id);
     });
   }
-  return { send, poll, unread };
+  return { send, poll, unread, type };
 }
 
 module.exports = { open };
