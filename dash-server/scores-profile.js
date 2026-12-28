@@ -3,11 +3,12 @@
 // status, and each account's own profile settings.
 //
 // What anyone sees: name, join date, online or last online, most played games, best places and
-// the badges the owner picked. Never the email. A banned account shows only its name; a private
+// the badges the owner picked. [2026-12-28] An owner who turns off "Show when I'm online" shows
+// as "Not showing" everywhere (profiles and friends lists): no online, no last online is sent. Never the email. A banned account shows only its name; a private
 // one only its name, except to its friends and staff. All decided here, not in the page.
 //
-// Kept on the player record: on (last online), private, notify, got (DASH badges the game says
-// were earned), badges (the three picked to show).
+// Kept on the player record: on (last online), private, notify, hideOn (online status not shown),
+// got (DASH badges the game says were earned), badges (the three picked to show).
 
 const ONLINE = 100000, KEEP_ON = 10 * 60000, BADGES_SHOWN = 3, BADGES_MAX = 120;
 const BADGE_KEY = /^[A-Za-z0-9]{2,40}$/;
@@ -31,6 +32,9 @@ function open(o) {
     return t || p.at || 0;
   }
   const online = (id) => now() - (live.get(id) || 0) < ONLINE;
+  // [2026-12-28] what others may see: nothing for an account that hides its online status
+  const hidesOn = (id) => !!(DB.players.list[id] || {}).hideOn;
+  const shownOnline = (id) => !hidesOn(id) && online(id);
 
   // why this account's page is closed to this viewer: "banned", "private" or ""
   function shut(p, viewer) {
@@ -62,15 +66,15 @@ function open(o) {
     const why = shut(p, viewer), mine = !!viewer && viewer.id === p.id;
     if (why && !mine) return [200, { profile: { name: p.name, [why]: true } }];
     const out = {
-      name: p.name, joined: p.at, online: online(p.id), last: lastOn(p), games: topGames(p), recent: recentGame(p), ...(p.dev ? { dev: p.dev } : {}),
+      name: p.name, joined: p.at, ...(p.hideOn && !mine ? { status: "hidden" } : { online: online(p.id), last: lastOn(p) }), games: topGames(p), recent: recentGame(p), ...(p.dev ? { dev: p.dev } : {}),
       places: places(p).filter(shownBoard).slice(0, 3), badges: (p.badges || []).filter((k) => (p.got || []).includes(k)),
       ...(roleOf(p) ? { role: roleOf(p) } : {})
     };
-    if (mine) out.mine = { email: p.email || "", private: !!p.private, notify: p.notify !== false, got: p.got || [] };
+    if (mine) out.mine = { email: p.email || "", private: !!p.private, notify: p.notify !== false, showOnline: !p.hideOn, got: p.got || [] };
     return [200, { profile: out }];
   }
 
-  // POST /api/profile/settings { private, notify, badges }
+  // POST /api/profile/settings { private, notify, showOnline, badges }
   function settings(me, b) {
     if (b.badges !== undefined) {
       if (!Array.isArray(b.badges)) return [400, { error: "Pick up to three badges." }];
@@ -81,8 +85,9 @@ function open(o) {
     }
     if (typeof b.private === "boolean") me.private = b.private;
     if (typeof b.notify === "boolean") me.notify = b.notify;
+    if (typeof b.showOnline === "boolean") { if (b.showOnline) delete me.hideOn; else me.hideOn = true; }
     save("players");
-    return [200, { private: !!me.private, notify: me.notify !== false, badges: me.badges || [] }];
+    return [200, { private: !!me.private, notify: me.notify !== false, showOnline: !me.hideOn, badges: me.badges || [] }];
   }
 
   // POST /api/dash/badges { got: [...] } : the game's list of earned badges (added to what's kept:
@@ -97,7 +102,7 @@ function open(o) {
     return [200, { ok: true }];
   }
 
-  return { seen, online, lastOn, shut, view, settings, badges };
+  return { seen, online, shownOnline, hidesOn, lastOn, shut, view, settings, badges };
 }
 
 module.exports = { open };

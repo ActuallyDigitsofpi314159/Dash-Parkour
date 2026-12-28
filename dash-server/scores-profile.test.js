@@ -133,3 +133,28 @@ test("news and invites: friends only; an invite shows until answered", async () 
   await call("/api/social/invite/done", { name: "Prof_Fay" }, b);
   assert.deepStrictEqual((await call("/api/social/poll", undefined, b)).j.invites, []);
 });
+
+test("[2026-12-28] online status off: \"Not showing\" on the profile and in friends lists, to everyone but the owner", async () => {
+  const a = await named("Prof_Hal"), b = await named("Prof_Ida");
+  await call("/api/social/request", { name: "Prof_Ida" }, a);
+  await call("/api/social/accept", { name: "Prof_Hal" }, b);
+  await call("/api/social/poll", undefined, a); // (Hal is here)
+  const friend = async () => (await call("/api/social/me", undefined, b)).j.friends.find((f) => f.name === "Prof_Hal");
+  assert.strictEqual((await see("Prof_Hal")).online, true);
+  assert.strictEqual((await friend()).online, true);
+  assert.strictEqual((await see("Prof_Hal", a)).mine.showOnline, true);
+  const r = await call("/api/profile/settings", { showOnline: false }, a);
+  assert.strictEqual(r.j.showOnline, false);
+  for (const pr of [await see("Prof_Hal"), await see("Prof_Hal", b)]) {
+    assert.strictEqual(pr.status, "hidden");
+    assert.ok(!("online" in pr) && !("last" in pr));
+  }
+  const f = await friend();
+  assert.ok(f.hideOn && !f.online && !("last" in f));
+  const own = await see("Prof_Hal", a);
+  assert.strictEqual(own.mine.showOnline, false);
+  assert.strictEqual(own.online, true); // (the owner still gets their own)
+  assert.strictEqual((await call("/api/profile/settings", { showOnline: true }, a)).j.showOnline, true);
+  assert.strictEqual((await see("Prof_Hal")).online, true);
+  assert.ok(!rec("Prof_Hal").hideOn);
+});
