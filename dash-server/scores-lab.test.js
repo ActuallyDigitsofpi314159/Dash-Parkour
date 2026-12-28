@@ -598,8 +598,14 @@ test("reporting a program: a reason from the list, a copy of the code as it was,
   const snap = await call("/api/admin/lab/snapshot", { id: e.id }, await kin());
   assert.ok(snap.j.files.js.endsWith("text('original', 10, 10);\n"), "the code as it was reported");
   // a second report on it, then: hide
-  await call("/api/lab/report", { id: p.id, reason: "ai" }, await named("Rep_Second"));
-  const d = await call("/api/admin/lab/report", { id: e.id, action: "hide" }, await kin());
+  const sk = await named("Rep_Second");
+  await call("/api/lab/report", { id: p.id, reason: "ai" }, sk);
+  const d = await call("/api/admin/lab/report", { id: e.id, action: "hide", reply: "Thanks, it was copied." }, await kin());
+  // [2026-12-28] the message back reaches everyone who reported it, and only them
+  const heard = async (key) => (await call("/api/lab/notes", undefined, key)).j.notes.filter((x) => /About your report/.test(x.text));
+  assert.strictEqual((await heard(rk))[0].text, "About your report of the program \"Reported one\": Thanks, it was copied.");
+  assert.strictEqual((await heard(sk)).length, 1);
+  assert.strictEqual((await heard(ak)).length, 0, "not the author");
   assert.strictEqual(d.code, 200, JSON.stringify(d.j));
   const after = (await call("/api/admin/lab/reports", {}, await kin())).j.programs.filter((x) => x.pid === p.id);
   assert.ok(after.every((x) => x.state === "hidden" && x.decidedBy === "Kineto"), "both reports decided");

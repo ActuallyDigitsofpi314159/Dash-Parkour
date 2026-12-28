@@ -2453,7 +2453,25 @@ function open(opts) {
     if (x.quick) Object.assign(x, { state: "dismissed", decidedBy: by, decidedAt: now() });
     else { x.state = "open"; delete x.decidedBy; delete x.decidedAt; }
   }
+  // [2026-12-28] a message back to whoever reported (optional: b.reply, typed by the moderator who decides it). Only
+  // they get it, in their notifications, from the D&K team. Everyone whose report this decision closed gets it
   async function admin(c, b, me, nameOf, idOf, role) {
+    const box = { "/report": R.p, "/creport": R.c, "/sreport": R.s }[c];
+    const reply = String((b && b.reply) || "").replace(/[\u0000-\u001f\u202a-\u202e\u2066-\u2069]+/g, " ").trim().slice(0, 300);
+    const target = box && reply && b.action !== "undo" ? box[String(b.id || "")] : null;
+    const open = target ? Object.values(box).filter((x) => x.state === "open") : [];
+    const res = await decide(c, b, me, nameOf, idOf, role);
+    if (!target || res[0] !== 200) return res;
+    const closed = open.filter((x) => x === target || x.state !== "open"), told = new Set();
+    for (const x of closed) {
+      if (!x.byId || told.has(x.byId)) continue;
+      told.add(x.byId);
+      const what = c === "/report" ? "the program \"" + x.title + "\"" : c === "/creport" ? "a comment on \"" + x.title + "\"" : "a post on the subpage \"" + x.sub + "\"";
+      noteTo(x.byId, { k: "mod", by: 0, name: "D&K team", x: "About your report of " + what + ": " + reply });
+    }
+    return told.size ? [200, { ...res[1], text: (res[1].text || "Done.") + " Your message was sent." }] : res;
+  }
+  async function decide(c, b, me, nameOf, idOf, role) {
     const by = me.name;
     // [2026-12-19] Digits and Kineto ("dev") can do all of it. The helpers can read the reports and the pictures and decide them,
     // but only in ways that can be undone: dismiss, hide (a post, a program, a comment) and approve or reject a picture all have
