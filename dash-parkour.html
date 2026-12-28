@@ -26997,7 +26997,7 @@ function program() {
     };
   };
   var parkourMasterTutorial = function parkourMasterTutorial() {
-    var base = "Beat your own best time on every level.";
+    var base = "Beat your own best time on every level (a top 10 time counts).";
     if (achievementStates.parkourMaster) {
       return base;
     }
@@ -51559,21 +51559,37 @@ function program() {
     }
     ach2Fins.list.push({ id: m.id, t: now });
   };
-  // Built Different: #1 on a level's board (after a time counts, and once a visit on the Goals screen)
+  // Built Different: #1 on a level's board (after a time counts, and once a visit on the
+  // Goals and times screens)
+  // [2026-12-27] The same look counts toward Parkour Master: a top 10 time on a level's
+  // board is your own best beaten there
   var ach2BoardCheck = function ach2BoardCheck(index) {
-    if (!ACH2_ON || ach2Data.k.a2Built || !window.DKScores || !window.DKScores.player || !window.DKScores.call) {
+    if (!window.DKScores || !window.DKScores.player || !window.DKScores.call || window.__dashFresh || DKV.on) {
+      return;
+    }
+    var built = ACH2_ON && !ach2Data.k.a2Built;
+    var master = index < PM_LEVELS && !allRunsComplete && !levelImproved[index];
+    if (!built && !master) {
       return;
     }
     window.DKScores.call("/board/dash-" + (index + 1) + "?n=1").then(function (j) {
+      var me = j && j.me;
+      if (!me) {
+        return;
+      }
       // (#1 of at least 5 players, the same rule as the scores server's builtDifferent)
-      if (j && j.me && j.me.r === 1 && (j.me.of || j.players || 0) >= 5) {
+      if (built && me.r === 1 && (me.of || j.players || 0) >= 5) {
         ach2Unlock("a2Built");
+      }
+      if (master && me.r >= 1 && me.r <= 10 && !DKV.on && !levelImproved[index]) {
+        levelImproved[index] = true;
+        parkourMasterCheck(); // (the autosave keeps it and sends it to the account)
       }
     }, function () {});
   };
   var ach2Scanned = false;
   var ach2BoardScan = function ach2BoardScan() {
-    if (ach2Scanned || !ACH2_ON || ach2Data.k.a2Built || !window.DKScores || !window.DKScores.player) {
+    if (ach2Scanned || !window.DKScores || !window.DKScores.player) {
       return;
     }
     ach2Scanned = true;
@@ -53681,6 +53697,7 @@ function program() {
             //]
             break;
           case "Runs":
+            ach2BoardScan(); // [2026-12-27] (top 10 times get their star)
             //[
 
             if (keys[__p.DOWN]) {
