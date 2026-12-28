@@ -58,7 +58,7 @@ test.after(() => { S.server.close(); S.admin.close(); noteServer.close(); partyS
 async function call(p, body, key, ip) {
   // (new accounts need an email: the tests add one unless they say "email")
   if (p === "/api/name" && body && !("email" in body)) body = { ...body, email: "tester@example.com" };
-  // ([2026-12-14] an email needs the "13 or older, or a parent said it's OK" box: ticked unless said)
+  // ([2026-12-14] an email needs the "13 or older" box: ticked unless said)
   if ((p === "/api/name" || p === "/api/email") && body && body.email && !("age" in body)) body = { ...body, age: true };
   const h = { "Content-Type": "application/json", Origin: "https://digitsandkineto.com" };
   if (key) h["X-DK-Key"] = key;
@@ -1363,7 +1363,7 @@ test("DASH: no times from before the leaderboards; dk-scores erase takes all DAS
 // ---------------- accounts: passwords, and a forgotten one ----------------
 async function callDev(p, body, dev, key, ip) {
   if (p === "/api/name" && body && !("email" in body)) body = { ...body, email: "tester@example.com" };
-  // ([2026-12-14] an email needs the "13 or older, or a parent said it's OK" box: ticked unless said)
+  // ([2026-12-14] an email needs the "13 or older" box: ticked unless said)
   if ((p === "/api/name" || p === "/api/email") && body && body.email && !("age" in body)) body = { ...body, age: true };
   const h = { "Content-Type": "application/json", Origin: "https://digitsandkineto.com", "X-DK-Dev": dev };
   if (key) h["X-DK-Key"] = key;
@@ -2033,7 +2033,7 @@ test("deleting your account: username, password and DELETE; signed out everywher
   assert.ok(Object.values(S.DB.players.list).some((x) => x.name === "Kineto"));
 });
 
-test("an email needs the 13-or-older (or a parent's OK) box ticked: at sign-up and when adding one", async () => {
+test("an email needs the 13-or-older box ticked: at sign-up and when adding one", async () => {
   let r = await call("/api/name", { name: "Age_Check1", pass: PW, mode: "create", email: "kid@example.com", age: false }, null, "198.51.100.81");
   assert.strictEqual(r.code, 400);
   assert.ok(r.j.needAge);

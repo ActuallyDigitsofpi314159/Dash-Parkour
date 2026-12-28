@@ -436,7 +436,7 @@ const tempBanText = (p) => "Temp banned " + p.name + " for " + howLong(p.lock.un
 // them (until then the reset request goes to Digits and Kineto, as before); never shown
 // to anyone else, and the updates subscription is separate (the news service, Mailrelay).
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const AGE_TEXT = "To add an email, tick \"I'm 13 or older, or a parent said it's OK\".";
+const AGE_TEXT = "To add an email, tick \"I'm 13 or older\".";
 function emailProblem(e) {
   if (!e) return "Type your email address (for resetting your password).";
   if (e.length > 254 || !EMAIL_RE.test(e)) return "That email address doesn't look right.";
@@ -1566,7 +1566,7 @@ async function handle(req, res) {
     const email = String(b.email || "").trim().toLowerCase();
     const badEmail = email ? emailProblem(email) : "";
     if (badEmail) return fail(400, badEmail, { needEmail: true });
-    // [2026-12-14] an email only from someone 13 or older, or with a parent's OK (the box ticked)
+    // [2026-12-14] an email only from someone 13 or older (the box ticked; [2026-12-28] no parent option)
     if (email && b.age !== true) return fail(400, AGE_TEXT, { needAge: true });
     if (blocked("ips", netKey(ip))) return fail(403, "New accounts are switched off for this internet connection. If you need one, write to hello@digitsandkineto.com.");
     // [2026-12-26] the honeypot: a box people never see, so only a bot fills it. It gets the same
