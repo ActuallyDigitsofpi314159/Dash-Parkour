@@ -315,20 +315,61 @@ function checkPass(pass, stored) {
 function signOutOthers(p, keep) {
   for (const h of p.keys || []) if (h !== keep) byKey.delete(h);
   p.keys = (p.keys || []).filter((h) => h === keep);
+  keepUsed(p);
+}
+// [2026-12-27] a sign-in key stops working once it has gone unused: 30 days for Digits,
+// Kineto and the helpers (theirs can ban and delete), 180 for everyone else.
+// p.used: { key hash: when it was last used }
+const KEY_IDLE_STAFF = 30 * 86400000, KEY_IDLE = 180 * 86400000;
+function keepUsed(p) {
+  const t = now(), used = {};
+  for (const h of p.keys || []) used[h] = (p.used || {})[h] || t;
+  p.used = used;
+}
+function keyOwner(k) {
+  k = String(k || "");
+  if (k.length < 20) return null;
+  const h = sha(k), id = byKey.get(h), p = id ? DB.players.list[id] || null : null;
+  if (!p) return null;
+  const t = now(), last = (p.used || {})[h];
+  if (last && !process.env.DK_TEST_KEEP_KEYS && t - last > (roleOf(p) ? KEY_IDLE_STAFF : KEY_IDLE)) {
+    p.keys = (p.keys || []).filter((x) => x !== h);
+    byKey.delete(h);
+    keepUsed(p);
+    save("players");
+    return null;
+  }
+  if (!last || t - last > 3600000) { (p.used || (p.used = {}))[h] = t; save("players"); }
+  return p;
+}
+// (keys from before this count from today: one nobody ever uses must run out too)
+{
+  let stamped = 0;
+  for (const p of Object.values(DB.players.list)) if ((p.keys || []).some((h) => !(p.used && p.used[h]))) { keepUsed(p); stamped++; }
+  if (stamped) save("players");
+}
+// [2026-12-27] wrong passwords for one username in a day. After 40, only a device or address
+// that account has signed in from can try again that day, so a stranger can't keep its owner
+// out; a phone notice at 20
+const WRONG_DAY = 40, wrongDay = new Map(); // name -> { t, n }
+const wrongToday = (lc) => { const w = wrongDay.get(lc); return w && now() - w.t < 86400000 ? w.n : 0; };
+function countWrong(p) {
+  const n = wrongToday(p.lc) + 1;
+  wrongDay.set(p.lc, { t: n === 1 ? now() : wrongDay.get(p.lc).t, n });
+  if (wrongDay.size > 5000) for (const [k, w] of wrongDay) if (now() - w.t >= 86400000) wrongDay.delete(k);
+  if (n === 20 || n === WRONG_DAY) notifySend("Password guessing", n + " wrong passwords today for " + p.name + (n === WRONG_DAY ? ": new devices can't try it again until tomorrow." : "."), SITE.replace(/\/$/, "") + "/admin/", "lock");
 }
 function newKey(p) {
   const k = crypto.randomBytes(24).toString("base64url");
   const h = sha(k);
   p.keys = (p.keys || []).concat(h).slice(-10); // (up to 10 devices: the oldest drops out)
+  keepUsed(p);
   byKey.clear();
   for (const q of Object.values(DB.players.list)) for (const kk of q.keys || []) byKey.set(kk, q.id);
   return k;
 }
 function playerFor(req) {
-  const k = String(req.headers["x-dk-key"] || "");
-  if (k.length < 20) return null;
-  const id = byKey.get(sha(k));
-  return id ? DB.players.list[id] || null : null;
+  return keyOwner(req.headers["x-dk-key"]);
 }
 // (only ever sent to the account's own browser, so its email is in it)
 const pub = (p) => (p ? { name: p.name, pass: !!(p.pass || p.adminPass), email: p.email || "", ...(roleOf(p) ? { role: roleOf(p) } : {}), ...(p.dev ? { dev: p.dev } : {}), ...(lockLeft(p) ? { locked: p.lock.until } : {}) } : null);
@@ -1482,8 +1523,20 @@ async function handle(req, res) {
       const hasPass = !!(p.pass || p.adminPass);
       if (!b.pass) return fail(409, hasPass ? "That username is taken. If it's yours, type its password." : "That username is taken. Pick another one.", { taken: true, pass: hasPass });
       if (over("pass", ip, 5, 60000) || over("passname", lc, 10, 60000)) return fail(429, "Too many tries. Wait a minute.");
-      if (!(await passOk(p, b.pass))) return fail(403, "Wrong password.", { taken: true, pass: hasPass });
+      const known = !!(device && p.seen && p.seen[device]) || (p.ips || []).some((x) => netKey(x.ip) === netKey(ip));
+      if (!known && wrongToday(p.lc) >= WRONG_DAY) return fail(429, "Too many wrong passwords for this account today. Try again tomorrow, or press REQUEST RESET.");
+      if (!(await passOk(p, b.pass))) { countWrong(p); return fail(403, "Wrong password.", { taken: true, pass: hasPass }); }
       if (lockLeft(p)) return fail(403, lockText(p), { locked: p.lock.until, ban: banView(p.name, p.lock.until, p.lock.msgs, p.lock.why) });
+      // [2026-12-27] an old passcode of 4 to 7 characters: a new password before going in
+      // (only pages that can ask for one say so; older copies of the games sign in as before)
+      if (b.can === "newpass" && String(b.pass).length < PASS_MIN) {
+        const fresh = String(b.newPass || "");
+        if (!fresh) return fail(409, "Your password is short, so it's easy to guess. Choose a new one.", { newPass: true });
+        const badFresh = passProblem(fresh);
+        if (badFresh) return fail(400, badFresh, { newPass: true });
+        p.pass = await hashPass(fresh);
+        signOutOthers(p, "");
+      }
       const key = newKey(p);
       sawDevice(p, device);
       ipSeen(p, ip); // ([2026-12-25] the account signed in, not the one this device had before)
@@ -1623,8 +1676,13 @@ async function handle(req, res) {
   if (p0 === "/api/signout") {
     if (me) {
       const h = sha(String(req.headers["x-dk-key"]));
-      me.keys = (me.keys || []).filter((k) => k !== h);
-      byKey.delete(h);
+      // [2026-12-27] all: true is "Sign out everywhere": every device, this one too
+      if (b.all === true) signOutOthers(me, "");
+      else {
+        me.keys = (me.keys || []).filter((k) => k !== h);
+        byKey.delete(h);
+        keepUsed(me);
+      }
       save("players");
     }
     return ok({ player: null });
@@ -2844,7 +2902,7 @@ const admin = http.createServer(async (req, res) => {
   }
   if (url.pathname === "/who" || url.pathname === "/check") {
     let p = null;
-    if (url.pathname === "/who") { const k = String(b.key || ""); const id = k.length >= 20 && byKey.get(sha(k)); p = id ? DB.players.list[id] || null : null; }
+    if (url.pathname === "/who") p = keyOwner(b.key);
     else { const p1 = findPlayer(String(b.name || "").trim()); p = p1 && (await passOk(p1, String(b.pass || ""))) ? p1 : null; }
     if (p && lockLeft(p)) return reply(200, { name: "", role: "", locked: p.lock.until, text: lockText(p) }); // ([2026-12-12] a temp ban: no multiplayer)
     return reply(200, p ? { name: p.name, dev: p.dev || "", role: roleOf(p) } : { name: "", role: "" });

@@ -15,6 +15,7 @@ process.env.DATA_DIR = path.join(DIR, "data");
 process.env.ADMINS_FILE = path.join(DIR, "admins.json");
 process.env.QUIET = "1";
 process.env.DK_TEST_NETS = "1"; // (10.x and 192.168.x skip some sign-up limits, in the tests only)
+process.env.DK_TEST_KEEP_KEYS = "1"; // (these tests jump the clock years ahead: unused keys would run out)
 // (the GeoIP database, if this computer has a copy: GEOIP_TEST=/path/to/dbip-city-lite.mmdb)
 if (process.env.GEOIP_TEST) process.env.GEOIP_FILE = process.env.GEOIP_TEST;
 // phone notices go to a stand-in for ntfy, to see what Digits and Kineto would get
@@ -2597,4 +2598,35 @@ test("the word filter answers quickly on any text, however long: the server does
     assert.ok(ms < 3000 && out.length <= 12000, JSON.stringify(unit) + " took " + Math.round(ms) + " ms");
   }
   assert.strictEqual(F.words("plain words, the class passed"), "plain words, the class passed");
+});
+
+test("sign out everywhere, keys that go unused, short passcodes and guessing", async () => {
+  const make = (name) => call("/api/name", { name, pass: "a-long-password", mode: "create" }, undefined, "10.7.0.1");
+  const first = (await make("keytester")).j.key;
+  const second = (await call("/api/name", { name: "keytester", pass: "a-long-password", mode: "login" }, undefined, "10.7.0.2")).j.key;
+  assert.ok(first && second && first !== second);
+  await call("/api/signout", { all: true }, first);
+  for (const k of [first, second]) assert.strictEqual((await call("/api/me", undefined, k)).j.player, null);
+
+  const key = (await call("/api/name", { name: "keytester", pass: "a-long-password", mode: "login" }, undefined, "10.7.0.3")).j.key;
+  const real = Date.now;
+  delete process.env.DK_TEST_KEEP_KEYS;
+  try {
+    Date.now = () => real() + 179 * 86400000;
+    assert.strictEqual((await call("/api/me", undefined, key)).j.player.name, "keytester", "used within 180 days");
+    Date.now = () => real() + 360 * 86400000;
+    assert.strictEqual((await call("/api/me", undefined, key)).j.player, null, "unused for more than 180 days");
+  } finally { Date.now = real; }
+
+  // 40 wrong passwords in a day: a new address can't try again, the account's own can
+  await make("guessed_at");
+  for (let i = 0; i < 40; i++) {
+    Date.now = () => real() + i * 61000;
+    await call("/api/name", { name: "guessed_at", pass: "wrong-" + i, mode: "login" }, undefined, "10.8." + i + ".1");
+  }
+  Date.now = () => real() + 41 * 61000;
+  try {
+    assert.strictEqual((await call("/api/name", { name: "guessed_at", pass: "a-long-password", mode: "login" }, undefined, "10.9.0.1")).code, 429);
+    assert.strictEqual((await call("/api/name", { name: "guessed_at", pass: "a-long-password", mode: "login" }, undefined, "10.7.0.1")).code, 200);
+  } finally { Date.now = real; }
 });
