@@ -1943,6 +1943,19 @@ test("profile numbers: comments, replies, questions and votes, only on programs 
   assert.strictEqual(r.j.comments[0].cid, tip.id, "most votes first");
 });
 
+// [2026-12-29] devs and helpers can read somebody else's
+test("chat activity: staff can ask for anybody's, others can't", async () => {
+  const a = await named("SC_Maker"), b = await named("SC_Talker");
+  const p = (await make(a, { title: "Watched" })).j.program;
+  const c = (await call("/api/lab/comment", { id: p.id, text: "Something to look at" }, b)).j.comment;
+  const bid = (await call("/api/lab/profile?name=SC_Talker")).j.profile.id;
+  assert.strictEqual((await call("/api/lab/mycomments?id=" + bid, undefined, a)).code, 403);
+  assert.strictEqual((await call("/api/lab/mycomments?id=" + bid)).code, 401);
+  const kk = await kin(), hk = await named("SC_Helper");
+  assert.strictEqual((await call("/api/admin/helper", { name: "SC_Helper", on: true }, kk)).code, 200);
+  for (const k of [kk, hk]) assert.deepStrictEqual((await call("/api/lab/mycomments?id=" + bid, undefined, k)).j.comments.map((x) => x.cid), [c.id]);
+});
+
 test("a subpage whose program is hidden shows to everyone (a hidden program opens with its link)", async () => {
   const a = await named("SubHid_Owner"), v = await named("SubHid_Visitor");
   const h = (await make(a, { title: "Secret dev log", hidden: true })).j.program;

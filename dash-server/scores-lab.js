@@ -1460,12 +1460,18 @@ function open(opts) {
         const list = from > 0 || !before ? box.list.slice(from, from + NOTES_PAGE) : [];
         return ok({ unseen: unseen(me.id, nameOf), unread: box.list.filter((n) => !n.r).length, more: from + NOTES_PAGE < box.list.length && list.length > 0, notes: list.map((n) => ({ id: n.id, at: n.at, kind: n.k, ...(n.q ? { q: true } : {}), from: who(n.by, nameOf, n.name), ...(n.pid ? { pid: n.pid, title: (I.programs[n.pid] || {}).title || n.title } : {}), ...(n.cid ? { cid: n.cid } : {}), ...(n.con ? { con: n.con, ctitle: n.ct } : {}), ...(n.sub ? { sub: n.sub, owner: nameOf(n.owner) || "" } : {}), text: n.x, ...(n.at > box.seen ? { fresh: true } : {}), ...(n.r ? {} : { unread: true }) })) });
       }
-      // ---- your own comments, newest first, 20 at a time ([2026-12-23]). [2026-12-27] Only yours (your profile's chat
-      // page): ?kind=comments|replies|questions for one kind, ?sort=votes for the most votes first ----
+      // ---- your own comments, newest first, 20 at a time ([2026-12-23]). [2026-12-27] Your profile's chat
+      // page: ?kind=comments|replies|questions for one kind, ?sort=votes for the most votes first.
+      // [2026-12-29] Devs and helpers can ask for somebody else's with ?id=ACCOUNT ----
       if (c === "/mycomments") {
         if (!me) return fail(401, "Sign in to your D&K account to see your comments.");
         const kind = { comments: "comment", replies: "reply", questions: "question" }[url.searchParams.get("kind")];
-        let all = saidBy(me.id, nameOf);
+        const aid = id ? Math.floor(Number(id)) : me.id;
+        if (aid !== me.id) {
+          if (ctx.role !== "dev" && ctx.role !== "helper") return fail(403, "Only they can see their chat activity.");
+          if (!nameOf(aid)) return fail(404, "There's no D&K account like that (or it's gone).", { gone: true });
+        }
+        let all = saidBy(aid, nameOf);
         if (kind) all = all.filter((x) => x.kind === kind);
         if (url.searchParams.get("sort") === "votes") all = all.slice().sort((a, b) => (b.score || 0) - (a.score || 0) || b.at - a.at);
         const from = Math.max(0, Math.floor(Number(url.searchParams.get("page")) || 0)) * 20;
