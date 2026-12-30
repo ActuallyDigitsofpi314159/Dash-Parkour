@@ -1986,6 +1986,14 @@ test("lockdown closes sign-ups and lets only trusted accounts post, now or later
   assert.strictEqual(no.code, 503);
   assert.strictEqual(no.j.error, "Sorry, sign ups are closed right now.");
   for (const key of [young, old]) assert.strictEqual((await say(key)).j.error, "Sorry, you can't post right now.");
+  // more than 5 leaderboard spots: comments, but not new programs
+  const player = Object.values(S.DB.players.list).find((x) => x.lc === "lock_old");
+  const boards = ["gp-1", "gp-2", "gp-3", "gp-4", "gp-5", "gp-6"];
+  for (const b of boards) (S.DB.boards[b] = S.DB.boards[b] || {})[player.id] = [100, Date.now()];
+  assert.notStrictEqual((await say(old)).code, 503);
+  assert.strictEqual((await call("/api/lab/create", { title: "x" }, old)).code, 503);
+  delete S.DB.boards["gp-6"][player.id]; // exactly 5 isn't more than 5
+  assert.strictEqual((await say(old)).code, 503);
   assert.notStrictEqual((await say(trusted)).code, 503);
   assert.notStrictEqual((await say(staff)).code, 503);
   assert.notStrictEqual((await call("/api/lab/vote", { id: "x" }, young)).code, 503);
