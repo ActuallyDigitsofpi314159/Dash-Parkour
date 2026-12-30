@@ -1078,9 +1078,10 @@ function aeroEvent(r, b, ok, fail) {
     if (Number(b.wave) !== r.wave || (r.mode === "story" && Number(b.world) !== r.world)) return fail(409, "Out of step.", { ...aeroState(r) });
     const w = r.mode === "story" ? A.storyWave(r.world, r.wave) : A.endlessCap(r.wave + 1);
     if (!w) return fail(409, "Out of step.", { ...aeroState(r) });
-    const why = gain < 0 ? "the score went down" : gain > w.most ? "more points than the wave has" : A.tooFast(ms, w.ms) ? "the wave was over too soon" : "";
+    const early = A.ahead(r.early, ms, w.ms);
+    const why = gain < 0 ? "the score went down" : gain > w.most ? "more points than the wave has" : A.tooFast(ms, w.ms) || early > A.SLACK_MS ? "the wave was over too soon" : "";
     if (why) { aeroDeny(r, why, board, r.mode === "story" ? score : A.endlessScore(r.wave + 1, score)); return fail(409, "That wave didn't check out, so this game doesn't count any more.", { denied: true, gone: true }); }
-    r.score = score; r.wave++; r.last = t;
+    r.score = score; r.wave++; r.last = t; r.early = early;
     const out = { ok: true };
     if (r.mode === "story") {
       if (r.world === 3 && r.wave === A.bossIndex()) r.bossScore = r.score;

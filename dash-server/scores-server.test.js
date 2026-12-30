@@ -2118,6 +2118,40 @@ test("this week's playtime and deaths boards: Sunday to today", async () => {
 const A = require("./scores-aero");
 // a run played by the rules: each wave takes its least time (a little more) and gives
 // `part` of its most points
+// [2026-12-30] a script can't claim the lag allowance on every wave
+test("aero: the time let go for lag counts once a run, not once a wave", () => {
+  let early = 0, waves = 0;
+  // (as fast as one wave alone would be let through)
+  for (; waves < 30; waves++) {
+    const w = A.endlessCap(waves + 1), ms = Math.max(0, w.ms * 0.85 - 2500);
+    early = A.ahead(early, ms, w.ms);
+    if (early > A.SLACK_MS) break;
+  }
+  assert.ok(waves < 2, "stopped after " + waves + " waves");
+  // a late event and the next one early: fine
+  const w = A.endlessCap(1);
+  early = A.ahead(0, w.ms + 6000, w.ms);
+  early = A.ahead(early, 1000, w.ms);
+  assert.ok(early <= A.SLACK_MS);
+});
+
+// [2026-12-30] what a signed-in player can type in the console: none of the staff commands work
+test("an ordinary account is refused every staff command", async () => {
+  const s = await call("/api/name", { name: "Console_Kid", pass: PW }, undefined, "10.44.0.1");
+  assert.strictEqual(s.code, 200, JSON.stringify(s.j));
+  const key = s.j.key;
+  const src = fs.readFileSync(path.join(__dirname, "scores-server.js"), "utf8") + fs.readFileSync(path.join(__dirname, "scores-lab.js"), "utf8");
+  const cmds = [...new Set([...src.matchAll(/\b(?:a|c) === "(\/[a-z/-]+)"/g)].map((m) => m[1]))];
+  assert.ok(cmds.length > 40, "found " + cmds.length);
+  const open = [];
+  for (const c of cmds) {
+    const r = await call("/api/admin" + c, { name: "Console_Kid", id: "x", secs: 60, board: "gp-1", ms: 1000, sure: "WIPE", hours: 1 }, key, "10.44.0.1");
+    // ("/me" only tells you who you are: no role)
+    if (r.code === 200 && !(c === "/me" && !r.j.role)) open.push(c);
+  }
+  assert.deepStrictEqual(open, []);
+});
+
 async function aeroStory(key, part = 1, opts = {}) {
   const s = await call("/api/aero/start", { mode: "story" }, key);
   assert.strictEqual(s.code, 200, JSON.stringify(s.j));

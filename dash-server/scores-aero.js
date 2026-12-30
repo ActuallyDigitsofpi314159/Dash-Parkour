@@ -103,9 +103,13 @@ function endlessCap(n) {
 // time can look short when the event before arrived late (the internet): this much is let go
 const SLACK_MS = 2500, SLACK = 0.85;
 const tooFast = (ms, least) => ms < least * SLACK - SLACK_MS;
+// ([2026-12-30] and it is let go once a run, not once a wave: how far ahead of the least time the run
+// is so far. An event that came late makes up for the next one coming early.)
+const CREDIT_MS = 60000;
+const ahead = (run, ms, least) => Math.max(-CREDIT_MS, (run || 0) + least * SLACK - ms);
 
 // An Endless board's score: the wave reached first, the score breaks ties
 const WAVE_UNIT = 1e9;
 const endlessScore = (wave, score) => wave * WAVE_UNIT + Math.max(0, Math.min(WAVE_UNIT - 1, Math.floor(score)));
 
-module.exports = { WAVES, PTS, storyWave, waveCount, bossIndex, bossMost, BOSS_MS, endlessCap, tooFast, endlessScore, WAVE_UNIT, clearBonus };
+module.exports = { WAVES, PTS, storyWave, waveCount, bossIndex, bossMost, BOSS_MS, endlessCap, tooFast, ahead, SLACK_MS, endlessScore, WAVE_UNIT, clearBonus };
