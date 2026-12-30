@@ -1,7 +1,7 @@
 # dk-backup-pc.ps1: Digits' Windows PC keeps its own copy of the Pi's accounts, scores and
 # party data, taken every night (04:30, or as soon as the PC is on after that), so losing
 # the Pi (and the old Pi's copies) can't wipe every account. It keeps the last 30 nights
-# in Documents\DK-Backups. The key it uses can only take a copy (dk-backup allow pc).
+# in DK-Backups in the user folder. The key it uses can only take a copy (dk-backup allow pc).
 #   powershell -ExecutionPolicy Bypass -File dk-backup-pc.ps1 setup   once (then the line
 #                                     it shows goes to Kineto, or runs on the Pi)
 #   ... dk-backup-pc.ps1 now          take a copy now
@@ -11,7 +11,7 @@ param([string]$What = "status")
 
 $PiHost = "192.168.4.44"       # the 4B on the home network (reserve it in the router)
 $PiUser = "dk"
-$Here = Join-Path ([Environment]::GetFolderPath("MyDocuments")) "DK-Backups"
+$Here = Join-Path $HOME "DK-Backups"   # (not Documents: OneDrive would upload every account to the cloud)
 $Store = Join-Path $Here "copies"
 $Key = Join-Path $HOME ".ssh\dk_backup_ed25519"
 $Keep = 30
