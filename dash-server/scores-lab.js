@@ -120,7 +120,7 @@ const REPORT_REASONS = { ai: "AI-generated", inappropriate: "Inappropriate", con
 Object.setPrototypeOf(REPORT_REASONS, null);
 const REPORT_DAYS = 30; // (reports go after 30 days, as the chat reports do)
 // [2026-12-25] reports the server writes by itself (not reasons people can pick)
-const AUTO_REASONS = { letters: "Unusual letters (automatic)", explicit: "Explicit words (automatic)", data: "Picture data from a new account (automatic)" };
+const AUTO_REASONS = { letters: "Unusual letters (automatic)", explicit: "Explicit words (automatic)", data: "Picture data from a new account (automatic)", picture: "Thumbnail flagged by the PC check (automatic)" };
 // [2026-12-16] Hot: votes, less and less as a program gets older:
 //   hot = votes / (hours since it was made + HOT_OFFSET) ^ HOT_GRAVITY
 // (the usual time-decayed form). A bigger HOT_GRAVITY lets new programs take over sooner.
@@ -705,6 +705,13 @@ function open(opts) {
   const DATA_TEXT = "That's the 50 MB of uploads a day this account gets. Try again tomorrow.";
   const madeToday = (pid) => { const d = I.days[pid]; return d && d[0] === dayKey(now()) ? d[1] : 0; };
   // [2026-12-25] a report the server writes by itself (AUTO_REASONS): one open at a time for a program
+  // [2026-12-30] the check on Digits' PC (dk-pc-check.py) flags a thumbnail: a report like any other automatic one
+  function pcFlag(id, note) {
+    const m = I.programs[String(id)];
+    if (!m || !m.th) return false;
+    autoReport(m, "picture", String(note || "").replace(/[\x00-\x1f<>]/g, " ").slice(0, 200));
+    return true;
+  }
   function autoReport(m, reason, note) {
     if (Object.values(R.p).some((r) => r.pid === m.id && r.auto && r.reason === reason && r.state === "open")) return;
     const r = { id: newId((k) => !!R.p[k], 10), at: now(), by: "Code Lab", byId: 0, byRole: "auto", auto: true, pid: m.id, title: m.title, author: { id: m.by, name: m.name }, v: m.v, reason, note, state: "open" };
@@ -2795,7 +2802,7 @@ function open(opts) {
     }
     return out;
   }
-  return { banTold, recentComments, handle, admin, tasks, flush, load, takeAccounts, giveBack, voterIds, tidy: testTidy, put: testPut, relist: () => { lists.at = 0; }, contests: () => K, index: () => I, votes: () => V, reports: () => R, fileOf, thumbOf, used: (pid) => usedBy.get(pid) || 0, profiles: () => P, notes: () => NT, bots: BOT, setLabMax: (n) => { labMax = n || LAB_MAX; } };
+  return { banTold, pcFlag, recentComments, handle, admin, tasks, flush, load, takeAccounts, giveBack, voterIds, tidy: testTidy, put: testPut, relist: () => { lists.at = 0; }, contests: () => K, index: () => I, votes: () => V, reports: () => R, fileOf, thumbOf, used: (pid) => usedBy.get(pid) || 0, profiles: () => P, notes: () => NT, bots: BOT, setLabMax: (n) => { labMax = n || LAB_MAX; } };
 }
 
 module.exports = { open, pagesUrl, FORMATS, SRC_MAX, BODY_MAX, LIMITS, IP_LIMITS, NEW_DAYS, NEW_CREATE_DAY, NEW_ACCOUNT_MAX, NEW_PROGRAM_MAX, NEW_CODE_MAX, ACCOUNT_MAX, REPORT_REASONS, HOT_GRAVITY, HOT_OFFSET, header, stripHeader, unpack, jpegSize, thumbIn, canvasIn };

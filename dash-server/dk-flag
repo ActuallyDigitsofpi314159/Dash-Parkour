@@ -1,0 +1,3 @@
+#!/bin/sh
+# dk-flag: all the PC check's key can do. Reads {"id","note"} and files it as a report for the moderators.
+head -c 1000 | curl -s -m 20 -H "X-Admin-Token: $(cat /var/lib/dk-scores/admin.token)" -H "Content-Type: application/json" --data-binary @- http://127.0.0.1:8793/pcflag

@@ -1956,6 +1956,20 @@ test("chat activity: staff can ask for anybody's, others can't", async () => {
   for (const k of [kk, hk]) assert.deepStrictEqual((await call("/api/lab/mycomments?id=" + bid, undefined, k)).j.comments.map((x) => x.cid), [c.id]);
 });
 
+// [2026-12-30] the PC check's flag becomes one report
+test("pc picture check: a flag makes one automatic report; unknown programs are refused", async () => {
+  const a = await named("PC_Maker");
+  const p = (await make(a, { title: "Drawn thing" })).j.program;
+  assert.strictEqual(S.LAB.pcFlag("nopenopenope", "x"), false);
+  S.LAB.index().programs[p.id].th = 1;
+  assert.strictEqual(S.LAB.pcFlag(p.id, "bullying: <b>mean words</b>"), true);
+  S.LAB.pcFlag(p.id, "again");
+  const got = Object.values(S.LAB.reports().p).filter((r) => r.pid === p.id);
+  assert.strictEqual(got.length, 1);
+  assert.strictEqual(got[0].reason, "picture");
+  assert.ok(!/[<>]/.test(got[0].note));
+});
+
 test("a subpage whose program is hidden shows to everyone (a hidden program opens with its link)", async () => {
   const a = await named("SubHid_Owner"), v = await named("SubHid_Visitor");
   const h = (await make(a, { title: "Secret dev log", hidden: true })).j.program;
