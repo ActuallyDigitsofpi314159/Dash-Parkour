@@ -1734,7 +1734,19 @@ async function handle(req, res) {
     // [v1.7] (not listed under a developer's name)
     // [v1.9] vis: the game is on screen; skin, lv (levels beaten), won: for dash-party stats
     const skin = clean(body.skin, 24).replace(/[^\w '.!?-]/g, "");
-    const h = statHello(bdev, body.mp, body.game, { name: devName(hname) || rudeName(hname) ? "" : hname, inv: body.inv !== 0 && body.inv !== false, banned, vis: body.vis !== 0 && body.vis !== false, skin, lv: body.lv, won: !!body.won, md: body.md, app: body.app, x: body.x === 1, net: netKey(ip) || ip });
+    // a developer's name is only listed for that developer: their key is checked, and wrong
+    // ones count against the same 5 a minute as other admin sign-ins
+    let reserved = !!devName(hname);
+    if (reserved && body.key && !banned) {
+      const from = netKey(ip) || String(ip);
+      const t = adminTries.get(from) || { t: Date.now(), n: 0 };
+      if (t.n < 5) {
+        const who = await staffOf({ key: body.key });
+        if (who && who.role === "dev" && who.name === devName(hname)) reserved = false;
+        if (!who) { t.n++; adminTries.set(from, t); }
+      }
+    }
+    const h = statHello(bdev, body.mp, body.game, { name: reserved || rudeName(hname) ? "" : hname, inv: body.inv !== 0 && body.inv !== false, banned, vis: body.vis !== 0 && body.vis !== false, skin, lv: body.lv, won: !!body.won, md: body.md, app: body.app, x: body.x === 1, net: netKey(ip) || ip });
     const out = { online: onlineNow().n };
     if (invite && Date.now() < invite.until && invite.fromDev !== bdev && parties.has(invite.party) && !banned && !(invite.skip && invite.skip.has(devHash(bdev))) && appOf(invite.app) === appOf(body.app)) {
       out.invite = { id: invite.id, from: invite.from, party: invite.party, name: invite.name, token: invite.token };
@@ -1795,8 +1807,9 @@ async function handle(req, res) {
     if (isBanned(ip, bdev)) return fail(res, 403, "You can't invite players right now.", { banned: true });
     let who = null;
     if (body.key) {
-      who = await staffGate(res, ip, body, "dev", "pinvite");
+      who = await staffGate(res, ip, body, "", "pinvite");
       if (!who) return;
+      if (who.role !== "dev") who = null; // (a helper invites like any player)
     }
     const pp = parties.get(String(body.party || ""));
     if (!pp || appOf(pp.app) !== appOf(body.app)) return fail(res, 404, "Make or join a party first, then invite players to it.");
