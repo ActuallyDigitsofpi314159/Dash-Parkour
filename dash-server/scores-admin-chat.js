@@ -2,15 +2,15 @@
 // [2026-12-18] The admins' chat: a small live chat on the admin page for Digits and Kineto, and
 // ([2026-12-26]) their helpers, who see what was said from when they were let in (helperFrom: the
 // last message before that; what came before stays Digits and Kineto's). scores-server.js checks
-// the role before anything here runs. A message (and its picture) is deleted after a day
-// ([2026-12-30]), and no more than the last KEEP are kept, in DATA_DIR/admin-chat.json (written to a temporary file and renamed). Live: a client asks
+// the role before anything here runs. The last KEEP messages (and their pictures) are kept
+// in DATA_DIR/admin-chat.json (written to a temporary file and renamed). Live: a client asks
 // "anything after message N?" and the answer waits (up to 25 seconds) until there is something.
 // [2026-12-28] It keeps how far each of them has read, so unread messages show as a task.
 const fs = require("fs");
 const path = require("path");
 
 const KEEP = 500, MAX = 1000, WAIT_MAX = 25000, HERE_MS = 45000, TYPING_MS = 6000;
-const AGE_MS = 24 * 3600000, PIC_MAX = 450 * 1024; // ([2026-12-30] pictures: JPEG, made small by the page)
+const PIC_MAX = 450 * 1024; // ([2026-12-30] pictures: JPEG, made small by the page)
 
 function open({ dir, now }) {
   const file = path.join(dir, "admin-chat.json");
@@ -29,10 +29,10 @@ function open({ dir, now }) {
 
   const picDir = path.join(dir, "admin-chat-img");
   const picFile = (id) => path.join(picDir, Math.floor(Number(id)) + ".jpg");
-  // delete what's a day old or past KEEP, and any picture with no message left
+  // delete what's past KEEP, and any picture with no message left
   function prune() {
     const had = M.length;
-    M = M.filter((x) => now() - x.at < AGE_MS).slice(-KEEP);
+    M = M.slice(-KEEP);
     let files = [];
     try { files = fs.readdirSync(picDir); } catch (e) {}
     const keep = new Set(M.filter((x) => x.pic).map((x) => x.id + ".jpg"));
@@ -52,7 +52,6 @@ function open({ dir, now }) {
   // (nothing said before this was counted is unread)
   if (readFrom === null) { readFrom = seq; if (seq) save(); }
   prune();
-  setInterval(prune, 10 * 60000).unref();
   const readTo = (id) => (read[id] === undefined ? readFrom : read[id]);
   function mark(id, upTo) { if (upTo > readTo(id)) { read[id] = upTo; save(); } }
   // what others said that this one hasn't had on screen: { n, last, at }
@@ -90,7 +89,6 @@ function open({ dir, now }) {
   }
   // a message's picture, as base64 (a helper: only from when they were let in)
   function pic(id, helper) {
-    prune();
     const m = M.find((x) => x.id === Number(id) && x.pic);
     if (!m || (helper && m.id <= helperFrom)) return null;
     try { return fs.readFileSync(picFile(m.id)).toString("base64"); } catch (e) { return null; }
@@ -105,7 +103,6 @@ function open({ dir, now }) {
   // what came after message `after` (0: the latest ones); waits up to `wait` ms for something new.
   // helper: only from helperFrom on. seen: false while their page is out of sight
   function poll(me, after, wait, helper, seen2) {
-    prune();
     seen.set(me.id, { name: me.name, at: now() });
     after = Number(after) || 0;
     if (after > seq) after = 0; // (the chat started over)

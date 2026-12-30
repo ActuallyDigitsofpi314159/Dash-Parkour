@@ -65,7 +65,7 @@ _pull() { # the data, as a compressed tar, to the old Pi
   local list=() d
   for d in $DIRS; do [ -e "/$d" ] && list+=("$d"); done
   [ ${#list[@]} -gt 0 ] || { echo "nothing to copy on $(hostname)" >&2; exit 1; }
-  tar -C / --exclude='*.tmp' --exclude='var/lib/dk-scores/admin-chat-img' --exclude='var/lib/dash-party/maintenance' --exclude='var/lib/dash-party/cmd/request' -czf - "${list[@]}" || [ $? -eq 1 ]   # (1: a file changed while it was read, as on a live server)
+  tar -C / --exclude='*.tmp' --exclude='var/lib/dash-party/maintenance' --exclude='var/lib/dash-party/cmd/request' -czf - "${list[@]}" || [ $? -eq 1 ]   # (1: a file changed while it was read, as on a live server)
 }
 _restore() { # a copy from the old Pi replaces the data (the data from before goes aside)
   local tmp d aside

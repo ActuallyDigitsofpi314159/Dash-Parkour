@@ -92,7 +92,7 @@ test("admin chat: the others see who is typing, until they send, stop or go quie
   assert.deepStrictEqual((await C.poll(k, 0, 0)).typing, []);
 });
 
-test("admin chat: pictures, and everything is gone after a day", async () => {
+test("admin chat: pictures, kept with the last 500 messages", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "achat-"));
   let t = 1000;
   const C = open({ dir, now: () => t });
@@ -104,8 +104,9 @@ test("admin chat: pictures, and everything is gone after a day", async () => {
   assert.strictEqual(code, 200);
   assert.strictEqual(C.pic(message.id, false), jpg);
   assert.strictEqual(C.pic("../../etc", false), null);
-  t += 24 * 3600000 + 1;
-  assert.deepStrictEqual((await C.poll(a, 0, 0)).messages, []);
+  t += 7 * 86400000; // age alone deletes nothing
+  assert.strictEqual(C.pic(message.id, false), jpg);
+  for (let n = 0; n < 500; n++) C.send(a, "n" + n);
   assert.strictEqual(C.pic(message.id, false), null);
   assert.deepStrictEqual(fs.readdirSync(path.join(dir, "admin-chat-img")), []);
 });
