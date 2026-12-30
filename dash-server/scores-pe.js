@@ -11,6 +11,39 @@ const MAX = { body: 70000, game: 64000, mine: 12, all: 2000, levels: 30, rows: 2
 const text = (t, n) => String(t == null ? "" : t).replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e]/g, "").slice(0, n);
 const num = (v, hi) => { v = Math.round(Number(v)); return Number.isFinite(v) ? Math.max(0, Math.min(hi, v)) : 0; };
 
+// A word can't be spelled out over several signs: a level's signs are also read together,
+// across then down. (The same check as checkSigns in the website's platformer/site.js.)
+function checkTogether(signs) {
+  const words = signs.map((s) => s.sText.trim());
+  const at = signs.map((s) => ({ c: Math.round(s.sx / 35), r: Math.round(s.sy / 35) }));
+  const hidden = new Set();
+  function together(list, gap) {
+    const joined = list.map((i) => words[i]).join(gap), clean = F.clean(joined);
+    if (clean === joined) return;
+    let from = 0;
+    for (const i of list) {
+      // (if the length changed there's no telling which sign it was: hide them all)
+      if (clean.length !== joined.length || clean.slice(from, from + words[i].length) !== words[i]) hidden.add(i);
+      from += words[i].length + gap.length;
+    }
+  }
+  for (const level of new Set(signs.map((s) => s.level))) {
+    for (const [a, b] of [["r", "c"], ["c", "r"]]) {
+      const order = signs.map((_, i) => i).filter((i) => signs[i].level === level && words[i]).sort((i, j) => at[i][a] - at[j][a] || at[i][b] - at[j][b]);
+      if (order.length < 2) continue;
+      together(order, " ");
+      // signs holding a few letters each are read as one word
+      let run = [];
+      for (const i of order.concat(-1)) {
+        if (i >= 0 && words[i].length <= 3) { run.push(i); continue; }
+        if (run.length > 1) together(run, "");
+        run = [];
+      }
+    }
+  }
+  for (const i of hidden) signs[i].sText = "###";
+}
+
 function rebuild(g) {
   if (!g || !Array.isArray(g.map) || !g.map.length || g.map.length > MAX.levels) return null;
   const map = [];
@@ -27,7 +60,9 @@ function rebuild(g) {
     map.push(rows.slice());
   }
   const signs = (Array.isArray(g.signs) ? g.signs.slice(0, MAX.signs) : []).filter((s) => s && typeof s === "object").map((s) => (
-    { level: num(s.level, map.length - 1), sx: num(s.sx, 20000), sy: num(s.sy, 20000), sText: F.clean(text(s.sText, MAX.signText)) }));
+    { level: num(s.level, map.length - 1), sx: num(s.sx, 20000), sy: num(s.sy, 20000), sText: text(s.sText, MAX.signText) }));
+  checkTogether(signs);
+  for (const s of signs) s.sText = F.clean(s.sText);
   const bgs = map.map((_, i) => { const b = Array.isArray(g.bgs) ? g.bgs[i] : ""; return /^[a-z]{1,16}$/.test(b) ? b : "classic"; });
   const out = { map, signs, bgs };
   return JSON.stringify(out).length > MAX.game ? null : out;

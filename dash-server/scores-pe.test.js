@@ -63,3 +63,16 @@ test("limits, reports and deleted accounts", async () => {
   delete names[1];
   assert.equal((await call("GET", "list")).games.length, 0);
 });
+
+test("a bad word can't be split over several signs", async () => {
+  const { call } = setup();
+  const sign = (sText, c, r) => ({ level: 0, sx: c * 35, sy: r * 35, sText });
+  const stored = async (signs, n) => {
+    const { id } = await call("POST", "publish", { local: "signtest0" + n, game: game({ signs }) }, 1);
+    return (await call("GET", "game?id=" + id)).game.signs.map((s) => s.sText);
+  };
+  assert.deepEqual(await stored([sign("f", 1, 0), sign("u", 3, 0), sign("c", 5, 0), sign("k", 7, 0)], 1), ["###", "###", "###", "###"]);
+  assert.deepEqual(await stored([sign("fu", 2, 0), sign("ck", 2, 4)], 2), ["###", "###"]);
+  const fine = ["this", "hit", "Welcome to level two", "go", "up"];
+  assert.deepEqual(await stored(fine.map((t, i) => sign(t, i * 2, 0)), 3), fine);
+});
