@@ -158,6 +158,9 @@ function flush() {
 setInterval(flush, 2000).unref();
 for (const sig of ["SIGTERM", "SIGINT"]) process.on(sig, () => { flush(); saveRuns(); LAB.flush(); process.exit(0); });
 
+const PE = require("./scores-pe").open({ dir: DATA_DIR, now: () => Date.now(), body: (req, max) => body(req, max), over: (k, who, max, ms) => over(k, who, max, ms),
+  nameOf: (id) => (DB.players.list[id] || {}).name || "", shut: (id) => { const p = DB.players.list[id]; return !!(p && lockLeft(p)); } });
+
 const byKey = new Map(); // key hash -> player id
 const byName = new Map(); // lower-case name -> player id
 for (const p of Object.values(DB.players.list)) {
@@ -1419,6 +1422,8 @@ async function handle(req, res) {
   }
   // [2026-12-16] DK Code Lab (scores-lab.js): it reads its own requests (a program is up to 1 MB,
   // and one that's too big gets a 413 that says so)
+  // the Platformer Engine's shared games (scores-pe.js)
+  if (p0.startsWith("/api/pe/")) return PE.handle(req, res, url, p0, { me, role: roleOf(me), ip, ok, fail });
   if (p0.startsWith("/api/lab/")) return LAB.handle(req, res, url, p0, { me, shut: (id) => { const p = DB.players.list[id]; return p ? PROFILE.shut(p, me) : ""; }, role: roleOf(me), ip, ok, fail, over, nameOf: (id) => (DB.players.list[id] || {}).name || "", born: (id) => (DB.players.list[id] || {}).at || 0, helpers: () => Object.values(DB.players.list).filter((x) => roleOf(x) === "helper").map((x) => x.id), devices: (id) => Object.keys((DB.players.list[id] || {}).seen || {}), people: (q, n) => { const out = []; for (const x of Object.values(DB.players.list)) { if (x.lc && x.lc.startsWith(q)) out.push(x); } for (const x of Object.values(DB.players.list)) { if (out.length >= 40) break; if (x.lc && !x.lc.startsWith(q) && x.lc.includes(q)) out.push(x); } return out.slice(0, n).map((x) => x.id); }, hasName: (n) => { const lc = String(n).toLowerCase(); return Object.values(DB.players.list).some((x) => x.lc === lc); } });
   // [2026-12-21] someone's account profile (public; what shows is decided in scores-profile.js)
   if (req.method === "GET" && p0 === "/api/profile") {

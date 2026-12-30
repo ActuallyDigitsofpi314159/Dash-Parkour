@@ -1,0 +1,65 @@
+"use strict";
+// The Platformer Engine's shared games: who can change what, and what gets stored.
+const test = require("node:test");
+const assert = require("node:assert");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const PE = require("./scores-pe");
+
+const game = (extra) => ({ map: [["--@--p", "rrrrrr"]], signs: [], bgs: ["classic"], ...extra });
+
+function setup() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pe-"));
+  const names = { 1: "Ann", 2: "Bo", 3: "Cy", 4: "Di" };
+  const pe = PE.open({ dir, now: () => Date.now(), body: async (req) => req.body, over: () => false, nameOf: (id) => names[id] || "", shut: (id) => id === 9 });
+  const call = async (method, a, body, id, role) => {
+    let out;
+    const url = new URL("http://x/api/pe/" + a);
+    await pe.handle({ method, body }, {}, url, url.pathname, { me: id ? { id } : null, role: role || "", ip: "1", ok: (o) => (out = { code: 200, ...o }), fail: (code, error) => (out = { code, error }) });
+    return out;
+  };
+  return { call, names, dir };
+}
+
+test("only the owner changes a shared game; anyone plays it", async () => {
+  const { call } = setup();
+  assert.equal((await call("POST", "publish", { local: "abcdef123", name: "Mine", game: game() })).code, 401);
+  const { id } = await call("POST", "publish", { local: "abcdef123", name: "Mine", game: game() }, 1);
+  assert.equal((await call("GET", "game?id=" + id)).code, 200);
+  await call("POST", "unpublish", { local: "abcdef123" }, 2); // someone else's same local id
+  assert.equal((await call("GET", "list")).games.length, 1);
+  assert.equal((await call("POST", "remove", { id }, 2)).code, 403);
+  await call("POST", "unpublish", { local: "abcdef123" }, 1);
+  assert.equal((await call("GET", "list")).games.length, 0);
+});
+
+test("hostile input is refused or stripped", async () => {
+  const { call } = setup();
+  for (const bad of [null, {}, { map: [] }, { map: [[1]] }, { map: [["x".repeat(301)]] }, { map: Array(31).fill(["-"]) }, { map: [Array(200).fill("-".repeat(300))] }]) {
+    assert.equal((await call("POST", "publish", { local: "abcdef123", game: bad }, 1)).code, 400);
+  }
+  const { id } = await call("POST", "publish", { local: "abcdef123", name: "a\u202eb", game: game({ junk: "x", bgs: ["<img>"], signs: [{ sText: "y".repeat(999), level: 99 }] }) }, 1);
+  const got = (await call("GET", "game?id=" + id)).game;
+  assert.deepEqual(Object.keys(got), ["map", "signs", "bgs"]);
+  assert.equal(got.bgs[0], "classic");
+  assert.equal(got.signs[0].sText.length, 160);
+  assert.equal(got.signs[0].level, 0);
+  assert.equal((await call("GET", "list")).games[0].name, "ab");
+  assert.equal((await call("GET", "game?id=__proto__")).code, 404);
+  assert.equal((await call("POST", "report", { id: "constructor" }, 2)).code, 404);
+});
+
+test("limits, reports and deleted accounts", async () => {
+  const { call, names } = setup();
+  for (let i = 0; i < 12; i++) assert.equal((await call("POST", "publish", { local: "local000" + i, game: game() }, 1)).code, 200);
+  assert.equal((await call("POST", "publish", { local: "local0099", game: game() }, 1)).code, 400);
+  const id = (await call("GET", "list")).games[0].id;
+  for (const who of [2, 2, 3]) await call("POST", "report", { id }, who);
+  assert.equal((await call("GET", "list")).games.length, 12);
+  await call("POST", "report", { id }, 4);
+  assert.equal((await call("GET", "list")).games.length, 11);
+  assert.equal((await call("GET", "game?id=" + id)).code, 404);
+  delete names[1];
+  assert.equal((await call("GET", "list")).games.length, 0);
+});
