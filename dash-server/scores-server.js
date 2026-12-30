@@ -2224,7 +2224,7 @@ async function handle(req, res) {
 }
 const REC_MAX = 3 * 1024 * 1024;
 // the games whose progress is kept with the name, and how long a save may be
-const SAVE_GAMES = { dash: 65536, dash2: 65536, dash3: 65536, maze: 512, pol: 512, aero: 512 }; // (dash, dash2, dash3: DASH's 3 save files)
+const SAVE_GAMES = { dash: 65536, dash2: 65536, dash3: 65536, maze: 512, pol: 512, aero: 512, dkpe: 65536 }; // (dash, dash2, dash3: DASH's 3 save files; dkpe: the Platformer Engine's levels)
 Object.setPrototypeOf(SAVE_GAMES, null);
 const SAVE_MAX = 65536;
 // [2026-12-26] what a helper is shown of the Users answers
