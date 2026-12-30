@@ -141,6 +141,10 @@ const ID_RE = /^[a-z0-9]{12}$/, SUB_RE = /^[a-z0-9]{10}$/;
 // [2026-12-19] both forms: .../codelab/?p=ID and .../codelab/program/ID (what the address bar shows now; ID is m[1] or m[2])
 const PROG_LINK = /(?:https?:\/\/)?(?:www\.)?digitsandkineto\.com\/(?:test\/)?codelab\/?(?:program\/([a-z0-9]{12})(?![a-z0-9])(?:[?#][^\s]*)?|(?:full\.html)?\?(?:[^\s#?]*&)?p=([a-z0-9]{12})(?![a-z0-9])(?:[&#][^\s]*)?)/gi;
 const PROG_URL = "https://digitsandkineto.com/codelab/?p=", PROG_LINKS_MAX = 10;
+// [2026-12-30] links to our own games and pages stay too, with a party invite on the end if there is one
+// (so people can ask others to join). Only these pages: any other path could spell something.
+const SITE_PAGES = "about|account|aero-2000|dash-parkour|dkconverter|fph|generic|leaderboard|livestream|maze-man-2|notifications|path-of-light|privacy|terms|updates|wumpus-hunt";
+const SITE_LINK = new RegExp("(?<![\\w.@/-])(?:https?://)?(?:www\\.)?digitsandkineto\\.com(?![\\w.-]*[\\w-])(?:/((?:test/)?(?:games/)?(?:" + SITE_PAGES + "))(?![\\w-]))?/?(?:\\?party=([\\w-]{4,20}))?(?![\\w/?=&#%@-]|\\.\\w)", "gi");
 const ID_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789";
 function newId(taken, n = 12) {
   for (;;) {
@@ -1258,14 +1262,20 @@ function open(opts) {
   // https://digitsandkineto.com/codelab/?p=ID, which the website shows as the program's card).
   // Every other link is ### as before. The text between them is cleaned piece by piece.
   function cleanKeep(raw) {
-    let out = "", last = 0, n = 0, m;
-    PROG_LINK.lastIndex = 0;
-    while ((m = PROG_LINK.exec(raw)) && n < PROG_LINKS_MAX) {
-      out += F.clean(raw.slice(last, m.index), mentionOk) + PROG_URL + (m[1] || m[2]).toLowerCase();
+    let out = "", last = 0, n = 0;
+    const found = [];
+    for (const m of raw.matchAll(PROG_LINK)) found.push({ at: m.index, text: m[0], url: PROG_URL + (m[1] || m[2]).toLowerCase() });
+    for (const m of raw.matchAll(SITE_LINK)) {
+      const page = (m[1] || "").toLowerCase(), party = m[2] || "";
+      if (party && F.clean(party) !== party) continue; // (a bad word as a party code: ### like any link)
+      found.push({ at: m.index, text: m[0], url: "https://digitsandkineto.com/" + (page ? page + "/" : "") + (party ? "?party=" + party : "") });
+    }
+    for (const l of found.sort((a, z) => a.at - z.at)) {
+      if (n >= PROG_LINKS_MAX || l.at < last) continue;
+      out += F.clean(raw.slice(last, l.at), mentionOk) + l.url;
       // (a full stop or a bracket right after the link is the sentence's, not the link's)
-      const tail = /[.,!?;:)\]'"]+$/.exec(m[0]);
-      last = m.index + m[0].length - (tail ? tail[0].length : 0);
-      PROG_LINK.lastIndex = last;
+      const tail = /[.,!?;:)\]'"]+$/.exec(l.text);
+      last = l.at + l.text.length - (tail ? tail[0].length : 0);
       n++;
     }
     return out + F.clean(raw.slice(last), mentionOk);

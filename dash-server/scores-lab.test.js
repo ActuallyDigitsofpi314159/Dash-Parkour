@@ -2014,6 +2014,23 @@ test("lockdown closes sign-ups and lets only trusted accounts post, now or later
   await set(0);
 });
 
+// [2026-12-30] our own links and party invites stay in comments
+test("comments keep links to our games and party invites, and nothing else", async () => {
+  const a = await named("Link_Poster");
+  const id = (await make(a, { title: "Party here" })).j.program.id;
+  let n = 0;
+  const said = async (text) => {
+    const r = await call("/api/lab/comment", { id, text: text + " #" + ++n }, a);
+    assert.strictEqual(r.code, 200, JSON.stringify(r.j));
+    const list = (await call("/api/lab/comments?id=" + id, undefined, a)).j.comments;
+    return list.map((c) => c.text).find((t) => t.endsWith(" #" + n)).replace(/ #\d+$/, "");
+  };
+  assert.strictEqual(await said("join https://digitsandkineto.com/dash-parkour/?party=Ab12Cd."), "join https://digitsandkineto.com/dash-parkour/?party=Ab12Cd.");
+  assert.strictEqual(await said("digitsandkineto.com/maze-man-2 is fun"), "https://digitsandkineto.com/maze-man-2/ is fun");
+  for (const bad of ["https://digitsandkineto.com.evil.com/x", "https://evildigitsandkineto.com/", "https://digitsandkineto.com/some-words-here", "https://digitsandkineto.com/dash-parkour/?name=me", "https://digitsandkineto.com/admin/", "hello www.example.com"])
+    assert.ok((await said(bad)).includes("#"), bad);
+});
+
 test("a subpage whose program is hidden shows to everyone (a hidden program opens with its link)", async () => {
   const a = await named("SubHid_Owner"), v = await named("SubHid_Visitor");
   const h = (await make(a, { title: "Secret dev log", hidden: true })).j.program;
