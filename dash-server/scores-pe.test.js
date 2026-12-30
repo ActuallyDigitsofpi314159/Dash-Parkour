@@ -87,6 +87,42 @@ test("a held game is hidden from players until staff show it", async () => {
   assert.equal((await call("GET", "list")).games.length, 1);
 });
 
+// [2026-12-30] sharing again doesn't get around reports or a hold, and new accounts can't hide a game
+test("reports and holds can't be dodged, and new accounts' reports don't hide a game", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pe-"));
+  const told = [];
+  const opts = { dir, now: () => Date.now(), body: async (req) => req.body, over: () => false, nameOf: (id) => "P" + id, shut: () => false, voice: (id) => (id >= 50 ? "" : id === 5 ? "p4" : "p" + id), told: (id) => told.push(id) };
+  let pe = PE.open(opts);
+  const call = async (method, a, body, id, role) => {
+    let out;
+    const url = new URL("http://x/api/pe/" + a);
+    await pe.handle({ method, body }, {}, url, url.pathname, { me: id ? { id } : null, role: role || "", ip: "1", ok: (o) => (out = { code: 200, ...o }), fail: (code, error) => (out = { code, error }) });
+    return out;
+  };
+  const share = (local) => call("POST", "publish", { local, name: "Mine", game: game() }, 1);
+  const count = async () => (await call("GET", "list")).games.length;
+  const { id } = await share("abcdef123");
+  for (const who of [50, 51, 52, 53]) await call("POST", "report", { id }, who);
+  assert.equal(await count(), 1); // new accounts
+  for (const who of [3, 4, 5]) await call("POST", "report", { id }, who);
+  assert.equal(await count(), 1); // (4 and 5 are one device)
+  await call("POST", "unpublish", { local: "abcdef123" }, 1);
+  await share("abcdef123");
+  await call("POST", "report", { id }, 6); // the earlier reports still count
+  assert.equal(await count(), 0);
+  assert.deepEqual(told, [id]);
+  assert.equal((await share("another99")).code, 403);
+  await call("POST", "unpublish", { local: "abcdef123" }, 1);
+  assert.equal((await share("another99")).code, 403);
+  pe = PE.open(opts); // after a restart too
+  assert.equal((await share("another99")).code, 403);
+  assert.equal((await share("abcdef123")).code, 200);
+  assert.equal(await count(), 0);
+  await call("POST", "remove", { id }, 2, "helper");
+  assert.equal((await share("another99")).code, 200);
+  assert.equal(await count(), 1);
+});
+
 test("a bad word can't be split over several signs", async () => {
   const { call } = setup();
   const sign = (sText, c, r) => ({ level: 0, sx: c * 35, sy: r * 35, sText });

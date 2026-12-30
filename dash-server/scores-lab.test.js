@@ -1998,6 +1998,9 @@ test("lockdown closes sign-ups and lets only trusted accounts post, now or later
   assert.notStrictEqual((await say(trusted)).code, 503);
   assert.notStrictEqual((await say(staff)).code, 503);
   assert.notStrictEqual((await call("/api/lab/vote", { id: "x" }, young)).code, 503);
+  assert.strictEqual((await call("/api/lab/docs/submit", { id: "x" }, young)).code, 503);
+  assert.strictEqual((await call("/api/name", { name: "Lock_Renamed", mode: "rename" }, young)).code, 403);
+  assert.strictEqual(Object.values(S.DB.players.list).some((x) => x.lc === "lock_renamed"), false);
   // 5 leaderboard spots: everything
   const player = Object.values(S.DB.players.list).find((x) => x.lc === "lock_old");
   for (const b of ["gp-1", "gp-2", "gp-3", "gp-4", "gp-5"]) (S.DB.boards[b] = S.DB.boards[b] || {})[player.id] = [100, Date.now()];

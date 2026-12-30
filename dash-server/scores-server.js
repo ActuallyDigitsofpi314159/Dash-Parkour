@@ -159,7 +159,10 @@ setInterval(flush, 2000).unref();
 for (const sig of ["SIGTERM", "SIGINT"]) process.on(sig, () => { flush(); saveRuns(); LAB.flush(); process.exit(0); });
 
 const PE = require("./scores-pe").open({ dir: DATA_DIR, now: () => Date.now(), body: (req, max) => body(req, max), over: (k, who, max, ms) => over(k, who, max, ms),
-  nameOf: (id) => (DB.players.list[id] || {}).name || "", shut: (id) => { const p = DB.players.list[id]; return !!(p && lockLeft(p)); } });
+  nameOf: (id) => (DB.players.list[id] || {}).name || "", shut: (id) => { const p = DB.players.list[id]; return !!(p && lockLeft(p)); },
+  // a report counts towards hiding a game once the account is 3 days old, and once per device
+  voice: (id) => { const p = DB.players.list[id]; return p && Date.now() - (p.at || 0) >= 3 * 86400000 ? (p.made ? "d" + p.made : "p" + id) : ""; },
+  told: (id, g) => notifySend("Platformer level hidden by reports", "Hidden until a moderator checks it: \"" + g.name + "\" by " + ((DB.players.list[g.by] || {}).name || "?"), "", "warning") });
 
 const byKey = new Map(); // key hash -> player id
 const byName = new Map(); // lower-case name -> player id
@@ -303,11 +306,13 @@ const LOCK_FILE = path.join(DATA_DIR, "lockdown.json");
 const LOCK_MAX = 72 * 3600000;
 const LOCK_SIGNUP = "Sorry, sign ups are closed right now.", LOCK_POST = "Sorry, you can't post right now.";
 // everything that puts something new in front of other people (voting and reporting stay open)
-const LOCK_PATHS = /^\/api\/(lab\/(create|spinoff|save|build|media|avatar|profile|comment|comment\/edit|sub\/(new|post|edit)|contest\/(new|enter|update|edit)|live\/(chat|op)|collab\/invite)|pe\/publish)$/;
+const LOCK_PATHS = /^\/api\/(lab\/(create|spinoff|save|build|media|avatar|profile|comment|comment\/edit|sub\/(new|post|edit)|contest\/(new|enter|update|edit)|live\/(chat|op)|collab\/invite|docs\/submit)|pe\/publish)$/;
 let lock = { from: 0, until: 0 };
 try { const l = JSON.parse(fs.readFileSync(LOCK_FILE, "utf8")); lock = { from: +l.from || 0, until: +l.until || 0 }; } catch (e) {}
 // (a leaderboard spot: on a game's board, at any place. Play time, deaths and this week's copies don't count)
 const LOCK_SPOTS = 5, LOCK_SAID = 3;
+// may this account post during a lockdown?
+const lockOk = (p) => !!roleOf(p) || spotsOf(p) >= LOCK_SPOTS || LAB.trusted(p.id, LOCK_SAID, (id) => (DB.players.list[id] || {}).name || "", (id) => (DB.players.list[id] || {}).at || 0);
 const spotsOf = (p) => Object.entries(BOARDS).filter(([board, B]) => !(B.dur || B.count || /7$/.test(board)) && ranked(board, p).some((r) => r.id === p.id)).length;
 const lockedDown = () => lock.from <= Date.now() && lock.until > Date.now();
 const lockInfo = () => (lock.until > Date.now() ? { from: lock.from, until: lock.until } : { from: 0, until: 0 });
@@ -1405,7 +1410,7 @@ async function handle(req, res) {
     const w = Math.max(GUARD.wait(netKey(ip)), me ? GUARD.wait("p" + me.id) : 0);
     if (w) { res.setHeader("Retry-After", String(w)); return fail(429, "Too many requests from here. Wait " + (w >= 90 ? Math.ceil(w / 60) + " minutes" : w + " seconds") + " and try again.", { wait: w }); }
   }
-  if (req.method === "POST" && me && !roleOf(me) && LOCK_PATHS.test(p0) && lockedDown() && spotsOf(me) < LOCK_SPOTS && !LAB.trusted(me.id, LOCK_SAID, (id) => (DB.players.list[id] || {}).name || "", (id) => (DB.players.list[id] || {}).at || 0)) return fail(503, LOCK_POST);
+  if (req.method === "POST" && me && LOCK_PATHS.test(p0) && lockedDown() && !lockOk(me)) return fail(503, LOCK_POST);
   // ([2026-12-15] a temp-banned or banned account: why, for the ban box)
   if (req.method === "GET" && p0 === "/api/me") {
     if (me) return ok({ player: pub(me), ...(lockLeft(me) ? { ban: banView(me.name, me.lock.until, me.lock.msgs, me.lock.why) } : {}) });
@@ -1583,6 +1588,7 @@ async function handle(req, res) {
     if (mode === "rename" && !me) return fail(401, "Log in first.");
     if (me && mode !== "create") {
       // a new name for the same player (the scores stay)
+      if (me.name !== name && lockedDown() && !lockOk(me)) return fail(403, "Sorry, names can't be changed right now.");
       if (me.name !== name && over("rename", String(me.id), 5, 3600000)) return fail(429, "Too many name changes. Try again later.");
       byName.delete(me.lc);
       me.name = name; me.lc = lc; me.dev = dev || "";
