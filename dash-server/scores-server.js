@@ -295,6 +295,20 @@ async function passOk(p, pass) {
 }
 // who runs things: "dev" (Digitsofpi and Kineto: everything), "helper" (appointed by them:
 // review runs, kick players in DASH) or ""
+// [2026-12-30] Raid lockdown: staff pause new accounts, and posting by accounts under 3 days old.
+// It ends by itself, and is kept in a file so a restart doesn't lift it.
+const LOCK_FILE = path.join(DATA_DIR, "lockdown.json");
+const LOCK_NEW = 3 * 86400000, LOCK_HOURS = 6, LOCK_MAX = 72;
+let lockdownUntil = 0;
+try { lockdownUntil = +JSON.parse(fs.readFileSync(LOCK_FILE, "utf8")).until || 0; } catch (e) {}
+const lockedDown = () => lockdownUntil > Date.now();
+function setLockdown(hours, by) {
+  const h = Math.max(0, Math.min(LOCK_MAX, Number(hours) || 0));
+  lockdownUntil = h ? Date.now() + h * 3600000 : 0;
+  fs.writeFileSync(LOCK_FILE, JSON.stringify({ until: lockdownUntil, by }));
+  log("LOCKDOWN", h ? "on for " + h + " hours" : "off", "by", by);
+  return { until: lockdownUntil };
+}
 const roleOf = (p) => (!p ? "" : p.dev && DEV_SHOWN[p.dev] ? "dev" : p.helper ? "helper" : "");
 
 // passwords (every account has one): 8 to 64 characters, scrypt, salted. (Older passcodes
@@ -1378,6 +1392,7 @@ async function handle(req, res) {
     const w = Math.max(GUARD.wait(netKey(ip)), me ? GUARD.wait("p" + me.id) : 0);
     if (w) { res.setHeader("Retry-After", String(w)); return fail(429, "Too many requests from here. Wait " + (w >= 90 ? Math.ceil(w / 60) + " minutes" : w + " seconds") + " and try again.", { wait: w }); }
   }
+  if (req.method === "POST" && lockedDown() && me && !roleOf(me) && /^\/api\/(lab|pe)\//.test(p0) && now() - me.at < LOCK_NEW) return fail(503, "New accounts can't post for a little while. Try again later.");
   // ([2026-12-15] a temp-banned or banned account: why, for the ban box)
   if (req.method === "GET" && p0 === "/api/me") {
     if (me) return ok({ player: pub(me), ...(lockLeft(me) ? { ban: banView(me.name, me.lock.until, me.lock.msgs, me.lock.why) } : {}) });
@@ -1563,6 +1578,7 @@ async function handle(req, res) {
       playMerge(device, me);
       return ok({ player: pub(me) });
     }
+    if (lockedDown()) return fail(503, "New accounts are paused for a little while. Try again later.");
     // a new account: a password is required; an email too unless they skip it ([2026-12-07]
     // SKIP: then a forgotten password is reset by hand, as before)
     const pass = String(b.pass || "");
@@ -2064,6 +2080,13 @@ async function handle(req, res) {
   if (p0.startsWith("/api/admin/")) {
     const c = p0.slice(10); // "/me", "/pending"...
     if (c === "/me") return ok({ player: pub(me), role });
+    // (helpers too: it ends by itself and can be switched off again)
+    if (c === "/lockdown") {
+      const no = staffCheck("");
+      if (no !== null) return no;
+      if (b.hours !== undefined) return ok(setLockdown(b.hours, me.name));
+      return ok({ until: lockedDown() ? lockdownUntil : 0, hours: LOCK_HOURS });
+    }
     // [2026-12-26] everything waiting for this staff member, in one list (the admin page's Tasks)
     if (c === "/tasks") {
       const no = staffCheck("");
@@ -2801,6 +2824,7 @@ function adminCmd(a, b, q, post, by) {
     return R(200, { ok: true });
   }
   if (a === "/oops") return R(200, { oops: OOPS.slice().reverse() });
+  if (a === "/lockdown") return R(200, post ? setLockdown(b.hours, by) : { until: lockedDown() ? lockdownUntil : 0 });
   // [2026-12-30] a thumbnail the PC check didn't like (dk-flag on the Pi)
   // (a shared Platformer Engine game has no moderator queue: it is hidden, and staff show or remove it in the game)
   if (a === "/pcflag" && b.kind === "pe") {
