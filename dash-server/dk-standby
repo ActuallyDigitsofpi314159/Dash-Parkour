@@ -1,0 +1,145 @@
+#!/usr/bin/env bash
+# dk-standby: a second Pi (the spare) keeps a fresh copy of the game server and takes over when
+# the main Pi stops. Only one of them ever serves: they share the tunnel, and their data would
+# drift apart if both did.
+#
+# On the MAIN Pi:    dk-standby serve     the only thing the spare's key can run
+#                    dk-standby boot      at start-up: wait before serving (the spare may be serving)
+#                    dk-standby guard     every minute: stop serving when cut off, start when safe
+# On the SPARE Pi:   dk-standby tick      every minute: copy, take over, or hand back
+#                    dk-standby           what it's doing
+#                    dk-standby off|on    stop or allow takeovers (for work on the main Pi)
+#
+# Set up in /etc/dk-standby.conf on the spare:  PRIMARY=user@address   HOST=party.example.com
+# and on the main Pi:                            HOST=party.example.com
+# DK_* variables override the waits, for testing.
+set -u
+CONF=/etc/dk-standby.conf
+[ -r "$CONF" ] && . "$CONF"
+STATE=/var/lib/dk-standby
+HOLD="$STATE/hold"              # main Pi: its services don't start while this is there
+ACTIVE="$STATE/active"          # spare: it is serving (holds the time it began)
+SERVICES="dk-scores dash-party dash-tunnel"
+KEY=/root/.ssh/dk-standby_ed25519
+SYNC_EVERY="${DK_SYNC_EVERY:-180}"     # seconds between copies
+GONE_AFTER="${DK_GONE_AFTER:-5}"       # minutes unreachable before taking over
+BROKEN_AFTER="${DK_BROKEN_AFTER:-10}"  # minutes reachable but its server dead
+BACK_AFTER="${DK_BACK_AFTER:-3}"       # minutes the main Pi is back before handing over
+STALE="${DK_STALE:-86400}"             # never take over with a copy older than this
+# (never copied: things that belong to one Pi)
+SKIP=(--exclude=/repo --exclude='*.tmp' --exclude=maintenance --exclude=cmd --exclude='watchdog.*' --exclude=status.json --exclude=alive.json)
+
+say() { echo "$*"; }
+count() { cat "$STATE/$1" 2>/dev/null || echo 0; }
+bump() { local n=$(( $(count "$1") + 1 )); echo "$n" > "$STATE/$1"; echo "$n"; }
+zero() { rm -f "$STATE/$1"; }
+public_ok() { curl -fsS -m 10 "https://$HOST/scores/api/health" 2>/dev/null | grep -q '"D&K scores"'; }
+router_ok() { local gw; gw="$(ip route show default | awk '{print $3; exit}')"; [ -n "$gw" ] && ping -c2 -W3 "$gw" >/dev/null 2>&1; }
+local_ok() { curl -fsS -m 8 http://127.0.0.1:8792/scores/api/health 2>/dev/null | grep -q '"D&K scores"' && curl -fsS -m 8 -o /dev/null http://127.0.0.1:8787/api/health; }
+
+# ---------------- on the main Pi ----------------
+hold() { mkdir -p "$STATE"; touch "$HOLD"; systemctl stop $SERVICES; }
+release() { rm -f "$HOLD"; zero quiet; zero cut; systemctl reset-failed $SERVICES 2>/dev/null; systemctl start $SERVICES; }
+serve() {
+  local cmd="${SSH_ORIGINAL_COMMAND:-}"
+  case "$cmd" in
+    "rsync --server --daemon "*) exec rsync --server --daemon --config=/etc/dk-standby.rsyncd . ;;
+    state) if [ -e "$HOLD" ]; then say held; elif local_ok; then say ok; else say broken; fi ;;
+    hold) hold; say held ;;
+    keep) # before the spare's data comes back: what was here is kept aside
+      rm -rf /var/backups/dk-standby && mkdir -p /var/backups/dk-standby && chmod 700 /var/backups/dk-standby &&
+        cp -a /var/lib/dk-scores /var/lib/dash-party /var/backups/dk-standby/ && say kept ;;
+    release) release; say released ;;
+    *) echo "dk-standby: not allowed" >&2; exit 1 ;;
+  esac
+}
+boot() { mkdir -p "$STATE"; touch "$HOLD"; zero quiet; zero cut; }
+guard() {
+  mkdir -p "$STATE"
+  if [ ! -e "$HOLD" ]; then
+    if router_ok; then zero cut; return; fi
+    [ "$(bump cut)" -ge 3 ] && { say "cut off from the router: stopping the server so the spare can take it"; hold; }
+    return
+  fi
+  router_ok || { zero quiet; return; }
+  # (held, so our tunnel is off: if the public address answers, the spare is serving)
+  if public_ok; then zero quiet; return; fi
+  [ "$(bump quiet)" -ge 2 ] && { say "nobody else is serving: starting"; release; }
+}
+
+# ---------------- on the spare ----------------
+remote() { ssh -i "$KEY" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=10 "$PRIMARY" "$@"; }
+copy() { rsync -a --delete --timeout=60 "${SKIP[@]}" -e "ssh -i $KEY -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=10" "$@"; }
+pull() {
+  copy "$PRIMARY::app/" /opt/dash-party/ && copy "$PRIMARY::etc/" /etc/dash-party/ &&
+    copy "$PRIMARY::party/" /var/lib/dash-party/ && copy "$PRIMARY::data/" /var/lib/dk-scores/ &&
+    date +%s > "$STATE/synced"
+}
+age() { echo $(( $(date +%s) - $(cat "$STATE/$1" 2>/dev/null || echo 0) )); }
+take_over() {
+  if [ "$(age synced)" -gt "$STALE" ]; then say "NOT taking over: the last copy is too old"; return; fi
+  say "TAKING OVER: $1"
+  rm -f /var/lib/dash-party/maintenance   # (left over on the spare: players would see it)
+  date +%s > "$ACTIVE"; [ -n "${2:-}" ] && echo "$2" > "$STATE/stay" || zero stay; zero gone; zero broken; zero back
+  systemctl start $SERVICES
+}
+hand_back() {
+  say "the main Pi is back: handing over"
+  [ "$(remote hold)" = held ] || return
+  remote keep | grep -q kept || { say "couldn't keep its old data aside: trying again later"; return; }
+  systemctl stop $SERVICES
+  if copy /var/lib/dk-scores/ "$PRIMARY::data-back/" && copy /var/lib/dash-party/ "$PRIMARY::party-back/"; then
+    rm -f "$ACTIVE"; zero back; date +%s > "$STATE/synced"
+    remote release >/dev/null; say "handed back"
+  else
+    say "the copy back failed: still serving from here"; systemctl start $SERVICES
+  fi
+}
+tick() {
+  mkdir -p "$STATE"
+  local s; s="$(remote state 2>/dev/null)" || s=gone
+  if [ -e "$ACTIVE" ]; then
+    if [ "$s" = ok ] && ! systemctl is-active --quiet dash-tunnel; then
+      # (we were restarted and the main Pi has been serving since: keep what we had aside, don't send it over)
+      rm -rf /var/backups/dk-standby && mkdir -p -m 700 /var/backups/dk-standby && cp -a /var/lib/dk-scores /var/backups/dk-standby/
+      rm -f "$ACTIVE"; return
+    fi
+    systemctl start $SERVICES
+    if [ "$s" = gone ]; then zero back; return; fi
+    [ "$(bump back)" -ge "$BACK_AFTER" ] && [ "$(age active)" -ge "$(cat "$STATE/stay" 2>/dev/null || echo $((BACK_AFTER * 60)))" ] && hand_back
+    return
+  fi
+  # (standing by: never serve)
+  systemctl is-active --quiet dash-tunnel && systemctl stop $SERVICES
+  [ -e /etc/dk-standby.off ] && { [ "$s" != gone ] && [ "$(age synced)" -ge "$SYNC_EVERY" ] && pull; return; }
+  case "$s" in
+    ok) zero gone; zero broken; if [ "$(age synced)" -ge "$SYNC_EVERY" ]; then pull; fi ;;
+    held) zero gone; zero broken
+          # (it is waiting, and we aren't serving: it starts by itself in a couple of minutes)
+          ;;
+    broken) zero gone
+            if ! public_ok && [ "$(bump broken)" -ge "$BROKEN_AFTER" ]; then pull; [ "$(remote hold)" = held ] && take_over "the main Pi's server stopped working" 1800; fi ;;
+    gone) zero broken
+          if ! router_ok || public_ok; then zero gone; return; fi
+          [ "$(bump gone)" -ge "$GONE_AFTER" ] && take_over "the main Pi stopped answering" ;;
+  esac
+}
+status() {
+  if [ -e "$ACTIVE" ]; then say "SERVING (took over $(( $(age active) / 60 )) minutes ago)"; else say "standing by"; fi
+  say "last copy: $( [ -e "$STATE/synced" ] && echo "$(( $(age synced) / 60 )) minutes ago" || echo never )"
+  [ -e /etc/dk-standby.off ] && say "takeovers are OFF (dk-standby on)"
+  true
+}
+case "${1:-}" in
+  serve) serve ;;
+  boot) boot ;;
+  guard) guard; exit 0 ;;
+  tick) tick; exit 0 ;;
+  pull) mkdir -p "$STATE"; pull ;;
+  hold) hold; say "held (dk-standby release to start again)" ;;   # (main Pi)
+  release) release; say released ;;
+  off) touch /etc/dk-standby.off; say "takeovers off" ;;
+  on) rm -f /etc/dk-standby.off; say "takeovers on" ;;
+  "") status ;;
+  *) echo "dk-standby [off|on]" >&2; exit 1 ;;
+esac
