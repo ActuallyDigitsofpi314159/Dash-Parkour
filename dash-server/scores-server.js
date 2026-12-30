@@ -1469,7 +1469,7 @@ async function handle(req, res) {
     return code === 200 ? ok(obj) : fail(code, obj.error);
   }
   if (req.method !== "POST") return fail(404, "Not found.");
-  const b = await body(req, p0 === "/api/maze/done" ? 1600000 : p0 === "/api/dash/rec" ? REC_MAX * 1.4 + 4096 : p0 === "/api/save" ? SAVE_MAX + 4096 : p0 === "/api/report" ? 48000 : 4096); // (a level's steps can be long)
+  const b = await body(req, p0 === "/api/admin/chat/send" && roleOf(me) ? 640000 : p0 === "/api/maze/done" ? 1600000 : p0 === "/api/dash/rec" ? REC_MAX * 1.4 + 4096 : p0 === "/api/save" ? SAVE_MAX + 4096 : p0 === "/api/report" ? 48000 : 4096); // (a level's steps can be long)
 
   // ---- [2026-12-23] a notice closed: { id } ----
   if (p0 === "/api/notices/seen") {
@@ -2109,16 +2109,21 @@ async function handle(req, res) {
     }
     // [2026-12-18] the admins' chat: Digits and Kineto, checked here. [2026-12-26] And the helpers,
     // who see what was said from when they were let in
-    if (c === "/chat/send" || c === "/chat/poll" || c === "/chat/typing") {
+    if (c === "/chat/send" || c === "/chat/poll" || c === "/chat/typing" || c === "/chat/pic") {
       const no = staffCheck();
       if (no !== null) return no;
       if (c === "/chat/typing") {
         ACHAT.type(me, b.on !== false);
         return ok({ ok: true });
       }
+      if (c === "/chat/pic") {
+        const data = ACHAT.pic(b.id, role !== "dev");
+        return data ? ok({ pic: data }) : fail(404, "That picture is gone.");
+      }
       if (c === "/chat/send") {
+        if (b.pic && over("adminpic", "p" + me.id, 20, 600000)) return fail(429, "That's a lot of pictures. Wait a few minutes.");
         if (over("adminchat", "p" + me.id, 30, 10000)) return fail(429, "Slow down a little.");
-        const [code, obj] = ACHAT.send(me, b.text);
+        const [code, obj] = ACHAT.send(me, b.text, b.pic);
         return code === 200 ? ok(obj) : fail(code, obj.error);
       }
       return ok(await ACHAT.poll(me, b.after, Number(b.wait) || 0, role !== "dev", b.seen));

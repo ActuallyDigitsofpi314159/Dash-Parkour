@@ -91,3 +91,21 @@ test("admin chat: the others see who is typing, until they send, stop or go quie
   t += 7000;
   assert.deepStrictEqual((await C.poll(k, 0, 0)).typing, []);
 });
+
+test("admin chat: pictures, and everything is gone after a day", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "achat-"));
+  let t = 1000;
+  const C = open({ dir, now: () => t });
+  const a = { id: 1, name: "Digitsofpi" };
+  const jpg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff]), Buffer.alloc(200)]).toString("base64");
+  assert.strictEqual(C.send(a, "", Buffer.from("<svg>".repeat(40)).toString("base64"))[0], 400);
+  assert.strictEqual(C.send(a, "", Buffer.alloc(600 * 1024).toString("base64"))[0], 400);
+  const [code, { message }] = C.send(a, "", jpg);
+  assert.strictEqual(code, 200);
+  assert.strictEqual(C.pic(message.id, false), jpg);
+  assert.strictEqual(C.pic("../../etc", false), null);
+  t += 24 * 3600000 + 1;
+  assert.deepStrictEqual((await C.poll(a, 0, 0)).messages, []);
+  assert.strictEqual(C.pic(message.id, false), null);
+  assert.deepStrictEqual(fs.readdirSync(path.join(dir, "admin-chat-img")), []);
+});
