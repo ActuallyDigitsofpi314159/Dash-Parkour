@@ -1972,18 +1972,30 @@ test("pc picture check: a flag makes one automatic report; unknown programs are 
 });
 
 // [2026-12-30] raid lockdown
-test("lockdown pauses new accounts and new accounts' posts, and lifts", async () => {
-  const old = await named("Lock_Old"), young = await named("Lock_Young", true);
+test("lockdown closes sign-ups and lets only trusted accounts post, now or later", async () => {
+  const trusted = await named("Lock_Trusted"), old = await named("Lock_Old"), young = await named("Lock_Young", true);
+  await make(trusted, { title: "First one" });
+  await make(trusted, { title: "Second one", files: { js: "rect(1, 2, 3, 4);" } });
   const staff = await named("Lock_Staff");
   Object.values(S.DB.players.list).find((x) => x.lc === "lock_staff").helper = true;
+  const say = (key) => call("/api/lab/comment", { id: "x", text: "hi" }, key);
+  const signup = () => call("/api/name", { name: "Lock_Raider", pass: PW }, undefined, undefined, "10.9.9.9");
   assert.notStrictEqual((await call("/api/admin/lockdown", { hours: 1 }, old)).code, 200); // staff only
   assert.ok((await call("/api/admin/lockdown", { hours: 1 }, staff)).j.until > Date.now());
-  const signup = await call("/api/name", { name: "Lock_Raider", pass: PW }, undefined, undefined, "10.9.9.9");
-  assert.strictEqual(signup.code, 503);
-  assert.strictEqual((await call("/api/lab/comment", { id: "x", text: "hi" }, young)).code, 503);
-  assert.notStrictEqual((await call("/api/lab/comment", { id: "x", text: "hi" }, old)).code, 503);
+  const no = await signup();
+  assert.strictEqual(no.code, 503);
+  assert.strictEqual(no.j.error, "Sorry, sign ups are closed right now.");
+  for (const key of [young, old]) assert.strictEqual((await say(key)).j.error, "Sorry, you can't post right now.");
+  assert.notStrictEqual((await say(trusted)).code, 503);
+  assert.notStrictEqual((await say(staff)).code, 503);
+  assert.notStrictEqual((await call("/api/lab/vote", { id: "x" }, young)).code, 503);
   await call("/api/admin/lockdown", { hours: 0 }, staff);
-  assert.notStrictEqual((await call("/api/lab/comment", { id: "x", text: "hi" }, young)).code, 503);
+  assert.notStrictEqual((await say(young)).code, 503);
+  // set for later: nothing is stopped yet
+  S.adminCmd("/lockdown", { from: Date.now() + 3600000, until: Date.now() + 7200000 }, () => "", true, "test");
+  assert.ok((await call("/api/admin/lockdown", {}, staff)).j.from > Date.now());
+  assert.notStrictEqual((await say(young)).code, 503);
+  await call("/api/admin/lockdown", { hours: 0 }, staff);
 });
 
 test("a subpage whose program is hidden shows to everyone (a hidden program opens with its link)", async () => {
