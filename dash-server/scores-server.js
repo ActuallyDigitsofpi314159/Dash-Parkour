@@ -2802,6 +2802,15 @@ function adminCmd(a, b, q, post, by) {
   }
   if (a === "/oops") return R(200, { oops: OOPS.slice().reverse() });
   // [2026-12-30] a thumbnail the PC check didn't like (dk-flag on the Pi)
+  // (a shared Platformer Engine game has no moderator queue: a phone notice, and staff remove it in the game)
+  if (a === "/pcflag" && b.kind === "pe") {
+    const g = Object.prototype.hasOwnProperty.call(PE.games, String(b.id)) && PE.games[String(b.id)];
+    if (!g) return R(404, { error: "No shared game by that id." });
+    const what = "\"" + g.name + "\" by " + ((DB.players.list[g.by] || {}).name || "?") + ": " + String(b.note || "").slice(0, 200);
+    notifySend("Platformer level flagged by the PC check", what, "", "warning");
+    log("PC CHECK: platformer game", String(b.id), what);
+    return R(200, { ok: true });
+  }
   if (a === "/pcflag") return LAB.pcFlag(b.id, b.note) ? R(200, { ok: true }) : R(404, { error: "No program with a thumbnail by that id." });
   if (a === "/banned") return R(200, { banned: Object.values(DB.banned.names).map(({ keys, ips, devices, born, from, made, ...x }) => { const own = new Set((ips || []).map((y) => netKey(y.ip))); const others = own.size ? Object.values(DB.players.list).filter((p) => (p.ips || []).some((y) => own.has(netKey(y.ip)))).map((p) => p.name) : []; const lc = String(x.name).toLowerCase(), held = [...own].some((i) => blocked("ips", i) && DB.banned.ips[i].all) || Object.values(DB.banned.devices).some((v) => v.for === lc); return { ...x, ...(others.length ? { others } : {}), ...(held ? { ipBanned: true } : own.size || (devices || []).length ? { canBlock: true } : {}) }; }).concat(Object.values(DB.players.list).filter((p) => lockLeft(p)).map((p) => ({ name: p.name, at: p.lock.at, by: p.lock.by, until: p.lock.until }))) }); // ([2026-12-12] with the temp bans: until)
   if (a === "/block" && !findPlayer(b.name)) {
