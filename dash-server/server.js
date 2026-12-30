@@ -604,6 +604,11 @@ for (const sig of ["SIGTERM", "SIGINT"]) {
 const STATS_FILE = path.join(DATA_DIR, "stats.json");
 const ONLINE_MS = 25000; // seen in the last 25 s = online (games check in every 10 s)
 const online = new Map(); // device hash -> { seen, mp, game, name, inv, pid, banned }
+// DASH players can be invited to the Platformer Engine too, but only ones whose copy of DASH
+// says it can open such an invite (x in its hello): older copies would look for a DASH party
+function canCross(from, o) {
+  return from === "dkpe" && appOf(o.app) === "dash" && !!o.x;
+}
 // [v1.5] player invites: online players are shown by a random public id (pid), never
 // by their device id (that one is what bans use).
 const pidToDev = new Map(); // pid -> device hash
@@ -658,7 +663,7 @@ function statHello(dev, mp, game, extra) {
     pidToDev.set(pid, h);
   }
   extra = extra || {};
-  online.set(h, { seen: now, mp: !!mp, game: !!game, name: extra.name || "", inv: extra.inv !== false, pid, banned: !!extra.banned, app: appOf(extra.app) });
+  online.set(h, { seen: now, mp: !!mp, game: !!game, name: extra.name || "", inv: extra.inv !== false, pid, banned: !!extra.banned, app: appOf(extra.app), x: !!extra.x });
   pstats.hellos++;
   const d = statDay(now);
   if (!countable(d, h, extra.net || "", now)) return h; // (online all the same, just not counted)
@@ -1729,7 +1734,7 @@ async function handle(req, res) {
     // [v1.7] (not listed under a developer's name)
     // [v1.9] vis: the game is on screen; skin, lv (levels beaten), won: for dash-party stats
     const skin = clean(body.skin, 24).replace(/[^\w '.!?-]/g, "");
-    const h = statHello(bdev, body.mp, body.game, { name: devName(hname) || rudeName(hname) ? "" : hname, inv: body.inv !== 0 && body.inv !== false, banned, vis: body.vis !== 0 && body.vis !== false, skin, lv: body.lv, won: !!body.won, md: body.md, app: body.app, net: netKey(ip) || ip });
+    const h = statHello(bdev, body.mp, body.game, { name: devName(hname) || rudeName(hname) ? "" : hname, inv: body.inv !== 0 && body.inv !== false, banned, vis: body.vis !== 0 && body.vis !== false, skin, lv: body.lv, won: !!body.won, md: body.md, app: body.app, x: body.x === 1, net: netKey(ip) || ip });
     const out = { online: onlineNow().n };
     if (invite && Date.now() < invite.until && invite.fromDev !== bdev && parties.has(invite.party) && !banned && !(invite.skip && invite.skip.has(devHash(bdev))) && appOf(invite.app) === appOf(body.app)) {
       out.invite = { id: invite.id, from: invite.from, party: invite.party, name: invite.name, token: invite.token };
@@ -1740,7 +1745,7 @@ async function handle(req, res) {
       inbox.delete(h);
       const now = Date.now();
       const live = banned ? [] : box.filter((v) => now < v.until && parties.has(v.party));
-      if (live.length) out.pinvites = live.map((v) => ({ id: v.id, from: v.from, dev: v.dev, party: v.party, name: v.name, token: v.token }));
+      if (live.length) out.pinvites = live.map((v) => ({ id: v.id, from: v.from, dev: v.dev, party: v.party, name: v.name, token: v.token, app: v.app }));
     }
     return send(res, 200, out);
   }
@@ -1776,12 +1781,13 @@ async function handle(req, res) {
     const inMine = partyHashes(parties.get(String(body.party || ""))); // (already in your party)
     const oapp = appOf(body.app);
     for (const [k, o] of online) {
-      if (k === me || inMine.has(k) || now - o.seen > ONLINE_MS || !o.name || !o.inv || o.banned || appOf(o.app) !== oapp) continue;
+      const cross = body.also === "dash" && canCross(oapp, o);
+      if (k === me || inMine.has(k) || now - o.seen > ONLINE_MS || !o.name || !o.inv || o.banned || (appOf(o.app) !== oapp && !cross)) continue;
       if (q && !norm(o.name).includes(q)) continue;
-      list.push({ id: o.pid, name: o.name, mp: o.mp, game: o.game, starts: q ? norm(o.name).startsWith(q) : false });
+      list.push({ id: o.pid, name: o.name, mp: o.mp, game: o.game, app: cross ? "dash" : undefined, starts: q ? norm(o.name).startsWith(q) : false });
     }
     list.sort((a, b) => b.starts - a.starts || a.name.localeCompare(b.name));
-    return send(res, 200, { players: list.slice(0, 60).map((x) => ({ id: x.id, name: x.name, mp: x.mp, game: x.game })), online: onlineNow().n });
+    return send(res, 200, { players: list.slice(0, 60).map((x) => ({ id: x.id, name: x.name, mp: x.mp, game: x.game, app: x.app })), online: onlineNow().n });
   }
   // [v1.5] invite one player to the party you are in (any player; 15 s per player)
   if (p0 === "/api/pinvite") {
@@ -1812,7 +1818,7 @@ async function handle(req, res) {
     const to = pidToDev.get(String(body.to || ""));
     const target = to && online.get(to);
     if (!target || Date.now() - target.seen > ONLINE_MS) return fail(res, 404, "That player isn't online any more.");
-    if (appOf(target.app) !== appOf(pp.app)) return fail(res, 404, clean(target.name, 16) + " is playing another game.");
+    if (appOf(target.app) !== appOf(pp.app) && !canCross(appOf(pp.app), target)) return fail(res, 404, clean(target.name, 16) + " is playing another game.");
     if (to === from) return fail(res, 400, "That's you!");
     // (a developer's invite gets through even when the player turned invites off)
     if (!who && !target.inv) return fail(res, 403, clean(target.name, 16) + " isn't taking invites.");
@@ -1836,7 +1842,7 @@ async function handle(req, res) {
     // (one invite per party in the box: the newest)
     let vfrom = clean(body.from, 16) || (who ? clean(who.name, 16) : "A player");
     if ((devName(vfrom) || rudeName(vfrom)) && !who) vfrom = "A player"; // [v1.7] (a developer's name needs the key)
-    const v = { id: id(6), from: vfrom, dev: !!who, party: pp.id, name: pp.name, token, until: now + PINV_MS };
+    const v = { id: id(6), from: vfrom, dev: !!who, party: pp.id, name: pp.name, token, until: now + PINV_MS, app: appOf(pp.app) };
     inbox.set(to, box.filter((x) => x.party !== pp.id).concat(v).slice(-5));
     hEvent(pp, "invite", v.from + " -> " + clean(target.name, 16));
     return send(res, 200, { ok: true, text: "Invited " + clean(target.name, 16) + "!" });

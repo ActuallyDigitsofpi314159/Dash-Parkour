@@ -26,7 +26,7 @@ const crypto = require("crypto");
 
 const TEXT_MAX = 500, KEPT = 200, FRIENDS_MAX = 200, OUT_MAX = 50, IN_MAX = 100, BLOCK_MAX = 500, REPORTS_MAX = 300, REPORT_MSGS = 30;
 const DM_TTL = 24 * 3600000, GROUP_MAX = 8, GROUPS_MAX = 20, GROUP_NAME_MAX = 30;
-const GAMES = { dash: "DASH Parkour" };
+const GAMES = { dash: "DASH Parkour", dkpe: "Platformer Engine" };
 const REASONS = { mean: "Bullying or being mean", info: "Asking for personal information", adult: "Something inappropriate", spam: "Spam", other: "Something else" };
 Object.setPrototypeOf(REASONS, null); // [2026-12-27] no built-in names: "constructor" isn't a reason
 
