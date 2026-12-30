@@ -73,26 +73,29 @@ function open({ dir, now, body, over, nameOf, shut }) {
   let db = {};
   try { db = JSON.parse(fs.readFileSync(file, "utf8")) || {}; } catch (e) {}
   const games = db.games || {};
+  // hidden until a moderator looks. Kept apart from the game, so unsharing and sharing again doesn't undo it.
+  const held = db.held || {};
   const save = () => {
-    fs.writeFileSync(file + ".tmp", JSON.stringify({ games }));
+    fs.writeFileSync(file + ".tmp", JSON.stringify({ games, held }));
     fs.renameSync(file + ".tmp", file);
   };
   // one id per player and game, so sharing again updates it (and nobody can pick another's)
   const idOf = (owner, local) => crypto.createHash("sha256").update(owner + "|" + local).digest("hex").slice(0, 16);
   // (a deleted or banned player's games aren't shown)
-  const shown = (g, staff) => !!nameOf(g.by) && !shut(g.by) && (staff || (g.reports || []).length < MAX.reports);
+  const shown = (g, staff, id) => !!nameOf(g.by) && !shut(g.by) && (staff || (!held[id] && (g.reports || []).length < MAX.reports));
+  const hold = (id) => { held[id] = now(); save(); };
 
   async function handle(req, res, url, p0, { me, role, ip, ok, fail }) {
     const a = p0.slice("/api/pe/".length);
     if (req.method === "GET") {
       if (over("peget", me ? "p" + me.id : ip, 120, 60000)) return fail(429, "Too fast.");
       if (a === "list") {
-        const list = Object.entries(games).filter(([, g]) => shown(g, !!role)).sort((x, y) => y[1].at - x[1].at).slice(0, 200);
-        return ok({ games: list.map(([id, g]) => ({ id, name: g.name, by: nameOf(g.by), mine: !!me && g.by === me.id })) });
+        const list = Object.entries(games).filter(([id, g]) => shown(g, !!role, id)).sort((x, y) => y[1].at - x[1].at).slice(0, 200);
+        return ok({ games: list.map(([id, g]) => ({ id, name: g.name, by: nameOf(g.by), mine: !!me && g.by === me.id, ...(role && held[id] ? { held: true } : {}) })) });
       }
       if (a === "game") {
         const g = games[String(url.searchParams.get("id") || "")];
-        if (!g || !Object.prototype.hasOwnProperty.call(games, url.searchParams.get("id")) || !shown(g, !!role)) return fail(404, "That game isn't shared any more.");
+        if (!g || !Object.prototype.hasOwnProperty.call(games, url.searchParams.get("id")) || !shown(g, !!role, url.searchParams.get("id"))) return fail(404, "That game isn't shared any more.");
         return ok({ game: g.game });
       }
       return fail(404, "Not found.");
@@ -124,6 +127,13 @@ function open({ dir, now, body, over, nameOf, shut }) {
       if (!list.includes(me.id) && list.length < 50) { list.push(me.id); save(); }
       return ok({ ok: true });
     }
+    if (a === "show") {
+      if (!role) return fail(403, "Only staff can do that.");
+      delete held[id];
+      games[id].reports = [];
+      save();
+      return ok({ ok: true });
+    }
     if (a === "remove") {
       if (!role) return fail(403, "Only staff can do that.");
       delete games[id];
@@ -132,6 +142,6 @@ function open({ dir, now, body, over, nameOf, shut }) {
     }
     return fail(404, "Not found.");
   }
-  return { handle, games };
+  return { handle, games, hold };
 }
 module.exports = { open, rebuild };

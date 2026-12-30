@@ -706,10 +706,16 @@ function open(opts) {
   const madeToday = (pid) => { const d = I.days[pid]; return d && d[0] === dayKey(now()) ? d[1] : 0; };
   // [2026-12-25] a report the server writes by itself (AUTO_REASONS): one open at a time for a program
   // [2026-12-30] the check on Digits' PC (dk-pc-check.py) flags a thumbnail: a report like any other automatic one
-  function pcFlag(id, note) {
+  // It is hidden until a moderator decides: Dismiss shows it again, and then this version is left alone.
+  async function pcFlag(id, note) {
     const m = I.programs[String(id)];
     if (!m || !m.th) return false;
+    if (m.cleared === m.v) return true;
     autoReport(m, "picture", String(note || "").replace(/[\x00-\x1f<>]/g, " ").slice(0, 200));
+    if (m.mod) return true;
+    if (busy.has(m.id) || !(await setMeta(m, { mod: { by: "Code Lab", at: now(), auto: true } }))) return false; // (the PC tries again)
+    lists.at = 0;
+    modTold(m.by, "Your program \"" + m.title + "\" was hidden: an automatic check flagged its picture. A moderator will check it.", "An automatic check.", m.id, m.title);
     return true;
   }
   function autoReport(m, reason, note) {

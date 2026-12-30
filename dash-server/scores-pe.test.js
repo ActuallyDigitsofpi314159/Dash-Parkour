@@ -64,6 +64,29 @@ test("limits, reports and deleted accounts", async () => {
   assert.equal((await call("GET", "list")).games.length, 0);
 });
 
+test("a held game is hidden from players until staff show it", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pe-"));
+  const pe = PE.open({ dir, now: () => Date.now(), body: async (req) => req.body, over: () => false, nameOf: () => "Ann", shut: () => false });
+  const call = async (method, a, body, id, role) => {
+    let out;
+    const url = new URL("http://x/api/pe/" + a);
+    await pe.handle({ method, body }, {}, url, url.pathname, { me: id ? { id } : null, role: role || "", ip: "1", ok: (o) => (out = { code: 200, ...o }), fail: (code, error) => (out = { code, error }) });
+    return out;
+  };
+  const share = () => call("POST", "publish", { local: "abcdef123", name: "Mine", game: game() }, 1);
+  const { id } = await share();
+  pe.hold(id);
+  assert.equal((await call("GET", "list")).games.length, 0);
+  assert.equal((await call("GET", "game?id=" + id)).code, 404);
+  assert.equal((await call("GET", "list", null, 2, "helper")).games[0].held, true);
+  await call("POST", "unpublish", { local: "abcdef123" }, 1);
+  await share(); // sharing it again doesn't undo the hold
+  assert.equal((await call("GET", "list")).games.length, 0);
+  assert.equal((await call("POST", "show", { id }, 1)).code, 403);
+  await call("POST", "show", { id }, 2, "helper");
+  assert.equal((await call("GET", "list")).games.length, 1);
+});
+
 test("a bad word can't be split over several signs", async () => {
   const { call } = setup();
   const sign = (sText, c, r) => ({ level: 0, sx: c * 35, sy: r * 35, sText });

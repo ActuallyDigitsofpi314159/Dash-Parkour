@@ -1960,10 +1960,11 @@ test("chat activity: staff can ask for anybody's, others can't", async () => {
 test("pc picture check: a flag makes one automatic report; unknown programs are refused", async () => {
   const a = await named("PC_Maker");
   const p = (await make(a, { title: "Drawn thing" })).j.program;
-  assert.strictEqual(S.LAB.pcFlag("nopenopenope", "x"), false);
+  assert.strictEqual(await S.LAB.pcFlag("nopenopenope", "x"), false);
   S.LAB.index().programs[p.id].th = 1;
-  assert.strictEqual(S.LAB.pcFlag(p.id, "bullying: <b>mean words</b>"), true);
-  S.LAB.pcFlag(p.id, "again");
+  assert.strictEqual(await S.LAB.pcFlag(p.id, "bullying: <b>mean words</b>"), true);
+  await S.LAB.pcFlag(p.id, "again");
+  assert.strictEqual(S.LAB.index().programs[p.id].mod.auto, true); // hidden until a moderator decides
   const got = Object.values(S.LAB.reports().p).filter((r) => r.pid === p.id);
   assert.strictEqual(got.length, 1);
   assert.strictEqual(got[0].reason, "picture");
