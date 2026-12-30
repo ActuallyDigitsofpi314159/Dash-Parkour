@@ -295,9 +295,10 @@ async function passOk(p, pass) {
 }
 // who runs things: "dev" (Digitsofpi and Kineto: everything), "helper" (appointed by them:
 // review runs, kick players in DASH) or ""
-// [2026-12-30] Raid lockdown: sign-ups are closed, and only trusted accounts (the ones whose reports
-// can auto-hide: LAB.reputable) and staff can post. It can be set for later, ends by itself, and is
-// kept in a file so a restart doesn't lift it.
+// [2026-12-30] Raid lockdown: sign-ups are closed. Posting is only for staff, for accounts that can
+// auto-hide by reporting (LAB.reputable) and have also written LOCK_SAID comments, and for players on
+// LOCK_SPOTS leaderboards. It can be set for later, ends by itself, and is kept in a file so a
+// restart doesn't lift it.
 const LOCK_FILE = path.join(DATA_DIR, "lockdown.json");
 const LOCK_MAX = 72 * 3600000;
 const LOCK_SIGNUP = "Sorry, sign ups are closed right now.", LOCK_POST = "Sorry, you can't post right now.";
@@ -305,9 +306,8 @@ const LOCK_SIGNUP = "Sorry, sign ups are closed right now.", LOCK_POST = "Sorry,
 const LOCK_PATHS = /^\/api\/(lab\/(create|spinoff|save|build|media|avatar|profile|comment|comment\/edit|sub\/(new|post|edit)|contest\/(new|enter|update|edit)|live\/(chat|op)|collab\/invite)|pe\/publish)$/;
 let lock = { from: 0, until: 0 };
 try { const l = JSON.parse(fs.readFileSync(LOCK_FILE, "utf8")); lock = { from: +l.from || 0, until: +l.until || 0 }; } catch (e) {}
-// (comments: more than 5 game leaderboard spots also counts. Play time, deaths and this week's copies don't)
-const LOCK_SPOTS = 5;
-const LOCK_COMMENT = /^\/api\/lab\/comment(\/edit)?$/;
+// (a leaderboard spot: on a game's board, at any place. Play time, deaths and this week's copies don't count)
+const LOCK_SPOTS = 5, LOCK_SAID = 3;
 const spotsOf = (p) => Object.entries(BOARDS).filter(([board, B]) => !(B.dur || B.count || /7$/.test(board)) && ranked(board, p).some((r) => r.id === p.id)).length;
 const lockedDown = () => lock.from <= Date.now() && lock.until > Date.now();
 const lockInfo = () => (lock.until > Date.now() ? { from: lock.from, until: lock.until } : { from: 0, until: 0 });
@@ -1405,7 +1405,7 @@ async function handle(req, res) {
     const w = Math.max(GUARD.wait(netKey(ip)), me ? GUARD.wait("p" + me.id) : 0);
     if (w) { res.setHeader("Retry-After", String(w)); return fail(429, "Too many requests from here. Wait " + (w >= 90 ? Math.ceil(w / 60) + " minutes" : w + " seconds") + " and try again.", { wait: w }); }
   }
-  if (req.method === "POST" && me && !roleOf(me) && LOCK_PATHS.test(p0) && lockedDown() && !(LOCK_COMMENT.test(p0) && spotsOf(me) > LOCK_SPOTS) && !LAB.reputable(me.id, (id) => (DB.players.list[id] || {}).name || "", (id) => (DB.players.list[id] || {}).at || 0)) return fail(503, LOCK_POST);
+  if (req.method === "POST" && me && !roleOf(me) && LOCK_PATHS.test(p0) && lockedDown() && spotsOf(me) < LOCK_SPOTS && !LAB.trusted(me.id, LOCK_SAID, (id) => (DB.players.list[id] || {}).name || "", (id) => (DB.players.list[id] || {}).at || 0)) return fail(503, LOCK_POST);
   // ([2026-12-15] a temp-banned or banned account: why, for the ban box)
   if (req.method === "GET" && p0 === "/api/me") {
     if (me) return ok({ player: pub(me), ...(lockLeft(me) ? { ban: banView(me.name, me.lock.until, me.lock.msgs, me.lock.why) } : {}) });

@@ -1973,37 +1973,45 @@ test("pc picture check: a flag makes one automatic report; unknown programs are 
 
 // [2026-12-30] raid lockdown
 test("lockdown closes sign-ups and lets only trusted accounts post, now or later", async () => {
-  const trusted = await named("Lock_Trusted"), old = await named("Lock_Old"), young = await named("Lock_Young", true);
+  const trusted = await named("Lock_Trusted"), old = await named("Lock_Old"), young = await named("Lock_Young", true), host = await named("Lock_Host");
   await make(trusted, { title: "First one" });
   await make(trusted, { title: "Second one", files: { js: "rect(1, 2, 3, 4);" } });
+  const home = (await make(host, { title: "Talk here" })).j.program.id;
+  const write = async (n) => assert.strictEqual((await call("/api/lab/comment", { id: home, text: "Nice work number " + n }, trusted)).code, 200);
+  await write(1);
+  await write(2);
   const staff = await named("Lock_Staff");
   Object.values(S.DB.players.list).find((x) => x.lc === "lock_staff").helper = true;
   const say = (key) => call("/api/lab/comment", { id: "x", text: "hi" }, key);
+  const set = (hours) => call("/api/admin/lockdown", { hours }, staff);
   const signup = () => call("/api/name", { name: "Lock_Raider", pass: PW }, undefined, undefined, "10.9.9.9");
   assert.notStrictEqual((await call("/api/admin/lockdown", { hours: 1 }, old)).code, 200); // staff only
-  assert.ok((await call("/api/admin/lockdown", { hours: 1 }, staff)).j.until > Date.now());
+  assert.ok((await set(1)).j.until > Date.now());
   const no = await signup();
   assert.strictEqual(no.code, 503);
   assert.strictEqual(no.j.error, "Sorry, sign ups are closed right now.");
   for (const key of [young, old]) assert.strictEqual((await say(key)).j.error, "Sorry, you can't post right now.");
-  // more than 5 leaderboard spots: comments, but not new programs
-  const player = Object.values(S.DB.players.list).find((x) => x.lc === "lock_old");
-  const boards = ["gp-1", "gp-2", "gp-3", "gp-4", "gp-5", "gp-6"];
-  for (const b of boards) (S.DB.boards[b] = S.DB.boards[b] || {})[player.id] = [100, Date.now()];
-  assert.notStrictEqual((await say(old)).code, 503);
-  assert.strictEqual((await call("/api/lab/create", { title: "x" }, old)).code, 503);
-  delete S.DB.boards["gp-6"][player.id]; // exactly 5 isn't more than 5
-  assert.strictEqual((await say(old)).code, 503);
+  assert.strictEqual((await say(trusted)).code, 503); // 2 programs, but only 2 comments
+  await set(0);
+  await write(3);
+  await set(1);
   assert.notStrictEqual((await say(trusted)).code, 503);
   assert.notStrictEqual((await say(staff)).code, 503);
   assert.notStrictEqual((await call("/api/lab/vote", { id: "x" }, young)).code, 503);
-  await call("/api/admin/lockdown", { hours: 0 }, staff);
+  // 5 leaderboard spots: everything
+  const player = Object.values(S.DB.players.list).find((x) => x.lc === "lock_old");
+  for (const b of ["gp-1", "gp-2", "gp-3", "gp-4", "gp-5"]) (S.DB.boards[b] = S.DB.boards[b] || {})[player.id] = [100, Date.now()];
+  assert.notStrictEqual((await say(old)).code, 503);
+  assert.notStrictEqual((await call("/api/lab/create", { title: "x" }, old)).code, 503);
+  delete S.DB.boards["gp-5"][player.id]; // 4 aren't enough
+  assert.strictEqual((await say(old)).code, 503);
+  await set(0);
   assert.notStrictEqual((await say(young)).code, 503);
   // set for later: nothing is stopped yet
   S.adminCmd("/lockdown", { from: Date.now() + 3600000, until: Date.now() + 7200000 }, () => "", true, "test");
   assert.ok((await call("/api/admin/lockdown", {}, staff)).j.from > Date.now());
   assert.notStrictEqual((await say(young)).code, 503);
-  await call("/api/admin/lockdown", { hours: 0 }, staff);
+  await set(0);
 });
 
 test("a subpage whose program is hidden shows to everyone (a hidden program opens with its link)", async () => {
