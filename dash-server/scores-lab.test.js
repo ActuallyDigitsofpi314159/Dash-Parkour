@@ -1971,6 +1971,24 @@ test("pc picture check: a flag makes one automatic report; unknown programs are 
   assert.ok(!/[<>]/.test(got[0].note));
 });
 
+// [2026-12-31] a dismissed picture isn't flagged again until it changes
+test("pc picture check: a dismissed thumbnail isn't flagged again, a new one is", async () => {
+  const p = (await make(await named("PC_Twice"), { title: "Board" })).j.program;
+  const dir = path.join(process.env.DATA_DIR, "lab", "t", p.id.slice(0, 2)), jpg = path.join(dir, p.id + ".jpg");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(jpg, "first picture");
+  S.LAB.index().programs[p.id].th = 1;
+  const open = () => Object.values(S.LAB.reports().p).filter((r) => r.pid === p.id && r.state === "open");
+  assert.strictEqual(await S.LAB.pcFlag(p.id, "words"), true);
+  assert.strictEqual((await call("/api/admin/lab/report", { id: open()[0].id, action: "dismiss" }, await kin())).code, 200);
+  assert.strictEqual(await S.LAB.pcFlag(p.id, "words"), true);
+  assert.strictEqual(open().length, 0);
+  assert.ok(!S.LAB.index().programs[p.id].mod);
+  fs.writeFileSync(jpg, "another picture");
+  await S.LAB.pcFlag(p.id, "words");
+  assert.strictEqual(open().length, 1);
+});
+
 // [2026-12-30] raid lockdown
 test("lockdown closes sign-ups and lets only trusted accounts post, now or later", async () => {
   const trusted = await named("Lock_Trusted"), old = await named("Lock_Old"), young = await named("Lock_Young", true), host = await named("Lock_Host");

@@ -335,6 +335,8 @@ function open(opts) {
     return room;
   }
   const thumbOf = (id) => path.join(TDIR, id.slice(0, 2), id + ".jpg");
+  // ([2026-12-31] which picture it is, so one a moderator dismissed isn't flagged again)
+  const thumbHash = (id) => { try { return crypto.createHash("sha256").update(fs.readFileSync(thumbOf(id))).digest("hex").slice(0, 24); } catch (e) { return ""; } };
   // (from scores-server.js: an account's role and dev name, and the account of a username)
   const infoOf = opts.infoOf || (() => null);
   const idOfName = opts.idOfName || (() => undefined);
@@ -714,7 +716,8 @@ function open(opts) {
   async function pcFlag(id, note) {
     const m = I.programs[String(id)];
     if (!m || !m.th) return false;
-    if (m.cleared === m.v) return true;
+    // (once dismissed: not again until the thumbnail changes)
+    if (m.thOk ? m.thOk === thumbHash(m.id) : m.cleared === m.v) return true;
     autoReport(m, "picture", String(note || "").replace(/[\x00-\x1f<>]/g, " ").slice(0, 200));
     if (m.mod) return true;
     if (busy.has(m.id) || !(await setMeta(m, { mod: { by: "Code Lab", at: now(), auto: true } }))) return false; // (the PC tries again)
@@ -724,7 +727,7 @@ function open(opts) {
   }
   function autoReport(m, reason, note) {
     if (Object.values(R.p).some((r) => r.pid === m.id && r.auto && r.reason === reason && r.state === "open")) return;
-    const r = { id: newId((k) => !!R.p[k], 10), at: now(), by: "Code Lab", byId: 0, byRole: "auto", auto: true, pid: m.id, title: m.title, author: { id: m.by, name: m.name }, v: m.v, reason, note, state: "open" };
+    const r = { id: newId((k) => !!R.p[k], 10), at: now(), by: "Code Lab", byId: 0, byRole: "auto", auto: true, pid: m.id, title: m.title, author: { id: m.by, name: m.name }, v: m.v, th: thumbHash(m.id), reason, note, state: "open" };
     try { fs.mkdirSync(RDIR, { recursive: true, mode: 0o700 }); fs.copyFileSync(fileOf(m.id), snapOf(r.id)); } catch (e) {}
     R.p[r.id] = r;
     saveReports("p");
@@ -2631,8 +2634,11 @@ function open(opts) {
       let text = "Dismissed.";
       // [2026-12-26] dismissing a program that reports hid shows it again, and reports can't hide that version again
       const shown = action === "dismiss" && m && m.mod && m.mod.auto;
+      // (the picture the report was about, or the one there now)
+      const seen = action === "dismiss" && m ? r.th || thumbHash(m.id) : "";
+      if (seen && !shown && !busy.has(m.id)) await setMeta(m, { thOk: seen });
       if (shown) {
-        if (!(await setMeta(m, { mod: undefined, cleared: m.v, ...(m.mod.data ? { dataOk: m.mod.data } : {}) }))) return [409, { error: "The program changed meanwhile. Try again." }];
+        if (!(await setMeta(m, { mod: undefined, ...(seen ? { thOk: seen } : {}), cleared: m.v, ...(m.mod.data ? { dataOk: m.mod.data } : {}) }))) return [409, { error: "The program changed meanwhile. Try again." }];
         lists.at = 0;
         text = "Dismissed: it's back in the lists.";
       }
