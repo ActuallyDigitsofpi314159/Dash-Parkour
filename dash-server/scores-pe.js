@@ -68,6 +68,23 @@ function rebuild(g) {
   return JSON.stringify(out).length > MAX.game ? null : out;
 }
 
+// The picture of a game in the lists: the blocks around where its first level starts
+const THUMB = { cols: 24, rows: 12 };
+function thumb(game) {
+  const rows = game.map[0], wide = Math.max(...rows.map((r) => r.length));
+  let at = rows.findIndex((r) => r.includes("@"));
+  const col = at < 0 ? 0 : rows[at].indexOf("@");
+  at = at < 0 ? rows.length - 1 : at;
+  const top = Math.max(0, Math.min(rows.length - THUMB.rows, at - 8)), left = Math.max(0, Math.min(wide - THUMB.cols, col - 5));
+  return { rows: rows.slice(top, top + THUMB.rows).map((r) => r.slice(left, left + THUMB.cols)), bg: game.bgs[0] };
+}
+
+// why a game was reported: one of these, never text of the reporter's own
+const REASONS = ["words", "picture", "stolen", "broken", "other"];
+
+// Trending is the same as Code Lab's Hot: likes, counting less as a game gets older
+const HOT_GRAVITY = 1.5, HOT_OFFSET = 24;
+
 // voice(id): who a report counts as ("" if it doesn't count yet); told(id, game): one was just hidden by reports
 function open({ dir, now, body, over, nameOf, shut, voice = (id) => "p" + id, told = () => {} }) {
   const file = path.join(dir, "pe.json");
@@ -80,12 +97,21 @@ function open({ dir, now, body, over, nameOf, shut, voice = (id) => "p" + id, to
   for (const id of Object.keys(held)) if (typeof held[id] === "number") held[id] = { at: held[id], by: (games[id] || {}).by || 0 };
   // reports on games that aren't shared right now, for when they are shared again
   const left = db.left || {};
-  const LEFT_MAX = 500, HELD_WAIT = 7 * 86400000;
+  const LEFT_MAX = 500, HELD_WAIT = 7 * 86400000, META_MAX = 6000;
+  // likes and the day a game was first published, kept apart from it: unsharing and sharing
+  // again keeps its likes, and doesn't make it new again. id -> { first, likes: [player ids] }
+  const meta = db.meta || {};
+  const metaOf = (id) => meta[id] || (meta[id] = { first: (games[id] || {}).at || now(), likes: [] });
+  const why = db.why || {};       // id -> { player id: reason }
+  const reasons = (id) => Object.values(why[id] || {}).reduce((all, r) => ((all[r] = (all[r] || 0) + 1), all), {});
+  const likers = (id) => ((meta[id] || {}).likes || []).filter((p) => nameOf(p) && !shut(p));
+  // (for ranking, only likes from accounts that count, so a pile of new ones can't push a game up)
+  const weight = (id) => new Set(likers(id).map(voice).filter(Boolean)).size;
   const enough = (list) => new Set((list || []).map(voice).filter(Boolean)).size >= MAX.reports;
   // (games hidden by reports before they were kept in held)
   if (db.v !== 2) for (const [id, g] of Object.entries(games)) if ((g.reports || []).length >= MAX.reports && !held[id]) held[id] = { at: now(), by: g.by };
   const save = () => {
-    fs.writeFileSync(file + ".tmp", JSON.stringify({ v: 2, games, held, left }));
+    fs.writeFileSync(file + ".tmp", JSON.stringify({ v: 2, games, held, left, meta, why }));
     fs.renameSync(file + ".tmp", file);
   };
   // one id per player and game, so sharing again updates it (and nobody can pick another's)
@@ -101,8 +127,19 @@ function open({ dir, now, body, over, nameOf, shut, voice = (id) => "p" + id, to
     if (req.method === "GET") {
       if (over("peget", me ? "p" + me.id : ip, 120, 60000)) return fail(429, "Too fast.");
       if (a === "list") {
-        const list = Object.entries(games).filter(([id, g]) => shown(g, !!role, id)).sort((x, y) => y[1].at - x[1].at).slice(0, 200);
-        return ok({ games: list.map(([id, g]) => ({ id, name: g.name, by: nameOf(g.by), mine: !!me && g.by === me.id, ...(role && held[id] ? { held: true } : {}) })) });
+        const sort = url.searchParams.get("sort"), t = now();
+        const born = (id, g) => (meta[id] ? meta[id].first : g.at);
+        const score = sort === "top" ? (id) => weight(id)
+          : sort === "trending" ? (id, g) => weight(id) / Math.pow(Math.max(0, t - born(id, g)) / 3600000 + HOT_OFFSET, HOT_GRAVITY)
+          : () => 0;
+        const list = Object.entries(games).filter(([id, g]) => shown(g, !!role, id)).map(([id, g]) => [id, g, score(id, g)])
+          .sort((x, y) => y[2] - x[2] || y[1].at - x[1].at).slice(0, 200);
+        return ok({ games: list.map(([id, g]) => {
+          const who = likers(id);
+          return { id, name: g.name, by: nameOf(g.by), mine: !!me && g.by === me.id, likes: who.length, liked: !!me && who.includes(me.id),
+            thumb: thumb(g.game), ...(role && held[id] ? { held: true } : {}),
+            ...(role && (g.reports || []).length ? { reports: g.reports.length, why: reasons(id) } : {}) };
+        }) });
       }
       if (a === "game") {
         const g = games[String(url.searchParams.get("id") || "")];
@@ -113,7 +150,8 @@ function open({ dir, now, body, over, nameOf, shut, voice = (id) => "p" + id, to
     }
     if (req.method !== "POST") return fail(404, "Not found.");
     if (!me) return fail(401, "Log in first.");
-    if (over("pepost", "p" + me.id, 20, 600000)) return fail(429, "Too many changes. Wait a few minutes.");
+    // (liking has its own, looser limit)
+    if (a === "like" ? over("pelike", "p" + me.id, 30, 60000) : over("pepost", "p" + me.id, 20, 600000)) return fail(429, "Too many changes. Wait a few minutes.");
     const b = await body(req, MAX.body);
     if (a === "publish" || a === "unpublish") {
       const local = String(b.local || "");
@@ -139,15 +177,28 @@ function open({ dir, now, body, over, nameOf, shut, voice = (id) => "p" + id, to
       // (reports stay with the game: sharing it again doesn't clear them)
       games[id] = { by: me.id, name: F.clean(text(b.name, 40)).trim() || "My game", at: now(), game, reports: (games[id] ? games[id].reports : left[id]) || [] };
       delete left[id];
+      metaOf(id);
+      // (games that are gone don't keep their likes forever)
+      for (const old of Object.keys(meta).filter((k) => !games[k]).slice(0, Math.max(0, Object.keys(meta).length - META_MAX))) delete meta[old];
       save();
       return ok({ id });
     }
     const id = String(b.id || "");
     if (!Object.prototype.hasOwnProperty.call(games, id)) return fail(404, "That game isn't shared any more.");
+    if (a === "like") {
+      if (!shown(games[id], !!role, id)) return fail(404, "That game isn't shared any more.");
+      if (games[id].by === me.id) return fail(400, "You can't like your own game.");
+      const m = metaOf(id), had = m.likes.includes(me.id);
+      if (b.on === true && !had && m.likes.length < 10000) m.likes.push(me.id);
+      if (b.on !== true && had) m.likes.splice(m.likes.indexOf(me.id), 1);
+      save();
+      return ok({ likes: likers(id).length, liked: m.likes.includes(me.id) });
+    }
     if (a === "report") {
       const list = (games[id].reports = games[id].reports || []);
-      if (!list.includes(me.id) && list.length < 50) {
-        list.push(me.id);
+      if (list.includes(me.id) || list.length < 50) {
+        (why[id] || (why[id] = {}))[me.id] = REASONS.includes(b.why) ? b.why : "other";
+        if (!list.includes(me.id)) list.push(me.id);
         if (!held[id] && enough(list)) { hold(id); told(id, games[id]); }
         else save();
       }
@@ -156,6 +207,7 @@ function open({ dir, now, body, over, nameOf, shut, voice = (id) => "p" + id, to
     if (a === "show") {
       if (!role) return fail(403, "Only staff can do that.");
       delete held[id];
+      delete why[id];
       games[id].reports = [];
       save();
       return ok({ ok: true });
@@ -164,6 +216,8 @@ function open({ dir, now, body, over, nameOf, shut, voice = (id) => "p" + id, to
       if (!role) return fail(403, "Only staff can do that.");
       if (held[id]) held[id].done = true;
       delete games[id];
+      delete meta[id];
+      delete why[id];
       save();
       return ok({ ok: true });
     }

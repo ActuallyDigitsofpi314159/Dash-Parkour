@@ -135,3 +135,41 @@ test("a bad word can't be split over several signs", async () => {
   const fine = ["this", "hit", "Welcome to level two", "go", "up"];
   assert.deepEqual(await stored(fine.map((t, i) => sign(t, i * 2, 0)), 3), fine);
 });
+
+test("likes: one each, never your own, and they rank the lists", async () => {
+  const { call } = setup();
+  const a = (await call("POST", "publish", { local: "aaaaaaa1", name: "Old", game: game() }, 1)).id;
+  await new Promise((r) => setTimeout(r, 5));
+  const b = (await call("POST", "publish", { local: "bbbbbbb1", name: "New", game: game() }, 1)).id;
+  assert.equal((await call("POST", "like", { id: a, on: true })).code, 401);
+  assert.equal((await call("POST", "like", { id: a, on: true }, 1)).code, 400);
+  assert.equal((await call("POST", "like", { id: "constructor", on: true }, 2)).code, 404);
+  for (const who of [2, 2, 3]) await call("POST", "like", { id: a, on: true }, who);
+  const names = async (sort) => (await call("GET", "list?sort=" + sort)).games.map((g) => g.name);
+  assert.deepEqual(await names("recent"), ["New", "Old"]);
+  assert.deepEqual(await names("top"), ["Old", "New"]);
+  assert.deepEqual(await names("trending"), ["Old", "New"]);
+  const first = (await call("GET", "list?sort=top", null, 2)).games[0];
+  assert.equal(first.likes, 2);
+  assert.equal(first.liked, true);
+  assert.deepEqual(first.thumb, { rows: ["--@--p", "rrrrrr"], bg: "classic" });
+  await call("POST", "unpublish", { local: "aaaaaaa1" }, 1);
+  await call("POST", "publish", { local: "aaaaaaa1", name: "Old", game: game() }, 1);
+  assert.equal((await call("GET", "list?sort=top")).games[0].likes, 2);
+  assert.equal((await call("POST", "like", { id: a, on: false }, 2)).likes, 1);
+  assert.ok(b);
+});
+
+test("a report keeps its reason, which only staff see", async () => {
+  const { call } = setup();
+  const { id } = await call("POST", "publish", { local: "abcdef123", name: "Mine", game: game() }, 1);
+  await call("POST", "report", { id, why: "stolen" }, 2);
+  await call("POST", "report", { id, why: "<script>" }, 3);
+  await call("POST", "report", { id, why: "words" }, 3);
+  assert.equal((await call("GET", "list", null, 2)).games[0].why, undefined);
+  const seen = (await call("GET", "list", null, 4, "dev")).games[0];
+  assert.equal(seen.reports, 2);
+  assert.deepEqual(seen.why, { stolen: 1, words: 1 });
+  await call("POST", "show", { id }, 4, "dev");
+  assert.equal((await call("GET", "list", null, 4, "dev")).games[0].reports, undefined);
+});
