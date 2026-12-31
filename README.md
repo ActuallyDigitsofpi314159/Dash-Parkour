@@ -1,3 +1,7 @@
+> **This repo has moved** (2026-12-31). The server, game tools and notes now live in
+> [DigitsAndKineto](https://github.com/ActuallyDigitsofpi314159/DigitsAndKineto): `_server/`, `_dash/` and `_docs/`;
+> the game is in `dash-parkour/`. Nothing here is updated anymore.
+
 # DASH Parkour
 
 A parkour platformer by Digitsofpi and Kineto, with multiplayer.
