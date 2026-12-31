@@ -2152,6 +2152,11 @@ test("an ordinary account is refused every staff command", async () => {
   assert.deepStrictEqual(open, []);
 });
 
+// [2026-12-31] a flag from the PC check answers later: it took the server down
+test("the PC check's flag gets an answer", async () => {
+  assert.strictEqual((await adm("/pcflag", { id: "nopenopenope", note: "x" })).code, 404);
+});
+
 async function aeroStory(key, part = 1, opts = {}) {
   const s = await call("/api/aero/start", { mode: "story" }, key);
   assert.strictEqual(s.code, 200, JSON.stringify(s.j));

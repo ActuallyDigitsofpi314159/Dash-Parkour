@@ -2171,7 +2171,7 @@ async function handle(req, res) {
       return ok(v);
     }
     // the rest: the same commands as dk-scores on the Pi (Digits and Kineto only)
-    const [code, obj] = adminCmd(c, b, (k) => (b[k] === undefined ? null : String(b[k])), b.board !== undefined, me.name);
+    const [code, obj] = await adminCmd(c, b, (k) => (b[k] === undefined ? null : String(b[k])), b.board !== undefined, me.name);
     return code === 200 ? ok(role === "dev" || !reads ? obj : helperView(c, obj)) : fail(code, obj.error || "That didn't work.", obj);
   }
   // DASH's review page: would the run be #1
@@ -2981,7 +2981,8 @@ const admin = http.createServer(async (req, res) => {
     if (p && lockLeft(p)) return reply(200, { name: "", role: "", locked: p.lock.until, text: lockText(p) }); // ([2026-12-12] a temp ban: no multiplayer)
     return reply(200, p ? { name: p.name, dev: p.dev || "", role: roleOf(p) } : { name: "", role: "" });
   }
-  const [code, obj] = adminCmd(url.pathname, b, (k) => url.searchParams.get(k), req.method === "POST", "dk-scores");
+  // (await: a command can answer later, as /pcflag does)
+  const [code, obj] = await adminCmd(url.pathname, b, (k) => url.searchParams.get(k), req.method === "POST", "dk-scores");
   return reply(code, obj);
 });
 
